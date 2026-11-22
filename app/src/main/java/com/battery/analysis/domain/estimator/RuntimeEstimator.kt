@@ -708,6 +708,7 @@ class RuntimeEstimator(
             } else null
         onEstimator.setLongTermPower(longOnPower)
 
+        // 彻底去拔电会话化：稳态做功优先严格从连续向前滑动时序缓冲区（RollingDischargeBuffer）提取；仅在缓冲区无数据（如冷启动或测试桩）时优雅降级采纳外部输入统计
         val effectiveOnWatts = rollingOnWindow?.avgPowerWatts?.takeIf { it > 0f }
             ?: overview?.screenOnPowerWatts?.takeIf { it > 0f }
             ?: 0f
@@ -836,7 +837,7 @@ class RuntimeEstimator(
         val longScreenOnRatio = sevenDaysStats?.v2Result?.profile?.screenOnRatio
             ?: sevenDaysStats?.sceneScreenOnRatio?.toDouble()
 
-        // 提取连续滑动放电时序的全局物理时长与亮屏时长（彻底脱离单次拔电会话，严格保证分子与分母同源）
+        // 提取连续滑动放电时序的全局物理时长与亮屏时长（优先从滑动时序提取，无滑动切片时优雅降级采纳外部输入统计）
         val effectiveTotalScopeDur = rollingGlobalWindow?.effectiveDurationMs?.takeIf { it > 0L }
             ?: overview?.totalDurationMs?.takeIf { it > 0L }
             ?: 0L

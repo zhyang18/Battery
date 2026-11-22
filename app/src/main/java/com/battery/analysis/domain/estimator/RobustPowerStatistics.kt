@@ -34,6 +34,37 @@ object RobustPowerStatistics {
     }
 
     /**
+     * 计算一组带有权重的数值序列的加权中位数（Weighted Median）。
+     *
+     * 遵循统计学加权中位数定义：
+     * 按数值大小升序排列后累加权重，找到累计权重达到总权重 50% 的分位数值。
+     * 能够有效防止短时偶发脉冲切片（小时间权重）扭曲设备基准中位功耗。
+     *
+     * @param items 包含 (数值, 权重) 的二元组列表
+     * @return 加权中位数，若列表为空或总权重 <= 0 则返回 null
+     */
+    fun calculateWeightedMedian(items: List<Pair<Double, Double>>): Double? {
+        val valid = items.filter { it.first.isFinite() && it.second.isFinite() && it.second > 0.0 }
+        if (valid.isEmpty()) return null
+        if (valid.size == 1) return valid.first().first
+
+        val sorted = valid.sortedBy { it.first }
+        val totalWeight = sorted.sumOf { it.second }
+        if (totalWeight <= 0.0 || !totalWeight.isFinite()) return null
+
+        val halfWeight = totalWeight / 2.0
+        var cumWeight = 0.0
+        for (i in sorted.indices) {
+            val (v, w) = sorted[i]
+            cumWeight += w
+            if (cumWeight >= halfWeight) {
+                return v
+            }
+        }
+        return sorted.last().first
+    }
+
+    /**
      * 计算一组功耗样本的绝对中位差（MAD）。
      * 公式为：MAD = median(|P_i - median(P)|)。
      *

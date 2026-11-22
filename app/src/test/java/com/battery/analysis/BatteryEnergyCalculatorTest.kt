@@ -365,7 +365,7 @@ class BatteryEnergyCalculatorTest {
         )
 
         assertTrue("标题包含亮屏续航预测", message.contains("【亮屏续航预测】"))
-        assertTrue("包含当前会话放电速度", message.contains("• 当前会话放电速度：6.5%/h (亮屏 02h00m00s)"))
+        assertFalse("彻底去拔电会话化：不应包含当前会话放电速度", message.contains("• 当前会话放电速度："))
         assertFalse("不应包含近7天放电速度", message.contains("• 近7天放电速度："))
         assertFalse("不应包含近期滑动放电速度", message.contains("• 近期滑动放电速度："))
         assertTrue("包含预测基准放电速度", message.contains("• 预测基准放电速度：6.3%/h"))
@@ -396,7 +396,7 @@ class BatteryEnergyCalculatorTest {
         )
 
         assertTrue("标题包含息屏续航预测", message.contains("【息屏续航预测】"))
-        assertTrue("当前会话暂无数据展示--", message.contains("• 当前会话放电速度：--"))
+        assertFalse("彻底去拔电会话化：不应包含当前会话放电速度", message.contains("• 当前会话放电速度："))
         assertFalse("不应包含近7天放电速度", message.contains("• 近7天放电速度："))
         assertFalse("不应包含近期滑动放电速度", message.contains("• 近期滑动放电速度："))
         assertTrue("预测基准放电速度暂无展示--", message.contains("• 预测基准放电速度：--"))
@@ -453,17 +453,15 @@ class BatteryEnergyCalculatorTest {
         )
 
         assertTrue("标题包含全局续航预测", message.contains("【全局续航预测】"))
-        assertTrue("包含当前会话放电速度", message.contains("• 当前会话放电速度：4.2%/h (放电 05h00m00s)"))
+        assertFalse("彻底去拔电会话化：不应包含当前会话放电速度", message.contains("• 当前会话放电速度："))
         assertFalse("不应包含近7天放电速度", message.contains("• 近7天放电速度："))
         assertFalse("不应包含近期滑动放电速度", message.contains("• 近期滑动放电速度："))
         assertTrue("包含预测基准放电速度", message.contains("• 预测基准放电速度：6.3%/h"))
         assertTrue("包含当前剩余续航且精确到秒", message.contains("• 当前剩余续航：01d02h10m05s"))
         assertTrue("包含满电综合续航结果（精确到秒）", message.contains("• 满电综合续航：01d11h12m00s"))
-        val sessionIndex = message.indexOf("• 当前会话放电速度：4.2%/h")
         val speedIndex = message.indexOf("• 预测基准放电速度：6.3%/h")
         val remainingIndex = message.indexOf("• 当前剩余续航：01d02h10m05s")
         val fullRuntimeIndex = message.indexOf("• 满电综合续航：01d11h12m00s")
-        assertTrue("预测基准放电速度必须在当前会话放电速度下方", sessionIndex in 0 until speedIndex)
         assertTrue("当前剩余续航必须在预测基准放电速度下方", speedIndex in 0 until remainingIndex)
         assertTrue("满电综合续航必须在当前剩余续航下方", remainingIndex in 0 until fullRuntimeIndex)
         assertTrue("全局弹框也必须包含预测基于容量展示（数据缺失如实展示未获取）", message.contains("• 预测基于容量：未获取"))
@@ -493,11 +491,11 @@ class BatteryEnergyCalculatorTest {
     }
 
     /**
-     * 测试卡片弹框详细格式化中当前会话时长精确到秒的展示逻辑，
-     * 验证如 1 分 23 秒短时长格式化为 "01m23s"，杜绝仅截断展示分钟（如 "01m"）。
+     * 测试卡片弹框详细格式化中彻底剥离当前会话放电速度，
+     * 无论是否传入 sessionRatePercentPerHour 或 sessionDurationMs，均绝不展示“• 当前会话放电速度：”。
      */
     @Test
-    fun testFormatDischargeSpeedCardDetailMessage_SessionDurationPreciseToSeconds() {
+    fun testFormatDischargeSpeedCardDetailMessage_SessionStrippedEvenWhenSessionDurationPassed() {
         val msg = BatteryEnergyCalculator.formatDischargeSpeedCardDetailMessage(
             rowType = BatteryEnergyCalculator.ROW_SCREEN_ON,
             currentRatePercentPerHour = 6.0f,
@@ -507,7 +505,7 @@ class BatteryEnergyCalculatorTest {
             sessionRatePercentPerHour = 5.6f,
             sessionDurationMs = 83_000L
         )
-        assertTrue("会话时长应精确到秒展示为 01m23s", msg.contains("• 当前会话放电速度：5.6%/h (亮屏 01m23s)"))
+        assertFalse("彻底去拔电会话化：无论传入何种会话参数均不输出当前会话放电速度", msg.contains("• 当前会话放电速度："))
 
         val msgSecondsOnly = BatteryEnergyCalculator.formatDischargeSpeedCardDetailMessage(
             rowType = BatteryEnergyCalculator.ROW_SCREEN_OFF,
@@ -518,7 +516,7 @@ class BatteryEnergyCalculatorTest {
             sessionRatePercentPerHour = 1.2f,
             sessionDurationMs = 45_000L
         )
-        assertTrue("不足1分钟的会话时长应精确到秒展示为 45s", msgSecondsOnly.contains("• 当前会话放电速度：1.2%/h (息屏 45s)"))
+        assertFalse("息屏弹框也绝不输出当前会话放电速度", msgSecondsOnly.contains("• 当前会话放电速度："))
     }
 
     /**
@@ -1394,11 +1392,10 @@ class BatteryEnergyCalculatorTest {
         assertTrue("全局两态分布必须以双空格缩进开头", msgGlobal.contains("\n  两态分布：亮屏"))
         assertTrue("全局工况建模必须以双空格缩进开头", msgGlobal.contains("\n  工况建模：基于"))
         assertTrue("全局弹窗必须包含满电综合续航", msgGlobal.contains("• 满电综合续航："))
-        val globalSessionIndex = msgGlobal.indexOf("• 当前会话放电速度：")
+        assertFalse("全局弹窗绝不包含当前会话放电速度", msgGlobal.contains("• 当前会话放电速度："))
         val globalSpeedIndex = msgGlobal.indexOf("• 预测基准放电速度：")
         val globalRemainingIndex = msgGlobal.indexOf("• 当前剩余续航：")
         val globalFullIndex = msgGlobal.indexOf("• 满电综合续航：")
-        assertTrue("全局预测基准放电速度必须在当前会话放电速度下方", globalSessionIndex in 0 until globalSpeedIndex)
         assertTrue("全局当前剩余续航必须在预测基准放电速度下方", globalSpeedIndex in 0 until globalRemainingIndex)
         assertTrue("全局满电综合续航必须在当前剩余续航下方", globalRemainingIndex in 0 until globalFullIndex)
     }
@@ -1608,13 +1605,13 @@ class BatteryEnergyCalculatorTest {
     }
 
     /**
-     * 验证亮屏、息屏、全局卡片弹窗详情中的满电续航时长已完成自洽修复：
-     * 1. 优先展示与卡片同源自洽的 benchmarkFullMs；
-     * 2. 当历史大盘 v2Result 时长与当前预期满电时长不同时，在二级子项如实列出历史大盘参考；
+     * 验证亮屏、息屏、全局卡片弹窗详情中的满电续航时长稳固锚定历史大盘稳态基准（v2Result）：
+     * 1. 优先展示历史大盘稳态工况满电续航，确保满电标杆坚若磐石（恢复旧版本稳定性）；
+     * 2. 彻底去拔电会话化，绝不随短时 App 切换或瞬态波动跳变；
      * 3. 绝不发生剩余续航反超满电续航的倒挂现象。
      */
     @Test
-    fun testFormatDischargeSpeedDetailMessage_FullScreenOnRuntimeConsistentWithBenchmarkFullMs() {
+    fun testFormatDischargeSpeedDetailMessage_FullScreenOnRuntimePrefersStableV2Result() {
         val remEst = com.battery.analysis.domain.estimator.model.RuntimeEstimate(
             remainingMs = 5 * 3600_000L + 59 * 60_000L, // 05h59m00s
             predictedPowerWatts = 2.55,
@@ -1624,12 +1621,12 @@ class BatteryEnergyCalculatorTest {
             benchmarkFullMs = 9 * 3600_000L + 6 * 60_000L // 09h06m00s
         )
         val v2Res = com.battery.analysis.domain.estimator.model.FullChargeRuntimeResult(
-            fullRuntimeMs = 20 * 3600_000L,
-            screenOnFullRuntimeMs = 5 * 3600_000L + 49 * 60_000L, // 05h49m00s (历史加权)
-            screenOffFullRuntimeMs = 50 * 3600_000L,
+            fullRuntimeMs = 20 * 3600_000L, // 20h00m00s
+            screenOnFullRuntimeMs = 10 * 3600_000L + 30 * 60_000L, // 10h30m00s (历史加权稳态)
+            screenOffFullRuntimeMs = 50 * 3600_000L, // 02d02h00m
             fullEnergyWh = 23.23,
             predictedPowerWatts = 1.16,
-            predictedScreenOnPowerWatts = 3.99,
+            predictedScreenOnPowerWatts = 2.21,
             predictedScreenOffPowerWatts = 0.46,
             modelVersion = com.battery.analysis.domain.estimator.model.RuntimeModelVersion.FULL_RUNTIME_V2_2,
             confidenceLevel = com.battery.analysis.domain.estimator.model.RuntimeConfidenceLevel.HIGH,
@@ -1643,17 +1640,15 @@ class BatteryEnergyCalculatorTest {
         val msgOn = BatteryEnergyCalculator.formatDischargeSpeedCardDetailMessage(
             rowType = BatteryEnergyCalculator.ROW_SCREEN_ON,
             currentRatePercentPerHour = 11.0f,
-            sevenDaysRatePercentPerHour = 17.2f,
+            sevenDaysRatePercentPerHour = 9.5f,
             sevenDaysDurationMs = 7 * 86400 * 1000L,
-            fullDurationMs = 9 * 3600_000L + 6 * 60_000L,
+            fullDurationMs = 10 * 3600_000L + 30 * 60_000L,
             predictedCapacityWh = 23.23f,
             v2Result = v2Res,
             remainingEstimate = remEst
         )
-        // 主标题行必须展示与卡片一致的预期满电续航 09h06m00s，绝不能展示旧的 05h49m00s
-        assertTrue("亮屏主标题满电续航必须展示同源预期时长 09h06m00s", msgOn.contains("• 满电亮屏续航：09h06m00s"))
-        // 二级子项中如实说明历史大盘加权时长
-        assertTrue("二级子条目必须包含历史大盘满电说明", msgOn.contains("  历史大盘满电：05h49m00s"))
+        // 主标题行必须展示与卡片一致的大盘稳态满电续航 10h30m00s
+        assertTrue("亮屏主标题满电续航必须展示大盘稳态时长 10h30m00s", msgOn.contains("• 满电亮屏续航：10h30m00s"))
 
         // 2. 验证息屏待机弹窗详情
         val remEstOff = com.battery.analysis.domain.estimator.model.RuntimeEstimate(
@@ -1669,13 +1664,12 @@ class BatteryEnergyCalculatorTest {
             currentRatePercentPerHour = 2.4f,
             sevenDaysRatePercentPerHour = 2.0f,
             sevenDaysDurationMs = 7 * 86400 * 1000L,
-            fullDurationMs = 41 * 3600_000L,
+            fullDurationMs = 50 * 3600_000L,
             predictedCapacityWh = 23.23f,
             v2Result = v2Res,
             remainingEstimate = remEstOff
         )
-        assertTrue("息屏主标题满电待机必须展示同源预期时长 01d17h00m", msgOff.contains("• 满电待机时长：01d17h00m"))
-        assertTrue("二级子条目必须包含历史大盘待机说明", msgOff.contains("  历史大盘待机：02d02h00m"))
+        assertTrue("息屏主标题满电待机必须展示大盘稳态时长 02d02h00m", msgOff.contains("• 满电待机时长：02d02h00m"))
 
         // 3. 验证全局综合弹窗详情
         val remEstGlobal = com.battery.analysis.domain.estimator.model.RuntimeEstimate(
@@ -1691,12 +1685,11 @@ class BatteryEnergyCalculatorTest {
             currentRatePercentPerHour = 4.4f,
             sevenDaysRatePercentPerHour = 5.0f,
             sevenDaysDurationMs = 7 * 86400 * 1000L,
-            fullDurationMs = 22 * 3600_000L + 45 * 60_000L,
+            fullDurationMs = 20 * 3600_000L,
             predictedCapacityWh = 23.23f,
             v2Result = v2Res,
             remainingEstimate = remEstGlobal
         )
-        assertTrue("全局主标题满电综合必须展示同源预期时长 22h45m00s", msgGlobal.contains("• 满电综合续航：22h45m00s"))
-        assertTrue("二级子条目必须包含历史大盘综合说明", msgGlobal.contains("  历史大盘综合：20h00m00s"))
+        assertTrue("全局主标题满电综合必须展示大盘稳态时长 20h00m00s", msgGlobal.contains("• 满电综合续航：20h00m00s"))
     }
 }

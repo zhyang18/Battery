@@ -88,12 +88,15 @@ class FullChargeRuntimeEstimator(
         val pGlobal = weightedHistoryWh / (weightedHistoryMs / 3600000.0)
 
         // 提取设备实测亮屏中位基准功率与息屏待机底噪基准功率，动态适配不同机型功耗水平（折叠屏、平板或低功耗小屏）
-        val onPowersAll = intervals.filter { it.isScreenOn && it.powerWatts > 0.0 && it.powerWatts.isFinite() }.map { it.powerWatts }
-        val offPowersAll = intervals.filter { !it.isScreenOn && it.powerWatts > 0.0 && it.powerWatts.isFinite() }.map { it.powerWatts }
+        // 核心规范：采用时间持续加权中位数（calculateWeightedMedian），杜绝偶发短尖峰切片拉偏整机基准功耗
+        val onWeightedPowers = intervals.filter { it.isScreenOn && it.powerWatts > 0.0 && it.powerWatts.isFinite() && it.durationMs > 0L }
+            .map { Pair(it.powerWatts, it.durationMs.toDouble() * it.ageWeight) }
+        val offWeightedPowers = intervals.filter { !it.isScreenOn && it.powerWatts > 0.0 && it.powerWatts.isFinite() && it.durationMs > 0L }
+            .map { Pair(it.powerWatts, it.durationMs.toDouble() * it.ageWeight) }
 
-        val dynamicMedianOnWatts = RobustPowerStatistics.calculateMedian(onPowersAll)
+        val dynamicMedianOnWatts = RobustPowerStatistics.calculateWeightedMedian(onWeightedPowers)
             ?.takeIf { it > 0.0 } ?: PowerRegimeClassifier.DEFAULT_MEDIAN_ON_WATTS
-        val dynamicBaselineOffWatts = RobustPowerStatistics.calculateMedian(offPowersAll)
+        val dynamicBaselineOffWatts = RobustPowerStatistics.calculateWeightedMedian(offWeightedPowers)
             ?.takeIf { it > 0.0 } ?: PowerRegimeClassifier.DEFAULT_BASELINE_OFF_WATTS
 
         // 2. 按工况细分归集有效放电物理区间 (累计加权持续时长与物理时长)

@@ -181,7 +181,10 @@ class PowerSampleNormalizer {
                 isScreenOn = isScreenOn,
                 quality = DataQuality.VALID
             )
-            val tentativeRegime = classifier.classify(tentativeInterval)
+            // 关键优化：单步切片微元扫描时使用 minHeavySustainMs = 0L 标记原始工况（Raw Regime），
+            // 避免因单步采样间隔 dt（1~2秒）小于持续重载门槛（10秒）而导致持续重载在微元步进时被全数误判为 ON_NORMAL；
+            // 真实的防抖与持续时长约束统一在后置 Step 2 针对聚合切片的累积总时长 durMs 进行判定
+            val tentativeRegime = classifier.classify(tentativeInterval, minHeavySustainMs = 0L)
 
             val curr = currentSlice
             if (curr != null && curr.isScreenOn == isScreenOn && curr.regime == tentativeRegime && p1.timestamp == curr.endTs) {
@@ -246,7 +249,9 @@ class PowerSampleNormalizer {
             } else {
                 timeScale
             }
-            if (timeScale in 0.70..1.45 && energyScale in 0.70..1.45) {
+            // 亮屏能量物理守恒缩放：消除历史快照波峰优先抽稀与离散梯形积分带来的能量偏置，
+            // 只要底层提供了合法的真实物理总能量与总时长，且时间在合理范围内，必须执行物理守恒缩放
+            if (timeScale in 0.50..2.00 && energyScale > 0.0 && energyScale.isFinite()) {
                 for (s in onSlices) {
                     s.durMs = (s.durMs.toDouble() * timeScale).roundToLong().coerceAtLeast(1L)
                     s.energyWh = s.energyWh * energyScale
@@ -354,92 +359,14 @@ class PowerSampleNormalizer {
             }
         }
 
-        // 1. 优先解构当前正在进行的活跃会话
-        if (currentOverview != null) {
-            val now = baseTimestamp
-            val onDur = currentOverview.screenOnDurationMs
-            val onEnergy = if (currentOverview.screenOnEnergyWh > 0f) {
-                currentOverview.screenOnEnergyWh.toDouble()
-            } else if (currentOverview.screenOnPowerWatts > 0f && onDur > 0L) {
-                currentOverview.screenOnPowerWatts.toDouble() * (onDur / 3600000.0)
-            } else 0.0
+        // 彻底去拔电会话化：满电续航预测严格基于已落盘归档的历史放电记录，绝不混入当前未完结拔电会话（currentOverview）
 
-            val offDur = currentOverview.screenOffDurationMs
-            val offEnergy = if (currentOverview.screenOffEnergyWh > 0f) {
-                currentOverview.screenOffEnergyWh.toDouble()
-            } else if (currentOverview.screenOffPowerWatts > 0f && offDur > 0L) {
-                currentOverview.screenOffPowerWatts.toDouble() * (offDur / 3600000.0)
-            } else 0.0
-
-            // 优先尝试基于高频采样点切片（v2.2 细粒度重构）
-            val slicedCurrent = if (!currentTrendPoints.isNullOrEmpty()) {
-                sliceTrendPointsToIntervals(
-                    points = currentTrendPoints,
-                    expectedScreenOnDurMs = onDur.takeIf { it > 0L },
-                    expectedScreenOnEnergyWh = onEnergy.takeIf { it > 0.0 },
-                    expectedScreenOffDurMs = offDur.takeIf { it > 0L },
-                    expectedScreenOffEnergyWh = offEnergy.takeIf { it > 0.0 }
-                )
-            } else {
-                emptyList()
-            }
-
-            val hasOnSlice = slicedCurrent.any { it.isScreenOn }
-            val hasOffSlice = slicedCurrent.any { !it.isScreenOn }
-
-            if (slicedCurrent.isNotEmpty()) {
-                for (slice in slicedCurrent.sortedByDescending { it.endTimeMs }) {
-                    val fullAppend = tryAppendInterval(slice)
-                    if (fullAppend) return intervals
-                }
-            }
-
-            // 若细粒度采样切片中缺少息屏区间（例如整段息屏期间都在深度休眠挂起未采到离散点），
-            // 但宏观会话具备实测息屏时长与能量，必须宏观补齐，杜绝息屏物理数据丢失
-            if (!hasOffSlice && offDur > 0L && offEnergy > 0.0) {
-                val pOff = offEnergy / (offDur.toDouble() / 3600000.0)
-                val fullAppend = tryAppendInterval(
-                    DischargeInterval(
-                        startTimeMs = now - onDur - offDur,
-                        endTimeMs = now - onDur,
-                        durationMs = offDur,
-                        energyWh = offEnergy,
-                        powerWatts = pOff,
-                        isScreenOn = false,
-                        quality = DataQuality.VALID
-                    )
-                )
-                if (fullAppend) return intervals
-            }
-
-            // 若细粒度采样切片中缺少亮屏区间，宏观补齐
-            if (!hasOnSlice && onDur > 0L && onEnergy > 0.0) {
-                val pOn = onEnergy / (onDur.toDouble() / 3600000.0)
-                val fullAppend = tryAppendInterval(
-                    DischargeInterval(
-                        startTimeMs = now - onDur,
-                        endTimeMs = now,
-                        durationMs = onDur,
-                        energyWh = onEnergy,
-                        powerWatts = pOn,
-                        isScreenOn = true,
-                        quality = DataQuality.VALID
-                    )
-                )
-                if (fullAppend) return intervals
-            }
-        }
-
-        // 2. 倒序解构历史归档记录（严格按有效结束物理时间戳降序排序）
+        // 倒序解构历史归档记录（严格按有效结束物理时间戳降序排序）
         val eligibleRecords = allRecords.filter { record ->
-            !record.isCharging && record.getEffectiveStartTimeMs() <= (baseTimestamp + 60_000L)
+            !record.isCharging && record.isCompleted && record.getEffectiveStartTimeMs() <= (baseTimestamp + 60_000L)
         }.sortedByDescending { it.getEffectiveEndTimeMs() }
 
         for (record in eligibleRecords) {
-            // 若历史记录中包含未完结草稿且当前已存在实时会话，跳过旧草稿以最新实时数据为准
-            if (!record.isCompleted && currentOverview != null) {
-                continue
-            }
 
             val recEndTs = record.getEffectiveEndTimeMs()
             val onDur = record.getScreenOnDurationMs()

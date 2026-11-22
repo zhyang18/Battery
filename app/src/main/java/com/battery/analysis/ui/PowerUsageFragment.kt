@@ -1556,7 +1556,14 @@ class PowerUsageFragment : Fragment() {
             overview = overview
         )
 
-        val effectiveFullDurationMs = remEstimate?.benchmarkFullMs ?: fullDurationMs
+        val effectiveFullDurationMs = sevenDays?.v2Result?.let {
+            when (rowType) {
+                ROW_SCREEN_ON -> it.screenOnFullRuntimeMs
+                ROW_SCREEN_OFF -> it.screenOffFullRuntimeMs
+                ROW_GLOBAL -> it.fullRuntimeMs
+                else -> null
+            }
+        } ?: fullDurationMs
         val message = BatteryEnergyCalculator.formatDischargeSpeedCardDetailMessage(
             rowType = rowType,
             currentRatePercentPerHour = benchmarkRate,

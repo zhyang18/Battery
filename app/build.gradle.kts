@@ -13,8 +13,8 @@ android {
         applicationId = "com.battery.analysis"
         minSdk = 24
         targetSdk = 36
-        versionCode = 371
-        versionName = "1.12.1"
+        versionCode = 375
+        versionName = "1.12.5"
 
         externalNativeBuild {
             cmake {

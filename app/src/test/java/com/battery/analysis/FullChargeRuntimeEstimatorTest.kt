@@ -4,6 +4,7 @@ import com.battery.analysis.domain.estimator.FullChargeEnergyEstimator
 import com.battery.analysis.domain.estimator.FullChargeRuntimeEstimator
 import com.battery.analysis.domain.estimator.PowerRegimeClassifier
 import com.battery.analysis.domain.estimator.PowerSampleNormalizer
+import com.battery.analysis.domain.estimator.RobustPowerStatistics
 import com.battery.analysis.domain.estimator.UsageProfileEstimator
 import com.battery.analysis.domain.estimator.model.DataQuality
 import com.battery.analysis.domain.estimator.model.DataSufficiencyLevel
@@ -195,20 +196,38 @@ class FullChargeRuntimeEstimatorTest {
         val sevenDaysMs = 7L * 24L * 3600L * 1000L
         val now = System.currentTimeMillis()
 
-        // 构造一个在当前窗口内的 100 小时会话（从 now - 100h 到 now）
-        val currentOverview = PowerOverviewStats(
+        // 构造一个在当前自然时间窗口内的 100 小时已归档历史记录（从 now - 100h 到 now）
+        val record1 = PowerUsageRecord(
+            id = now - 100L * 3600L * 1000L,
+            lastCheckpointTime = now,
+            recordTime = "2026-10-14 10:00:00",
+            levelPercent = 80,
+            voltageVolts = 3.85f,
+            temperature = 25f,
+            energyWh = 15f,
+            isCharging = false,
             avgPowerWatts = 2.0f,
-            totalEnergyWh = 200f,
-            totalDurationMs = 100L * 3600L * 1000L,
-            screenOnDurationMs = 50L * 3600L * 1000L,
+            screenOnPowerWatts = 3.0f,
+            screenOffPowerWatts = 1.0f,
+            screenOnDurationText = "50h",
+            screenOffDurationText = "50h",
+            totalDurationText = "100h",
+            remainingScreenOnText = "",
+            remainingCompositeText = "",
+            remainingScreenOffText = "",
+            isShizukuRealData = false,
+            appCount = 0,
+            trendPointsJson = "",
+            appListJson = "",
             screenOnEnergyWh = 150f,
-            screenOffDurationMs = 50L * 3600L * 1000L,
-            screenOffEnergyWh = 50f
+            screenOffEnergyWh = 50f,
+            totalEnergyWh = 200f,
+            isCompleted = true
         )
 
         // 构造一个结束于 now - 120h，持续 100 小时的历史记录（跨越 now - 168h 边界 52 小时）
         // 落在 [now - 168h, now] 窗口内的有效放电时长为 100h + 48h = 148h
-        val record = PowerUsageRecord(
+        val record2 = PowerUsageRecord(
             id = now - 220L * 3600L * 1000L,
             lastCheckpointTime = now - 120L * 3600L * 1000L,
             recordTime = "2026-10-10 10:00:00",
@@ -232,12 +251,13 @@ class FullChargeRuntimeEstimatorTest {
             appListJson = "",
             screenOnEnergyWh = 100f,
             screenOffEnergyWh = 10f,
-            totalEnergyWh = 110f
+            totalEnergyWh = 110f,
+            isCompleted = true
         )
 
         val intervals = sampleNormalizer.extractDischargeIntervals(
-            currentOverview = currentOverview,
-            allRecords = listOf(record),
+            currentOverview = null,
+            allRecords = listOf(record1, record2),
             maxTargetDurationMs = sevenDaysMs,
             baseTimestamp = now
         )
@@ -1275,5 +1295,102 @@ class FullChargeRuntimeEstimatorTest {
         assertEquals("跨越边界的宏观记录截断后时长严格等于落入窗口的有效时长 12h", expectedDurMs, totalDurMs)
         assertTrue("截断后每个区间的持续时间必须严格小于等于其原始分配时长", intervals.all { it.durationMs <= 10L * 3600L * 1000L })
         assertTrue("截断后能量守恒且严格小于原始总能量", totalEnergyWh < 20.0)
+    }
+
+    /**
+     * 测试 16：验证持续重载（例如游戏 10W）在逐秒采样（dt < 10s）切片时，
+     * 不会被早熟误判为 ON_NORMAL 并被错误与普通载合并；
+     * 且孤立短尖峰（< 10s）能被正确防抖降级为 ON_NORMAL。
+     */
+    @Test
+    fun testSliceTrendPoints_SustainedHeavyNotMergedIntoNormal() {
+        val baseTs = 1000_000L
+        val points = mutableListOf<PowerDischargePoint>()
+        // 1. 30 秒的普通载（2.0W），每秒一个点
+        for (i in 0..30) {
+            points.add(
+                PowerDischargePoint(
+                    timestamp = baseTs + i * 1000L,
+                    elapsedHours = i / 3600f,
+                    batteryLevel = 90,
+                    powerWatts = 2.0f,
+                    isScreenOn = true
+                )
+            )
+        }
+        // 2. 60 秒的持续重载游戏（10.0W），每秒一个点 (dt = 1s < 10s)
+        for (i in 31..90) {
+            points.add(
+                PowerDischargePoint(
+                    timestamp = baseTs + i * 1000L,
+                    elapsedHours = i / 3600f,
+                    batteryLevel = 88,
+                    powerWatts = 10.0f,
+                    isScreenOn = true
+                )
+            )
+        }
+
+        val intervals = sampleNormalizer.sliceTrendPointsToIntervals(points)
+        assertEquals("应成功切片出普通载与持续重载 2 个独立区间", 2, intervals.size)
+
+        val classifier = PowerRegimeClassifier()
+        val r0 = classifier.classify(intervals[0])
+        val r1 = classifier.classify(intervals[1])
+
+        assertEquals("前段应为普通日常中载", PowerRegime.ON_NORMAL, r0)
+        assertEquals("持续 60s 的 10W 重载必须被独立确立为持续重载 ON_HEAVY，严禁被吸收混入 ON_NORMAL", PowerRegime.ON_HEAVY, r1)
+        assertEquals(2.0, intervals[0].powerWatts, 0.05)
+        assertEquals(10.0, intervals[1].powerWatts, 0.15)
+    }
+
+    /**
+     * 测试 17：验证亮屏切片在经历波峰抽稀能量放大时，
+     * 能严格遵循物理守恒缩放至 expectedScreenOnEnergyWh，杜绝能量膨胀。
+     */
+    @Test
+    fun testSliceTrendPoints_ScreenOnEnergyScale_DownsampledPeakBiasConservation() {
+        val baseTs = 1000_000L
+        val points = mutableListOf<PowerDischargePoint>()
+        // 构造 10 分钟亮屏，每 60 秒一个采样点，功率 10.0W（梯形积分原始能量为 10W * (10/60)h = 1.667 Wh）
+        for (i in 0..10) {
+            points.add(
+                PowerDischargePoint(
+                    timestamp = baseTs + i * 60_000L,
+                    elapsedHours = (i * 60_000L) / 3600_000f,
+                    batteryLevel = 90,
+                    powerWatts = 10.0f,
+                    isScreenOn = true
+                )
+            )
+        }
+
+        // 真实实测能量仅为 0.50 Wh (energyScale = 0.50 / 1.667 = 0.30，之前会被 0.70 硬门限拦住)
+        val intervals = sampleNormalizer.sliceTrendPointsToIntervals(
+            points = points,
+            expectedScreenOnDurMs = 10 * 60_000L,
+            expectedScreenOnEnergyWh = 0.50
+        )
+
+        assertEquals(1, intervals.size)
+        assertEquals("亮屏切片能量必须精确缩放至实测能量 0.50 Wh", 0.50, intervals[0].energyWh, 0.01)
+        val expectedPower = 0.50 / (10.0 / 60.0) // 3.0 W
+        assertEquals("亮屏切片平均功率必须守恒为 3.0 W", expectedPower, intervals[0].powerWatts, 0.01)
+    }
+
+    /**
+     * 测试 18：验证加权中位数算法能够有效抵御高频小碎片短尖峰对设备基准功耗的扭曲。
+     */
+    @Test
+    fun testWeightedMedian_RobustAgainstShortSpikes() {
+        val items = listOf(
+            Pair(2.0, 3600.0), // 1小时日常 2.0W (权重 3600s)
+            Pair(10.0, 2.0),   // 2秒瞬态尖峰 10W (权重 2s)
+            Pair(10.0, 2.0),   // 2秒瞬态尖峰 10W (权重 2s)
+            Pair(10.0, 2.0)    // 2秒瞬态尖峰 10W (权重 2s)
+        )
+        val weightedMedian = RobustPowerStatistics.calculateWeightedMedian(items)
+        assertNotNull(weightedMedian)
+        assertEquals("时间加权中位数应锁定为持续占支配地位的 2.0W，而非被短尖峰数量拉偏", 2.0, weightedMedian!!, 0.01)
     }
 }

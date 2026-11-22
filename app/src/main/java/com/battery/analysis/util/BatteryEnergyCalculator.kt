@@ -885,25 +885,6 @@ object BatteryEnergyCalculator {
             "--"
         }
 
-        val sessionRateStr = if (sessionRatePercentPerHour != null && sessionRatePercentPerHour > 0f) {
-            String.format(Locale.getDefault(), "%.1f%%/h", sessionRatePercentPerHour)
-        } else {
-            "--"
-        }
-
-        val sevenDaysRateStr = if (sevenDaysRatePercentPerHour != null && sevenDaysRatePercentPerHour > 0f) {
-            String.format(Locale.getDefault(), "%.1f%%/h", sevenDaysRatePercentPerHour)
-        } else {
-            "--"
-        }
-
-        val sessionDurStr = if (sessionDurationMs != null && sessionDurationMs > 0L) {
-            val dur = formatDurationWithSeconds(sessionDurationMs)
-            if (dur != "--") dur else ""
-        } else {
-            ""
-        }
-        val sevenDaysDurStr = formatStatsDuration(sevenDaysDurationMs)
         val fullDurationStr = formatDurationWithSeconds(fullDurationMs)
         val remainingDurStr = formatDurationWithSeconds(remainingDurationMs)
 
@@ -927,15 +908,8 @@ object BatteryEnergyCalculator {
                 buildString {
                     if (context != null) {
                         append(context.getString(R.string.prediction_title_screen_on) + "\n")
-                        val subText = if (sessionDurStr.isNotBlank()) " " + context.getString(R.string.prediction_session_sub_screen_on, sessionDurStr) else ""
-                        append(context.getString(R.string.prediction_session_drain_rate, "$sessionRateStr$subText") + "\n")
                     } else {
                         append("【亮屏续航预测】\n")
-                        if (sessionDurStr.isNotBlank()) {
-                            append("• 当前会话放电速度：$sessionRateStr (亮屏 $sessionDurStr)\n")
-                        } else {
-                            append("• 当前会话放电速度：$sessionRateStr\n")
-                        }
                     }
 
                     if (context != null) {
@@ -998,7 +972,7 @@ object BatteryEnergyCalculator {
                                 if (context != null) {
                                     appendSubItem(context.getString(R.string.prediction_adaptive_weights, wm, wl, wf))
                                 } else {
-                                    appendSubItem("权重融合比例：本次会话 ${wm}% · 历史大盘 ${wl}% · 即时 ${wf}%")
+                                    appendSubItem("权重融合比例：滑动实测 ${wm}% · 历史大盘 ${wl}% · 即时 ${wf}%")
                                 }
                             }
 
@@ -1028,8 +1002,8 @@ object BatteryEnergyCalculator {
                         }
                     }
 
-                    // 亮屏满电续航时长对齐：优先采用与卡片同源平滑的 benchmarkFullMs，保证卡片与弹窗数值绝对一致，且不低于当前剩余续航
-                    val effectiveFullOnMs = (remainingEstimate?.benchmarkFullMs ?: v2Result?.screenOnFullRuntimeMs ?: fullDurationMs)?.let { full ->
+                    // 亮屏满电续航时长：优先采用 7 天大盘稳态工况满电续航，确保满电标杆坚若磐石；无大盘时平滑降级采用基准推算
+                    val effectiveFullOnMs = (v2Result?.screenOnFullRuntimeMs ?: remainingEstimate?.benchmarkFullMs ?: fullDurationMs)?.let { full ->
                         remainingEstimate?.remainingMs?.let { rem -> maxOf(full, rem) } ?: full
                     }
 
@@ -1124,14 +1098,12 @@ object BatteryEnergyCalculator {
                     if (context != null) {
                         append(context.getString(R.string.prediction_real_capacity, capacityStr) + "\n")
                         append(context.getString(R.string.prediction_notes_header))
-                        append(context.getString(R.string.prediction_note_screen_on_1))
                         append(context.getString(R.string.prediction_note_screen_on_2))
                         append(context.getString(R.string.prediction_note_screen_on_3))
                         append(context.getString(R.string.prediction_note_screen_on_5))
                     } else {
                         append("• 预测基于容量：$capacityStr\n\n")
                         append("💡 说明：\n")
-                        append("• 会话放电速度反映本次拔电以来的实际平均耗电表现；\n")
                         append("• 预测基准放电速度基于大样本历史稳态工况推算，作为当前剩余续航的基准；\n")
                         append("• 满电亮屏续航自适应历史窗口与衰减权重；\n")
                         append("• 剩余续航基于物理能量与自适应多时间尺度推算。")
@@ -1143,15 +1115,8 @@ object BatteryEnergyCalculator {
                 buildString {
                     if (context != null) {
                         append(context.getString(R.string.prediction_title_screen_off) + "\n")
-                        val subText = if (sessionDurStr.isNotBlank()) " " + context.getString(R.string.prediction_session_sub_screen_off, sessionDurStr) else ""
-                        append(context.getString(R.string.prediction_session_drain_rate, "$sessionRateStr$subText") + "\n")
                     } else {
                         append("【息屏续航预测】\n")
-                        if (sessionDurStr.isNotBlank()) {
-                            append("• 当前会话放电速度：$sessionRateStr (息屏 $sessionDurStr)\n")
-                        } else {
-                            append("• 当前会话放电速度：$sessionRateStr\n")
-                        }
                     }
 
                     if (context != null) {
@@ -1214,7 +1179,7 @@ object BatteryEnergyCalculator {
                                 if (context != null) {
                                     appendSubItem(context.getString(R.string.prediction_adaptive_weights, wm, wl, wf))
                                 } else {
-                                    appendSubItem("权重融合比例：本次会话 ${wm}% · 历史大盘 ${wl}% · 即时 ${wf}%")
+                                    appendSubItem("权重融合比例：滑动实测 ${wm}% · 历史大盘 ${wl}% · 即时 ${wf}%")
                                 }
                             }
 
@@ -1244,8 +1209,8 @@ object BatteryEnergyCalculator {
                         }
                     }
 
-                    // 息屏满电待机时长对齐：优先采用与卡片同源平滑的 benchmarkFullMs，保证卡片与弹窗数值绝对一致，且不低于当前待机续航
-                    val effectiveFullOffMs = (remainingEstimate?.benchmarkFullMs ?: v2Result?.screenOffFullRuntimeMs ?: fullDurationMs)?.let { full ->
+                    // 息屏满电待机时长：优先采用 7 天大盘稳态工况满电时长，确保满电标杆坚若磐石；无大盘时平滑降级采用基准推算
+                    val effectiveFullOffMs = (v2Result?.screenOffFullRuntimeMs ?: remainingEstimate?.benchmarkFullMs ?: fullDurationMs)?.let { full ->
                         remainingEstimate?.remainingMs?.let { rem -> maxOf(full, rem) } ?: full
                     }
 
@@ -1337,14 +1302,12 @@ object BatteryEnergyCalculator {
                     if (context != null) {
                         append(context.getString(R.string.prediction_real_capacity, capacityStr) + "\n")
                         append(context.getString(R.string.prediction_notes_header))
-                        append(context.getString(R.string.prediction_note_screen_off_1))
                         append(context.getString(R.string.prediction_note_screen_off_2))
                         append(context.getString(R.string.prediction_note_screen_off_3))
                         append(context.getString(R.string.prediction_note_screen_off_5))
                     } else {
                         append("• 预测基于容量：$capacityStr\n\n")
                         append("💡 说明：\n")
-                        append("• 会话放电速度反映本次拔电以来的息屏待机耗电表现；\n")
                         append("• 预测基准放电速度基于大样本历史稳态工况推算，作为推算待机续航的基准；\n")
                         append("• 满电待机时长解构深睡底噪与后台唤醒；\n")
                         append("• 待机续航基于物理能量与多时间尺度稳态推算。")
@@ -1356,15 +1319,8 @@ object BatteryEnergyCalculator {
                 buildString {
                     if (context != null) {
                         append(context.getString(R.string.prediction_title_global) + "\n")
-                        val subText = if (sessionDurStr.isNotBlank()) " " + context.getString(R.string.prediction_session_sub_discharge, sessionDurStr) else ""
-                        append(context.getString(R.string.prediction_session_drain_rate, "$sessionRateStr$subText") + "\n")
                     } else {
                         append("【全局续航预测】\n")
-                        if (sessionDurStr.isNotBlank()) {
-                            append("• 当前会话放电速度：$sessionRateStr (放电 $sessionDurStr)\n")
-                        } else {
-                            append("• 当前会话放电速度：$sessionRateStr\n")
-                        }
                     }
 
                     if (context != null) {
@@ -1427,7 +1383,7 @@ object BatteryEnergyCalculator {
                                 if (context != null) {
                                     appendSubItem(context.getString(R.string.prediction_adaptive_weights, wm, wl, wf))
                                 } else {
-                                    appendSubItem("权重融合比例：本次会话 ${wm}% · 历史大盘 ${wl}% · 即时 ${wf}%")
+                                    appendSubItem("权重融合比例：滑动实测 ${wm}% · 历史大盘 ${wl}% · 即时 ${wf}%")
                                 }
                             }
 
@@ -1457,8 +1413,8 @@ object BatteryEnergyCalculator {
                         }
                     }
 
-                    // 全局满电综合续航时长对齐：优先采用与卡片同源平滑的 benchmarkFullMs，保证卡片与弹窗数值绝对一致，且不低于当前综合剩余续航
-                    val effectiveFullGlobalMs = (remainingEstimate?.benchmarkFullMs ?: v2Result?.fullRuntimeMs ?: fullDurationMs)?.let { full ->
+                    // 全局满电综合续航时长：优先采用 7 天大盘稳态工况满电时长，确保满电标杆坚若磐石；无大盘时平滑降级采用基准推算
+                    val effectiveFullGlobalMs = (v2Result?.fullRuntimeMs ?: remainingEstimate?.benchmarkFullMs ?: fullDurationMs)?.let { full ->
                         remainingEstimate?.remainingMs?.let { rem -> maxOf(full, rem) } ?: full
                     }
 
@@ -1538,14 +1494,12 @@ object BatteryEnergyCalculator {
                     if (context != null) {
                         append(context.getString(R.string.prediction_real_capacity, capacityStr) + "\n")
                         append(context.getString(R.string.prediction_notes_header))
-                        append(context.getString(R.string.prediction_note_global_1))
                         append(context.getString(R.string.prediction_note_global_2))
                         append(context.getString(R.string.prediction_note_global_5))
                         append(context.getString(R.string.prediction_note_global_6))
                     } else {
                         append("• 预测基于容量：$capacityStr\n\n")
                         append("💡 说明：\n")
-                        append("• 会话放电速度反映本次拔电以来的全局综合耗电表现；\n")
                         append("• 预测基准放电速度基于大样本历史稳态工况推算，作为推算综合剩余续航的基准；\n")
                         append("• 满电综合续航自适应历史窗口与工况建模；\n")
                         append("• 剩余续航基于物理能量与多时间尺度综合推算。")

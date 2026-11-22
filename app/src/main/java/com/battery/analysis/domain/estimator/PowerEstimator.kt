@@ -22,7 +22,7 @@ enum class EstimatorProfile {
 
 /**
  * 自适应多时间尺度放电功耗估计器。
- * 融合 Fast（最近 ~5 分钟操作）、Medium（当前会话 ~30-60 分钟稳态）与 Long（近 7 天大样本习惯）三时间尺度，
+ * 融合 Fast（最近 ~5 分钟操作）、Medium（近期连续滑动窗口 ~30-60 分钟稳态）与 Long（近 7 天大样本习惯）三时间尺度，
  * 并结合 MAD 异常抑制与工况突变检测，动态求解未来放电的代表性预测功率。
  *
  * @param profile 估计器所处的工作场景画像分类 [EstimatorProfile]（默认 [EstimatorProfile.SCREEN_ON]）

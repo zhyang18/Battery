@@ -105,71 +105,20 @@ object SevenDaysDischargeCalculator {
         var globalScopeOnDur = 0L
         var globalScopeOffDur = 0L
 
-        // 1. 优先累加最新的、当前正在进行的活跃放电会话
-        if (currentOverview != null) {
-            val curGDur = if (currentOverview.totalDurationMs > 0L) {
-                currentOverview.totalDurationMs
-            } else {
-                parseDurationTextToMs(currentOverview.totalDurationText)
-            }
-            val curGEnergy = if (currentOverview.totalEnergyWh > 0f) {
-                currentOverview.totalEnergyWh.toDouble()
-            } else if (currentOverview.avgPowerWatts > 0f && curGDur > 0L) {
-                currentOverview.avgPowerWatts.toDouble() * (curGDur / 3600000.0)
-            } else {
-                0.0
-            }
-            val gRatio = globalAcc.add(curGDur, curGEnergy)
+        // 彻底去拔电会话化：7天历史大盘放电统计与满电续航预测，严格纯粹基于数据库中已完结落盘的历史记录（allRecords），
+        // 绝不注入当前未完结拔电会话（currentOverview），保证大盘基准稳若磐石，彻底消除拔电瞬间的数据扰动。
 
-            val curOnDur = if (currentOverview.screenOnDurationMs > 0L) {
-                currentOverview.screenOnDurationMs
-            } else {
-                parseDurationTextToMs(currentOverview.screenOnDurationText)
-            }
-            val curOnEnergy = if (currentOverview.screenOnEnergyWh > 0f) {
-                currentOverview.screenOnEnergyWh.toDouble()
-            } else if (currentOverview.screenOnPowerWatts > 0f && curOnDur > 0L) {
-                currentOverview.screenOnPowerWatts.toDouble() * (curOnDur / 3600000.0)
-            } else {
-                0.0
-            }
-            onAcc.add(curOnDur, curOnEnergy)
-
-            val curOffDur = if (currentOverview.screenOffDurationMs > 0L) {
-                currentOverview.screenOffDurationMs
-            } else {
-                parseDurationTextToMs(currentOverview.screenOffDurationText)
-            }
-            val curOffEnergy = if (currentOverview.screenOffEnergyWh > 0f) {
-                currentOverview.screenOffEnergyWh.toDouble()
-            } else if (currentOverview.screenOffPowerWatts > 0f && curOffDur > 0L) {
-                currentOverview.screenOffPowerWatts.toDouble() * (curOffDur / 3600000.0)
-            } else {
-                0.0
-            }
-            offAcc.add(curOffDur, curOffEnergy)
-
-            if (gRatio > 0.0) {
-                globalScopeOnDur += (curOnDur * gRatio).toLong()
-                globalScopeOffDur += (curOffDur * gRatio).toLong()
-            }
-        }
-
-        // 2. 倒序加载历史归档记录（getAllRecords 已默认按 id DESC 倒序排序）
+        // 倒序加载历史归档记录（getAllRecords 已默认按 id DESC 倒序排序）
         val dbHelper = PowerUsageDbHelper.getInstance(context)
         val allRecords = dbHelper.getAllRecords()
 
-        // 筛选符合 168 小时滚动墙钟窗口与基准时间戳的历史记录（排除未来时间戳记录与充电异常记录，并按有效结束时间倒序排序）
+        // 筛选符合 168 小时滚动墙钟窗口与基准时间戳的已完结历史记录（排除未来时间戳记录、充电异常记录与未完结草稿）
         val windowStartTs = baseTimestamp - SEVEN_DAYS_MS
         val eligibleRecords = allRecords.filter { record ->
-            !record.isCharging && record.getEffectiveStartTimeMs() <= (baseTimestamp + 60_000L)
+            !record.isCharging && record.isCompleted && record.getEffectiveStartTimeMs() <= (baseTimestamp + 60_000L)
         }.sortedByDescending { it.getEffectiveEndTimeMs() }
 
         for (record in eligibleRecords) {
-            // 若历史记录中包含未完结的检查点草稿，且当前存在实时会话 currentOverview，则跳过旧草稿以当前最新数据为准
-            if (!record.isCompleted && currentOverview != null) {
-                continue
-            }
 
             val recEndTs = record.getEffectiveEndTimeMs()
             val recStartTs = record.getEffectiveStartTimeMs()
@@ -315,17 +264,11 @@ object SevenDaysDischargeCalculator {
                 notes = setOf("基于$sourceDesc (${String.format(Locale.US, "%.2fWh", totalCapacityWh)})")
             )
             val v2Normalizer = com.battery.analysis.domain.estimator.PowerSampleNormalizer()
-            val runningDraftPoints = if (currentOverview != null && currentTrendPoints.isNullOrEmpty()) {
-                allRecords.firstOrNull { !it.isCompleted }?.let { rec ->
-                    com.battery.analysis.domain.estimator.PowerSampleNormalizer.parseTrendPoints(rec.trendPointsJson)
-                }
-            } else null
-            val effectiveTrendPoints = currentTrendPoints ?: runningDraftPoints
             val (v2Intervals, v2Metrics) = v2Normalizer.extractAdaptiveDischargeIntervals(
-                currentOverview = currentOverview,
+                currentOverview = null,
                 allRecords = allRecords,
                 baseTimestamp = baseTimestamp,
-                currentTrendPoints = effectiveTrendPoints
+                currentTrendPoints = currentTrendPoints
             )
             v2Estimator.estimateFromIntervals(v2Intervals, v2EnergyEstimate, v2Metrics)
         } catch (_: Exception) {

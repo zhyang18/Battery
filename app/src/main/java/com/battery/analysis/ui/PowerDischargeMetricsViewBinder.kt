@@ -187,18 +187,17 @@ object PowerDischargeMetricsViewBinder {
             tvScreenOffRemaining.setUnitText(formatRemainingDurationOnly(remOffMs))
             tvGlobalRemaining.setUnitText(formatRemainingDurationOnly(remGlobalMs))
 
-            // 核心物理口径对齐：卡片第二行右侧满电续航分母与第三行进度条分母，
-            // 必须与第一行预测基准放电速度采用严格同一物理做功基准，
-            // 保证 Rate * (FullDuration / 3600_000) ≈ 100%，且 remMs <= fullMs 绝对守恒自洽，彻底根除倒挂与数值割裂
-            val fullOnMs: Long? = tripleResult.screenOnEstimate.benchmarkFullMs
+            // 满电续航稳态标杆：优先采用 7 天大盘典型工况稳态满电续航，确保满电耐力标杆坚若磐石，
+            // 绝不随应用切换或即时使用行为频繁变动（恢复旧版本极度稳定的满电体验）；大盘数据未就绪时降级采用基准推算
+            val fullOnMs: Long? = sevenDaysStats?.v2Result?.screenOnFullRuntimeMs
+                ?: tripleResult.screenOnEstimate.benchmarkFullMs
                 ?: onBenchmarkRate?.takeIf { it > 0f }?.let { ((100.0 / it.toDouble()) * 3600.0 * 1000.0).roundToLong() }
-                ?: sevenDaysStats?.v2Result?.screenOnFullRuntimeMs
-            val fullOffMs: Long? = tripleResult.screenOffEstimate.benchmarkFullMs
+            val fullOffMs: Long? = sevenDaysStats?.v2Result?.screenOffFullRuntimeMs
+                ?: tripleResult.screenOffEstimate.benchmarkFullMs
                 ?: offBenchmarkRate?.takeIf { it > 0f }?.let { ((100.0 / it.toDouble()) * 3600.0 * 1000.0).roundToLong() }
-                ?: sevenDaysStats?.v2Result?.screenOffFullRuntimeMs
-            val fullGlobalMs: Long? = tripleResult.globalEstimate.benchmarkFullMs
+            val fullGlobalMs: Long? = sevenDaysStats?.v2Result?.fullRuntimeMs
+                ?: tripleResult.globalEstimate.benchmarkFullMs
                 ?: globalBenchmarkRate?.takeIf { it > 0f }?.let { ((100.0 / it.toDouble()) * 3600.0 * 1000.0).roundToLong() }
-                ?: sevenDaysStats?.v2Result?.fullRuntimeMs
 
             tvScreenOnRemainingLabel.setUnitText(formatRemainingDurationOnly(fullOnMs))
             tvScreenOffRemainingLabel.setUnitText(formatRemainingDurationOnly(fullOffMs))

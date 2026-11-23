@@ -618,7 +618,11 @@ class PowerUsageFragment : Fragment() {
                     powerManager.getCachedPowerPackage()?.let { cached ->
                         renderFullPowerData(cached, markAsRefreshed = false)
                     }
+                } else if (hasRendered) {
+                    // 处于防刷新周期内切回前台：立即对齐从后台到前台这段时间流逝的挂钟时长，驱动剩余续航卡片自然递减
+                    adapter.tickRemainingRuntimeDecay()
                 }
+                startDischargeRuntimeTicker()
             }
             updateShizukuBannerState()
             checkNormalPermissionBanner()
@@ -634,6 +638,7 @@ class PowerUsageFragment : Fragment() {
         super.onPause()
         stopChargingPolling()
         stopDischargePolling()
+        stopDischargeRuntimeTicker()
         lastRenderedPointsCount = -1
         chargingManager.flushChargingSessionToPrefsAsync()
         activity?.window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
@@ -1642,6 +1647,7 @@ class PowerUsageFragment : Fragment() {
             binding.coordinatorPower.requestLayout()
 
             stopDischargePolling()
+            stopDischargeRuntimeTicker()
             renderChargingData()
             startChargingPolling()
 
@@ -1655,6 +1661,7 @@ class PowerUsageFragment : Fragment() {
             applyKeepScreenOn(false)
             binding.swipeRefreshLayout.isEnabled = true
             stopChargingPolling()
+            startDischargeRuntimeTicker()
             binding.tvPowerTitle.text = getString(R.string.power_stats_title)
             binding.tvPowerCursorTime.text = ""
             binding.tvPowerCursorTime.visibility = View.GONE
@@ -1802,6 +1809,36 @@ class PowerUsageFragment : Fragment() {
     private fun stopDischargePolling() {
         dischargePollingJob?.cancel()
         dischargePollingJob = null
+    }
+
+    /** 放电剩余续航前台自然流逝心跳协程（周期性扣减流逝时长，确保分钟级倒计时及时刷新） */
+    private var dischargeRuntimeTickerJob: Job? = null
+
+    /**
+     * 启动放电剩余续航前台挂钟自然流逝心跳协程。
+     * 在用户停留在耗电统计页面期间，每 30 秒依据真实物理挂钟时间流逝，
+     * 驱动适配器内的放电剩余续航卡片及时、平滑地单向自然递减，
+     * 彻底消除停留在前台界面时剩余续航长时间静止不动的迟滞感。
+     */
+    private fun startDischargeRuntimeTicker() {
+        dischargeRuntimeTickerJob?.cancel()
+        dischargeRuntimeTickerJob = viewLifecycleOwner.lifecycleScope.launch(Dispatchers.Main) {
+            while (isActive) {
+                delay(30_000L)
+                if (!isActive) break
+                if (!isViewingSnapshot && !chargingManager.isCharging() && currentDisplayTab == 0) {
+                    adapter.tickRemainingRuntimeDecay()
+                }
+            }
+        }
+    }
+
+    /**
+     * 停止正在运行的放电剩余续航前台挂钟自然流逝心跳协程。
+     */
+    private fun stopDischargeRuntimeTicker() {
+        dischargeRuntimeTickerJob?.cancel()
+        dischargeRuntimeTickerJob = null
     }
 
     /**

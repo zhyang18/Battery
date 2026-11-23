@@ -909,14 +909,19 @@ class RuntimeEstimator(
             ((totalCapacityWh.toDouble() / effectiveOnPwr) * 3600.0 * 1000.0 * maxTheoreticalRatio).roundToLong().coerceAtLeast(0L)
         } else null
 
-        // 核心物理修正：rawBaseOnMs 的物理基准必须以 onEstimate.remainingMs（由 PowerEstimator 多时间尺度融合计算得出）为核心！
-        // 严格遵循：若存在理论剩余上限限制，则以 theoreticalRemainingCapOnMs 约束；绝不可将目标值直接粗暴硬编码为 usableEnergy / longOnPower 导致当前会话做功被完全抹杀！
-        val rawBaseOnMs = onEstimate.remainingMs?.let {
-            if (theoreticalRemainingCapOnMs != null && theoreticalRemainingCapOnMs > 0L) minOf(it, theoreticalRemainingCapOnMs) else it
-        } ?: if (longOnPower != null && longOnPower > 0.0 && usableEnergy != null && usableEnergy > 0.0) {
+        // 核心物理基准锚定：
+        // 优先基于 7 天历史大样本的稳态物理放电功率 longOnPower 结合当前可用能量推算基准续航，
+        // 确保基准随着可用能量或电量自然消耗呈现坚若磐石的单调线性递减（恢复历史极佳的线性体验）；
+        // 仅在缺失长期大样本（如刚安装/无历史）时采纳多时间尺度融合结果 onEstimate.remainingMs 承接。
+        // 即时工况做功快慢则通过动态能耗流速倍率 onDrainRate 调节挂钟时间消耗速率（重载加速消耗、轻载减速节省）。
+        val rawBaseOnMs = if (longOnPower != null && longOnPower > 0.0 && usableEnergy != null && usableEnergy > 0.0) {
             val unconstrained = ((usableEnergy / longOnPower) * 3600.0 * 1000.0).roundToLong().coerceAtLeast(0L)
             if (theoreticalRemainingCapOnMs != null && theoreticalRemainingCapOnMs > 0L) minOf(unconstrained, theoreticalRemainingCapOnMs) else unconstrained
-        } else null
+        } else {
+            onEstimate.remainingMs?.let {
+                if (theoreticalRemainingCapOnMs != null && theoreticalRemainingCapOnMs > 0L) minOf(it, theoreticalRemainingCapOnMs) else it
+            }
+        }
 
         val hasAuthoritativeLongOn = longOnPower != null && longOnPower > 0.0
         val smoothedOnMs = smoother.smoothRemainingRuntime(
@@ -942,13 +947,15 @@ class RuntimeEstimator(
         val theoreticalRemainingCapOffMs = if (effectiveOffPwr != null && effectiveOffPwr > 0.0 && totalCapacityWh != null && totalCapacityWh > 0f) {
             ((totalCapacityWh.toDouble() / effectiveOffPwr) * 3600.0 * 1000.0 * maxTheoreticalRatio).roundToLong().coerceAtLeast(0L)
         } else null
-        // 核心物理修正：rawBaseOffMs 的物理基准必须以 offEstimate.remainingMs（由 PowerEstimator 多时间尺度融合计算得出）为核心！
-        val rawBaseOffMs = offEstimate.remainingMs?.let {
-            if (theoreticalRemainingCapOffMs != null && theoreticalRemainingCapOffMs > 0L) minOf(it, theoreticalRemainingCapOffMs) else it
-        } ?: if (longOffPower != null && longOffPower > 0.0 && usableEnergy != null && usableEnergy > 0.0) {
+        // 息屏待机基准时长锚定
+        val rawBaseOffMs = if (longOffPower != null && longOffPower > 0.0 && usableEnergy != null && usableEnergy > 0.0) {
             val unconstrained = ((usableEnergy / longOffPower) * 3600.0 * 1000.0).roundToLong().coerceAtLeast(0L)
             if (theoreticalRemainingCapOffMs != null && theoreticalRemainingCapOffMs > 0L) minOf(unconstrained, theoreticalRemainingCapOffMs) else unconstrained
-        } else null
+        } else {
+            offEstimate.remainingMs?.let {
+                if (theoreticalRemainingCapOffMs != null && theoreticalRemainingCapOffMs > 0L) minOf(it, theoreticalRemainingCapOffMs) else it
+            }
+        }
 
         val hasAuthoritativeLongOff = longOffPower != null && longOffPower > 0.0
         val smoothedOffMs = smoother.smoothRemainingRuntime(
@@ -976,13 +983,15 @@ class RuntimeEstimator(
         val theoreticalRemainingCapGlobalMs = if (effectiveGlobalPwr != null && effectiveGlobalPwr > 0.0 && totalCapacityWh != null && totalCapacityWh > 0f) {
             ((totalCapacityWh.toDouble() / effectiveGlobalPwr) * 3600.0 * 1000.0 * maxTheoreticalRatio).roundToLong().coerceAtLeast(0L)
         } else null
-        // 核心物理修正：rawBaseGlobalMs 的物理基准必须以 globalEstimate.remainingMs（由 PowerEstimator 多时间尺度融合计算得出）为核心！
-        val rawBaseGlobalMs = globalEstimate.remainingMs?.let {
-            if (theoreticalRemainingCapGlobalMs != null && theoreticalRemainingCapGlobalMs > 0L) minOf(it, theoreticalRemainingCapGlobalMs) else it
-        } ?: if (baseGlobalPower != null && baseGlobalPower > 0.0 && usableEnergy != null && usableEnergy > 0.0) {
+        // 全局综合基准时长锚定
+        val rawBaseGlobalMs = if (baseGlobalPower != null && baseGlobalPower > 0.0 && usableEnergy != null && usableEnergy > 0.0) {
             val unconstrained = ((usableEnergy / baseGlobalPower) * 3600.0 * 1000.0).roundToLong().coerceAtLeast(0L)
             if (theoreticalRemainingCapGlobalMs != null && theoreticalRemainingCapGlobalMs > 0L) minOf(unconstrained, theoreticalRemainingCapGlobalMs) else unconstrained
-        } else null
+        } else {
+            globalEstimate.remainingMs?.let {
+                if (theoreticalRemainingCapGlobalMs != null && theoreticalRemainingCapGlobalMs > 0L) minOf(it, theoreticalRemainingCapGlobalMs) else it
+            }
+        }
 
         val hasAuthoritativeLongGlobal = longGlobalPower != null && longGlobalPower > 0.0
         val smoothedGlobalMs = smoother.smoothRemainingRuntime(
@@ -1002,14 +1011,14 @@ class RuntimeEstimator(
         val safeMinOn = onEstimate.minRemainingMs?.let { minOf(it, effectiveSmoothedOnMs ?: it) } ?: effectiveSmoothedOnMs
         val safeMaxOn = onEstimate.maxRemainingMs?.let { maxOf(it, effectiveSmoothedOnMs ?: it) } ?: effectiveSmoothedOnMs
 
-        // 核心物理稳态解耦：预测基准放电功率优先锁定三时间尺度融合稳态功率（onEstimate.predictedPowerWatts），
+        // 核心物理稳态解耦：预测基准放电功率优先锁定大盘历史稳态功率（longOnPower），大盘缺失时采纳多时间尺度融合稳态功率，
         // 彻底根除使用 (usableEnergy / effectiveSmoothedOnMs) 反算时由浮点微扰与时间流逝引发的数值放大与跳变；
         // 仅在确立工况跃迁突变（isRegimeChanging）期间，允许以平滑后做功速率进行受控动态过渡
         val finalBenchmarkOnWatts = if (onEstimator.isRegimeChanging && effectiveSmoothedOnMs != null && effectiveSmoothedOnMs > 0L && usableEnergy != null && usableEnergy > 0.0) {
             val derivedPower = usableEnergy / (effectiveSmoothedOnMs.toDouble() / 3600_000.0)
-            if (derivedPower in 0.1..25.0) derivedPower else (onEstimate.predictedPowerWatts ?: baseOnPower)
+            if (derivedPower in 0.1..25.0) derivedPower else (longOnPower ?: onEstimate.predictedPowerWatts ?: baseOnPower)
         } else {
-            onEstimate.predictedPowerWatts ?: baseOnPower
+            longOnPower ?: onEstimate.predictedPowerWatts ?: baseOnPower
         }
         val fullOnMs = if (finalBenchmarkOnWatts != null && finalBenchmarkOnWatts > 0.0 && totalCapacityWh != null && totalCapacityWh > 0f) {
             ((totalCapacityWh.toDouble() / finalBenchmarkOnWatts) * 3600.0 * 1000.0).roundToLong().coerceAtLeast(effectiveSmoothedOnMs ?: 0L)
@@ -1036,9 +1045,9 @@ class RuntimeEstimator(
         // 核心物理稳态解耦：息屏待机满电续航与基准待机功率锁定稳态，彻底免受反算波动污染
         val finalBenchmarkOffWatts = if (offEstimator.isRegimeChanging && effectiveSmoothedOffMs != null && effectiveSmoothedOffMs > 0L && usableEnergy != null && usableEnergy > 0.0) {
             val derivedPower = usableEnergy / (effectiveSmoothedOffMs.toDouble() / 3600_000.0)
-            if (derivedPower in 0.005..8.0) derivedPower else (offEstimate.predictedPowerWatts ?: baseOffPower)
+            if (derivedPower in 0.005..8.0) derivedPower else (longOffPower ?: offEstimate.predictedPowerWatts ?: baseOffPower)
         } else {
-            offEstimate.predictedPowerWatts ?: baseOffPower
+            longOffPower ?: offEstimate.predictedPowerWatts ?: baseOffPower
         }
         val fullOffMs = if (finalBenchmarkOffWatts != null && finalBenchmarkOffWatts > 0.0 && totalCapacityWh != null && totalCapacityWh > 0f) {
             ((totalCapacityWh.toDouble() / finalBenchmarkOffWatts) * 3600.0 * 1000.0).roundToLong().coerceAtLeast(effectiveSmoothedOffMs ?: 0L)
@@ -1065,9 +1074,9 @@ class RuntimeEstimator(
         // 核心物理稳态解耦：全局综合满电续航与基准综合功率锁定稳态
         val finalBenchmarkGlobalWatts = if (isGlobalChanging && effectiveSmoothedGlobalMs != null && effectiveSmoothedGlobalMs > 0L && usableEnergy != null && usableEnergy > 0.0) {
             val derivedPower = usableEnergy / (effectiveSmoothedGlobalMs.toDouble() / 3600_000.0)
-            if (derivedPower in 0.05..20.0) derivedPower else (globalEstimate.predictedPowerWatts ?: baseGlobalPower)
+            if (derivedPower in 0.05..20.0) derivedPower else (longGlobalPower ?: globalEstimate.predictedPowerWatts ?: baseGlobalPower)
         } else {
-            globalEstimate.predictedPowerWatts ?: baseGlobalPower
+            longGlobalPower ?: globalEstimate.predictedPowerWatts ?: baseGlobalPower
         }
         val fullGlobalMs = if (finalBenchmarkGlobalWatts != null && finalBenchmarkGlobalWatts > 0.0 && totalCapacityWh != null && totalCapacityWh > 0f) {
             ((totalCapacityWh.toDouble() / finalBenchmarkGlobalWatts) * 3600.0 * 1000.0).roundToLong().coerceAtLeast(effectiveSmoothedGlobalMs ?: 0L)

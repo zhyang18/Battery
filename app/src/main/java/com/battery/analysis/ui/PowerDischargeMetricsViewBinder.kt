@@ -225,6 +225,36 @@ object PowerDischargeMetricsViewBinder {
     }
 
     /**
+     * 定向轻量更新三维度卡片中的第二行剩余续航时间文本与进度指示条。
+     * 专供前台挂钟自然流逝倒计时器调用，无需重新计算放电速率或触发表项全量重排。
+     *
+     * @param binding 放电速度卡片视图绑定对象 [ItemPowerDischargeSpeedBinding]
+     * @param tripleResult 最新平滑自然衰减后的三维度剩余续航结果实体 [com.battery.analysis.domain.estimator.TripleRuntimeResult]
+     */
+    fun updateRemainingRuntimesOnly(
+        binding: ItemPowerDischargeSpeedBinding,
+        tripleResult: com.battery.analysis.domain.estimator.TripleRuntimeResult
+    ) {
+        with(binding) {
+            val remOnMs = tripleResult.screenOnEstimate.remainingMs
+            val remOffMs = tripleResult.screenOffEstimate.remainingMs
+            val remGlobalMs = tripleResult.globalEstimate.remainingMs
+
+            tvScreenOnRemaining.setUnitText(formatRemainingDurationOnly(remOnMs))
+            tvScreenOffRemaining.setUnitText(formatRemainingDurationOnly(remOffMs))
+            tvGlobalRemaining.setUnitText(formatRemainingDurationOnly(remGlobalMs))
+
+            val fullOnMs = tripleResult.screenOnEstimate.benchmarkFullMs
+            val fullOffMs = tripleResult.screenOffEstimate.benchmarkFullMs
+            val fullGlobalMs = tripleResult.globalEstimate.benchmarkFullMs
+
+            updateRuntimeProgressBar(progressScreenOnRemaining, remOnMs, fullOnMs, animate = false)
+            updateRuntimeProgressBar(progressScreenOffRemaining, remOffMs, fullOffMs, animate = false)
+            updateRuntimeProgressBar(progressGlobalRemaining, remGlobalMs, fullGlobalMs, animate = false)
+        }
+    }
+
+    /**
      * 将放电速度与续航预测气泡弹窗的详细说明文案进行关键预测数据高亮强调格式化。
      * 将弹框中的升级模型满电续航时长数值、预测基准放电速度数值以及当前剩余（或待机）续航数值着色为统一的高亮强调色（#AA5AB6），
      * 同时将可信度等级（高/中/差）与数据充分性（数据充足/基本可用/样本较少）按工业级语义状态色彩（绿/橙/红）着色呈现，

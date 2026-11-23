@@ -1196,19 +1196,21 @@ class RuntimeEstimatorTest {
         val remOffHours = remOffMs!! / 3600_000.0
         val remGlobalHours = remGlobalMs!! / 3600_000.0
 
+        // 1. 亮屏剩余续航基准严格以 7 天大样本稳态功率 3.45W 结合可用能量 11.13Wh 计算，基准稳定在 3.22h (约 03h13m) 呈现严格单调线性递减，
+        // 当前会话轻载 2.67W 则作为动态能耗流速 0.77x 减缓时间消耗，坚决杜绝暴增至 4 小时以上
         assertTrue(
-            "亮屏剩余续航应在 3.6h ~ 4.4h 左右（实测为 ${remOnHours}h），绝不能被死锁在 3.22h (03h13m)",
-            remOnHours in 3.6..4.4
+            "亮屏基准续航应稳定在 3.1h ~ 3.4h 左右（实测为 ${remOnHours}h），确保单调线性下降且杜绝瞬态升高",
+            remOnHours in 3.1..3.4
         )
 
-        // 2. 息屏必须融合当前会话 0.42W 的实际待机做功，不再被纯长期 1.14W 锁死在 9.78h (09h46m)
+        // 2. 息屏基准以 7 天稳态待机功率 1.14W 锚定为 9.76h (约 09h46m)，当前会话 0.42W 作为 0.36x 超低流速极慢消耗，绝不凭空暴涨至 15 小时
         assertTrue(
-            "息屏待机剩余续航应显著大于被长期高功耗锁死的 9.78h (09h46m)，当前会话实测融合后达到 ${remOffHours}h",
-            remOffHours >= 13.0
+            "息屏待机基准续航稳定在 9.5h ~ 10.0h 之间（实测为 ${remOffHours}h），保持基准坚若磐石",
+            remOffHours in 9.5..10.0
         )
 
         assertTrue(
-            "全局综合剩余续航应在 4.3h ~ 5.3h 之间（实测为 ${remGlobalHours}h）",
+            "全局综合剩余续航应稳定在 4.3h ~ 5.3h 之间（实测为 ${remGlobalHours}h）",
             remGlobalHours in 4.3..5.3
         )
     }

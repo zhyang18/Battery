@@ -199,9 +199,9 @@ class EnduranceRuntimeSmootherTest {
     }
 
     /**
-     * 测试单向死锁陷阱修复（重载游戏切入低功耗看书持续数小时）：
-     * 验证平滑器在短时间内保持死区单调扣除，但在长时间持续轻载稳态下能够以平缓变率跟进恢复，
-     * 绝不发生一路死扣到 0 小时的缺陷。
+     * 测试长时间轻载工况下（结合动态能耗流速 drainRateMultiplier = 0.6x）：
+     * 验证平滑器在长时间轻载稳态下以减缓的流速平缓消耗，剩余续航严格单调递减，
+     * 既体现轻载耐用性，又彻底绝不发生逆向倒涨升高的违和缺陷。
      */
     @Test
     fun testMonotonicTrapAvoidance_prolongedReadingRecoversSmoothly() {
@@ -214,7 +214,7 @@ class EnduranceRuntimeSmootherTest {
             batteryLevelPercent = 80.0f
         )
 
-        // 持续看书 1 小时后，瞬时目标为 15 小时（轻载），电量掉到 78%
+        // 持续看书 1 小时后，瞬时目标为 15 小时（轻载 0.6x），电量掉到 78%
         val oneHourTs = baseTs + 3600_000L
         val readingTargetMs = 15 * 3600_000L
 
@@ -222,14 +222,15 @@ class EnduranceRuntimeSmootherTest {
             dimension = EnduranceRuntimeSmoother.DIMENSION_SCREEN_ON,
             rawTargetRemainingMs = readingTargetMs,
             currentTimestampMs = oneHourTs,
-            batteryLevelPercent = 78.0f
+            batteryLevelPercent = 78.0f,
+            drainRateMultiplier = 0.6
         )
         assertNotNull(resultAfterOneHour)
 
-        // 核心断言 1：必须高于单纯扣减 1 小时的值 (3小时)，证明正在以极平缓变率向轻载收敛，死锁已被打破！
-        assertTrue("必须打破死锁并高于纯自然衰减的3小时", resultAfterOneHour!! > 3 * 3600_000L)
-        // 核心断言 2：上升速率严格受限，1小时最多上升 15 分钟，绝对不能直接阶跃跳到 15 小时
-        assertTrue("上升速度受限，绝不直接跳跃至15小时", resultAfterOneHour <= 4 * 3600_000L + 900_000L)
+        // 核心断言 1：轻载减速消耗，1小时仅扣减36分钟（剩余3h24m），高于纯按1.0倍速扣减的3小时
+        assertTrue("轻载0.6倍流速消耗应高于纯按挂钟扣减的3小时", resultAfterOneHour!! > 3 * 3600_000L)
+        // 核心断言 2：严格单调递减，绝不发生倒涨反超初始4小时
+        assertTrue("未充电状态下绝不允许逆向倒涨超过初始值", resultAfterOneHour <= 4 * 3600_000L)
 
         // 持续看书第 2 小时
         val twoHourTs = baseTs + 7200_000L
@@ -237,10 +238,12 @@ class EnduranceRuntimeSmootherTest {
             dimension = EnduranceRuntimeSmoother.DIMENSION_SCREEN_ON,
             rawTargetRemainingMs = readingTargetMs,
             currentTimestampMs = twoHourTs,
-            batteryLevelPercent = 76.0f
+            batteryLevelPercent = 76.0f,
+            drainRateMultiplier = 0.6
         )
         assertNotNull(resultAfterTwoHours)
-        assertTrue("长时间轻载下平稳平滑渐近", resultAfterTwoHours!! > resultAfterOneHour)
+        assertTrue("长时间轻载下严格单调平缓衰减，绝不倒涨升高", resultAfterTwoHours!! <= resultAfterOneHour)
+        assertTrue("轻载减速消耗仍高于纯按挂钟流逝扣除的2小时", resultAfterTwoHours > 2 * 3600_000L)
     }
 
     /**

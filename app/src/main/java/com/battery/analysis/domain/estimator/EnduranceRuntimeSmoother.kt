@@ -13,8 +13,9 @@ import kotlin.math.min
  *
  * 核心物理准则与控制工程设计：
  * 1. 真实挂钟时间单向扣除：在无新工况突变与能量未注入时，系统真实流逝的时间 Δt 刚性从剩余续航中线性扣除；
- * 2. 重载工况敏捷阻尼收敛：当设备确立进入重载（isRegimeChanging == true）时，缩短收敛时间常数，平滑但敏捷地跟进高功耗；
- * 3. 轻载工况非对称阻尼防护：当设备退出重载切入低功耗时，严格限制向上反弹斜率，呈现为“极耐用、缓慢放电”的平缓过渡，坚决杜绝剩余续航逆向倒流；
+ * 2. 刚性单向非递增准则（Monotonic Non-Increasing）：在未充能（无外源物理电量注入）的前提下，剩余续航在物理上
+ *    只能单向减少，绝不倒涨；轻载工况仅通过动态能耗流速减缓消耗，坚决禁止表显时间逆向倒流或升高；
+ * 3. 重载工况敏捷阻尼收敛：当设备确立进入重载（isRegimeChanging == true）时，缩短收敛时间常数，平滑但敏捷地跟进高功耗；
  * 4. 纯物理能量注入自适应重基准（去拔电会话化）：通过感知物理电量 SOC 的增加自动识别外源充能，以全新物理能量确立基线，无需任何外部充电状态入侵；
  * 5. 零假数据原则：数据缺失或瞬时推算不可用时如实返回 null，绝不伪造硬编码占位数据。
  */
@@ -35,15 +36,6 @@ class EnduranceRuntimeSmoother {
 
         /** 重载突变响应时间常数（秒）：45 秒，用于重载确认后敏捷平滑跟进 */
         private const val TAU_HEAVY_SEC = 45.0
-
-        /** 轻载目标恢复时间常数（秒）：1800 秒（30 分钟），用于退出重载后平缓向轻载目标渐近收敛 */
-        private const val TAU_RISE_SEC = 1800.0
-
-        /** 目标续航变长时的正向最大变化率（秒/秒）：0.25，即挂钟每流逝 1 秒，表显最多允许上升 0.25 秒（每分钟最多 15 秒） */
-        private const val MAX_UPWARD_SLEW_RATE = 0.25
-
-        /** 短时刷新防抖死区时间门限（毫秒）：180,000 毫秒（3 分钟），死区内强制单向自然流逝，彻底消灭刷新暴涨 */
-        private const val SHORT_TERM_DEADBAND_MS = 180_000L
 
         /** 确认物理充能注入的最小电量增量容限（百分比）：0.5%，彻底消除电芯开路电压回弹与浮点精度噪声 */
         private const val MIN_INFLUX_BATTERY_PERCENT_DIFF = 0.5f
@@ -167,17 +159,23 @@ class EnduranceRuntimeSmoother {
 
         // 核心控制工程准则：检测算法模型权威基线升级（Authoritative Baseline Upgrade）
         // 若上次平滑基准是在缺失 7 天历史大样本（无长期习惯）的退化状态下确立的（如冷启动首次粗暴推算），
-        // 而本次计算迎来了权威 7 天大样本（具备长期习惯支撑），此跃迁属于测量模型精度的质变升级，绝非瞬态噪声，
-        // 必须立即平滑重新确立基准（Re-baseline），彻底豁免防抖死区与阻尼延迟，防止错误退化值被死锁 2~3 分钟。
+        // 而本次计算迎来了权威 7 天大样本（具备长期习惯支撑），此跃迁属于测量模型精度的质变升级。
+        // 为保障单向非递增准则：若权威模型计算出剩余续航更短（纠正了早期的虚高乐观预测），允许立即平滑重基准对齐；
+        // 若权威模型计算值反而更高，则严禁表显逆向跳涨，保持以已输出值单向自然衰减，同时更新权威标记 hasAuthoritativeLongTerm = true。
         val isAuthoritativeUpgrade = !prevState.hasAuthoritativeLongTerm && hasAuthoritativeLongTerm
         if (isAuthoritativeUpgrade) {
+            val upgradedRemainingMs = if (rawTargetRemainingMs < prevState.lastSmoothedRemainingMs) {
+                rawTargetRemainingMs
+            } else {
+                prevState.lastSmoothedRemainingMs
+            }
             dimensionStates[dimension] = DimensionState(
-                lastSmoothedRemainingMs = rawTargetRemainingMs,
+                lastSmoothedRemainingMs = upgradedRemainingMs,
                 lastTimestampMs = currentTimestampMs,
                 lastBatteryLevel = batteryLevelPercent,
                 hasAuthoritativeLongTerm = true
             )
-            return rawTargetRemainingMs
+            return upgradedRemainingMs
         }
 
         val elapsedMs = currentTimestampMs - prevState.lastTimestampMs
@@ -238,21 +236,13 @@ class EnduranceRuntimeSmoother {
                 }
             }
 
-            // Case D: 物理目标续航变长（rawTargetRemainingMs > decayedRemainingMs，如退出游戏看小说）
-            // 采用经典控制理论「短时死区严格单调 + 长时慢速渐近 + 最大正向变率限幅」：
-            // - 在短时死区内（< 3分钟）：强制输出自然衰减值 decayedRemainingMs，彻底消灭短时刷新暴涨 45 分钟的跳变；
-            // - 在长时间跨度下（>= 3分钟）：允许以慢速常数 TAU_RISE_SEC 渐近收敛，并严格受限于 MAX_UPWARD_SLEW_RATE，
-            //   既彻底杜绝同一会话内骤然暴涨，又彻底终结退出游戏后时间死扣到 0 的单向死锁缺陷！
+            // Case D: 物理目标续航变长（rawTargetRemainingMs > decayedRemainingMs，如退出游戏看小说、息屏待机）
+            // 严格遵循「单向非递增准则（Monotonic Non-Increasing）」与「动态流速时间缩放」：
+            // - 在未接入外源物理充能时，无论瞬态工况如何轻载，剩余可用时长在物理上不可凭空增加，坚决杜绝表显时间倒流升高；
+            // - 轻载工况通过前面已计算的有效能耗流速 effectiveRate（如 0.2x~0.6x）自适应减缓挂钟时间的流逝消耗，
+            //   直接输出自然衰减值 decayedRemainingMs，既忠实呈现电池极耐用的平缓过渡，又彻底保证全局单调递减！
             else -> {
-                if (elapsedMs < SHORT_TERM_DEADBAND_MS) {
-                    decayedRemainingMs
-                } else {
-                    val alpha = 1.0 - exp(-elapsedSec / TAU_RISE_SEC)
-                    val targetDiff = (rawTargetRemainingMs - decayedRemainingMs).toDouble()
-                    val candidate = decayedRemainingMs + (alpha * targetDiff)
-                    val maxAllowed = prevState.lastSmoothedRemainingMs + (elapsedSec * MAX_UPWARD_SLEW_RATE * 1000.0)
-                    min(candidate, maxAllowed).toLong().coerceAtLeast(decayedRemainingMs)
-                }
+                decayedRemainingMs
             }
         }
 

@@ -172,6 +172,8 @@ class AppPowerUsageAdapter : RecyclerView.Adapter<RecyclerView.ViewHolder>() {
     private var cachedTrendPoints: List<PowerDischargePoint>? = null
     /** 最近一次经合法刷新（手动下拉或后台超2分钟自动刷新）计算得出的三维度剩余续航结果缓存，杜绝非刷新周期或列表滚动时重复重算跳动 */
     private var cachedTripleRuntimeResult: com.battery.analysis.domain.estimator.TripleRuntimeResult? = null
+    /** 最近一次计算或自然流逝更新三维度剩余续航的物理挂钟时间戳（毫秒） */
+    private var lastTripleRuntimeCalculationTimestamp: Long = 0L
 
     // 弱保持当前活跃的卡片 ViewHolder 引用以提供平滑桥接
     var dischargeSpeedHolder: DischargeSpeedViewHolder? = null
@@ -886,6 +888,7 @@ class AppPowerUsageAdapter : RecyclerView.Adapter<RecyclerView.ViewHolder>() {
             }
         )
         cachedTripleRuntimeResult = result
+        lastTripleRuntimeCalculationTimestamp = System.currentTimeMillis()
     }
 
     /**
@@ -1736,7 +1739,57 @@ class AppPowerUsageAdapter : RecyclerView.Adapter<RecyclerView.ViewHolder>() {
      */
     fun updateTripleRuntimeResult(result: com.battery.analysis.domain.estimator.TripleRuntimeResult?) {
         cachedTripleRuntimeResult = result
+        lastTripleRuntimeCalculationTimestamp = System.currentTimeMillis()
         dischargeSpeedHolder?.let { bindDischargeSpeed(it, forceRecalculate = false, animateProgress = true) }
+    }
+
+    /**
+     * 前台挂钟自然流逝倒计时器调用接口：
+     * 依据系统真实流逝的时间 Δt，对已缓存的三维度剩余续航执行单向线性时间扣除，
+     * 并即时驱动可见卡片上的剩余时长文本刷新，彻底终结用户停留在页面时数字长时间静止不动的迟滞感。
+     */
+    fun tickRemainingRuntimeDecay() {
+        val currentResult = cachedTripleRuntimeResult ?: return
+        val holder = dischargeSpeedHolder ?: return
+        val now = System.currentTimeMillis()
+        if (lastTripleRuntimeCalculationTimestamp <= 0L) {
+            lastTripleRuntimeCalculationTimestamp = now
+            return
+        }
+        val elapsedMs = now - lastTripleRuntimeCalculationTimestamp
+        // 至少流逝 10 秒才执行一次衰减更新，避免高频无谓刷新
+        if (elapsedMs < 10_000L) {
+            return
+        }
+
+        // 分别对三维度根据其有效动态能耗流速扣减流逝时间
+        val onRate = currentResult.screenOnEstimate.drainRateMultiplier?.coerceIn(0.1, 5.0) ?: 1.0
+        val offRate = currentResult.screenOffEstimate.drainRateMultiplier?.coerceIn(0.1, 5.0) ?: 1.0
+        val globalRate = currentResult.globalEstimate.drainRateMultiplier?.coerceIn(0.1, 5.0) ?: 1.0
+
+        val newOnRemainingMs = currentResult.screenOnEstimate.remainingMs?.let {
+            kotlin.math.max(0L, it - (elapsedMs * onRate).toLong())
+        }
+        val newOffRemainingMs = currentResult.screenOffEstimate.remainingMs?.let {
+            kotlin.math.max(0L, it - (elapsedMs * offRate).toLong())
+        }
+        val newGlobalRemainingMs = currentResult.globalEstimate.remainingMs?.let {
+            kotlin.math.max(0L, it - (elapsedMs * globalRate).toLong())
+        }
+
+        val updatedResult = currentResult.copy(
+            screenOnEstimate = currentResult.screenOnEstimate.copy(remainingMs = newOnRemainingMs),
+            screenOffEstimate = currentResult.screenOffEstimate.copy(remainingMs = newOffRemainingMs),
+            globalEstimate = currentResult.globalEstimate.copy(remainingMs = newGlobalRemainingMs)
+        )
+
+        cachedTripleRuntimeResult = updatedResult
+        lastTripleRuntimeCalculationTimestamp = now
+
+        PowerDischargeMetricsViewBinder.updateRemainingRuntimesOnly(
+            binding = holder.binding,
+            tripleResult = updatedResult
+        )
     }
 
     /**

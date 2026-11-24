@@ -509,4 +509,40 @@ class EnduranceRuntimeSmootherTest {
         // 核心断言：平滑器绝不被 < 120s 的防抖死区死锁在 09h48m，而是瞬间平滑切换至真实的权威大样本目标 06h38m！
         assertEquals("权威 7 天大样本注入时必须瞬间重新对齐基准，杜绝死区死锁", authoritativeTargetMs, resUpgraded)
     }
+
+    /**
+     * 测试长时间放电或熄屏休眠导致先前倒计时归零时，归零死锁自适应消除与物理真理基线重建机制。
+     * 场景：先前亮屏或全局续航记录在 11 小时前（剩余续航 5 小时），
+     * 经过 11 小时夜间待机后先前倒计时自然流逝衰减至 0（decayedRemainingMs <= 0L）。
+     * 今早打开手机电量仍有 60%（物理真实可用续航 7 小时），
+     * 平滑器必须识别归零死锁陷阱，坚决杜绝在电池有电时输出 0L（即 "--"），立即以真实物理目标 7 小时重建基线。
+     */
+    @Test
+    fun testZeroLockoutElimination_recoversWhenDecayedToZeroAndTargetValid() {
+        val baseTs = 1700000000_000L
+        val oldRemainingMs = 5 * 3600_000L // 昨夜剩余 5 小时
+
+        // 1. 昨晚 19:56 确立基线
+        smoother.smoothRemainingRuntime(
+            dimension = EnduranceRuntimeSmoother.DIMENSION_SCREEN_ON,
+            rawTargetRemainingMs = oldRemainingMs,
+            currentTimestampMs = baseTs,
+            batteryLevelPercent = 91.0f
+        )
+
+        // 2. 今早 06:54（流逝 11 个小时 = 39,600,000ms），电量掉至 60%，物理真实计算出当前剩余电量可用 7 小时
+        val elevenHoursLaterTs = baseTs + 11 * 3600_000L
+        val morningTargetMs = 7 * 3600_000L // 07h00m
+
+        val resMorning = smoother.smoothRemainingRuntime(
+            dimension = EnduranceRuntimeSmoother.DIMENSION_SCREEN_ON,
+            rawTargetRemainingMs = morningTargetMs,
+            currentTimestampMs = elevenHoursLaterTs,
+            batteryLevelPercent = 60.0f
+        )
+
+        assertNotNull("归零死锁解除后返回值不为 null", resMorning)
+        // 核心断言：坚决杜绝输出 0L（导致 UI 显示为 "--"），必须立即采纳客观物理真理 7 小时重新确立基准！
+        assertEquals("先前倒计时归零且物理电量依然可用时，必须立即解除死锁恢复真实剩余续航", morningTargetMs, resMorning)
+    }
 }

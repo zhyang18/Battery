@@ -865,7 +865,15 @@ class AppPowerUsageAdapter : RecyclerView.Adapter<RecyclerView.ViewHolder>() {
         forceRecalculate: Boolean = false,
         animateProgress: Boolean = false
     ) {
-        val precalculated = if (forceRecalculate) null else cachedTripleRuntimeResult
+        val precalculated = if (forceRecalculate) null else {
+            cachedTripleRuntimeResult?.takeIf {
+                val onMs = it.screenOnEstimate.remainingMs
+                val offMs = it.screenOffEstimate.remainingMs
+                val globalMs = it.globalEstimate.remainingMs
+                // 若缓存中的三维度续航存在 null 或非正数（曾遭遇过死锁或未就绪），拒绝复用损坏的缓存，强制触发物理重新推算自愈
+                (onMs != null && onMs > 0L) && (offMs != null && offMs > 0L) && (globalMs != null && globalMs > 0L)
+            }
+        }
         val predictedFullWh = getPredictedFullEnergyWh()
         val effectiveRemainingWh = if (predictedFullWh != null && predictedFullWh > 0f && cachedBatteryLevelPercent != null && cachedBatteryLevelPercent!! > 0f) {
             predictedFullWh * (cachedBatteryLevelPercent!!.coerceIn(0f, 100f) / 100f)
@@ -1759,6 +1767,13 @@ class AppPowerUsageAdapter : RecyclerView.Adapter<RecyclerView.ViewHolder>() {
         val elapsedMs = now - lastTripleRuntimeCalculationTimestamp
         // 至少流逝 10 秒才执行一次衰减更新，避免高频无谓刷新
         if (elapsedMs < 10_000L) {
+            return
+        }
+
+        // 若流逝时间超过 2 分钟（120,000ms），说明应用刚经历后台挂起或长时间熄屏休眠，
+        // 绝不可盲目执行大跨度挂钟时间扣减（防止将剩余续航瞬间清零），直接跳过微观心跳衰减，等待刷新重新计算物理真实续航
+        if (elapsedMs > com.battery.analysis.manager.AppLifecycleTracker.REFRESH_INTERVAL_THRESHOLD_MS) {
+            lastTripleRuntimeCalculationTimestamp = now
             return
         }
 

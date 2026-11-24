@@ -203,6 +203,21 @@ class EnduranceRuntimeSmoother {
         val decayedRemainingMs = max(0L, prevState.lastSmoothedRemainingMs - effectiveElapsedMs)
         val elapsedSec = elapsedMs / 1000.0
 
+        // 核心物理真实性守卫：检测并彻底打破归零死锁陷阱（Zero Lockout Trap Guard）
+        // 若先前时序记忆中的剩余时长经过自然流逝或长时间熄屏休眠后已归零或小于等于 0（decayedRemainingMs <= 0L），
+        // 但底层客观硬件测量显示电池当前依然拥有物理可用电量与能量（rawTargetRemainingMs > 0L），
+        // 说明先前的倒计时已自然走完或发生了跨时间休眠，物理客观真理拥有最高权威性；
+        // 必须立即解除死锁，以当前真实物理目标 rawTargetRemainingMs 重新确立基线，坚决杜绝在电池有电时向 UI 伪造或输出 0L（即 "--"）。
+        if (decayedRemainingMs <= 0L && rawTargetRemainingMs > 0L) {
+            dimensionStates[dimension] = DimensionState(
+                lastSmoothedRemainingMs = rawTargetRemainingMs,
+                lastTimestampMs = currentTimestampMs,
+                lastBatteryLevel = batteryLevelPercent,
+                hasAuthoritativeLongTerm = hasAuthoritativeLongTerm || prevState.hasAuthoritativeLongTerm
+            )
+            return rawTargetRemainingMs
+        }
+
         // 2. 根据工况突变状态与目标差值执行非对称自适应阻尼滤波
         val smoothedMs = when {
             // Case A: 确认发生重载工况突变且物理目标续航显著缩短（如启动游戏）

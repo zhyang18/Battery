@@ -478,7 +478,7 @@ class PowerUsageManager private constructor(private val context: Context) {
             val validPowers = screenOffShortIntervalPowers.map { it.powerWatts }.filter { it > 0.0 }
             val minPower = validPowers.minOrNull()
 
-            // 优先通过 StandbyBaselineEstimator 进行时间窗口聚合、稳健 P10 分位数计算与多窗口支持度验证，
+            // 优先通过 StandbyBaselineEstimator 进行时间窗口聚合、稳健 P13-P18 分位数计算与多窗口支持度验证，
             // 彻底杜绝单次偶然极小值（如 I2C 总线抖动 0.01W）直接支配整夜长断层，并消除高频唤醒选择偏差
             val stableQuiescentSamplesForGap = filterStableQuiescentSamples(samples)
             val baselineEstimate = if (stableQuiescentSamplesForGap.isNotEmpty()) {
@@ -1042,7 +1042,7 @@ class PowerUsageManager private constructor(private val context: Context) {
          * 严格遵循四大实施原则：
          * 1. 唤醒统计完全冻结：保留现有已验证的采样、积分与能耗计算，在具备唤醒实测样本时严格锚定实测活跃功耗，
          *    任何深睡样本的变化均不会反向污染唤醒统计；
-         * 2. 深睡基线 P20 候选：固定长度窗口第 20 百分位数作为典型基线候选，不凭稀疏离散数据伪造窗口；
+         * 2. 深睡基线 P13 候选：固定长度窗口第 13 百分位数作为典型基线候选，有效穿透 15%~20% 边缘唤醒杂波，不凭稀疏离散数据伪造窗口；
          * 3. 深睡积分连续累加：梯形积分仅累计可信、连续观测区间（<= 30秒），拒绝跨大断层插值，覆盖不足时如实置空实测均值；
          * 4. 外推结果明确标记：观测均值与整段深睡能量估计采用不同字段，使用基线外推时显式标注 isDeepSleepInferred = true，绝不冒充实测。
          *
@@ -1134,12 +1134,14 @@ class PowerUsageManager private constructor(private val context: Context) {
 
             if (baselineSleepWatts != null && baselineSleepWatts > 0f) {
                 // 策略 1（硬件实测采样点驱动）：基于实测待机底噪与实测唤醒功耗进行科学分解
-                // 优先顺序：连续时间加权均值 -> 固定时间窗口稳健 P15 基线 (置信度不为 LOW 时) -> 稳态待机底噪
+                // 优先顺序：连续时间加权均值 -> 固定时间窗口稳健 P13 基线 (置信度不为 LOW 时) -> 稳态待机底噪
                 val measuredWindowBaseline = if (baselineEstimate != null &&
                     baselineEstimate.confidence != com.battery.analysis.domain.estimator.model.StandbyConfidenceLevel.LOW &&
                     baselineEstimate.confidence != com.battery.analysis.domain.estimator.model.StandbyConfidenceLevel.UNAVAILABLE &&
                     (baselineEstimate.source == com.battery.analysis.domain.estimator.model.StandbyBaselineSource.MEASURED_WINDOW_P10 ||
+                     baselineEstimate.source == com.battery.analysis.domain.estimator.model.StandbyBaselineSource.MEASURED_WINDOW_P13 ||
                      baselineEstimate.source == com.battery.analysis.domain.estimator.model.StandbyBaselineSource.MEASURED_WINDOW_P15 ||
+                     baselineEstimate.source == com.battery.analysis.domain.estimator.model.StandbyBaselineSource.MEASURED_WINDOW_P18 ||
                      baselineEstimate.source == com.battery.analysis.domain.estimator.model.StandbyBaselineSource.MEASURED_WINDOW_P20 ||
                      baselineEstimate.source == com.battery.analysis.domain.estimator.model.StandbyBaselineSource.MEASURED_WINDOW_P30 ||
                      baselineEstimate.source == com.battery.analysis.domain.estimator.model.StandbyBaselineSource.MEASURED_WINDOW_P50)
@@ -1171,7 +1173,7 @@ class PowerUsageManager private constructor(private val context: Context) {
                 if (observedSleepMeanWatts != null) {
                     isDeepSleepInferred = false
                 } else {
-                    isDeepSleepInferred = true // 采用固定窗口 P15 基线推算
+                    isDeepSleepInferred = true // 采用固定窗口 P13 基线推算
                 }
                 isDecomposedAvailable = true
             } else {

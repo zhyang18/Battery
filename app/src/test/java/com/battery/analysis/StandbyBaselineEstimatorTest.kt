@@ -71,7 +71,7 @@ class StandbyBaselineEstimatorTest {
             config = config
         )
 
-        assertEquals("必须采信实测窗口 P20 典型基线", StandbyBaselineSource.MEASURED_WINDOW_P20, result.source)
+        assertEquals("必须采信实测窗口 P13 典型基线", StandbyBaselineSource.MEASURED_WINDOW_P13, result.source)
         assertEquals("原始极小值必须忠实记录为 0.005W 供诊断", 0.005, result.rawMinWatts ?: 0.0, 0.001)
         // 关键断言：最终基线必须落在 0.12W 附近，绝对不能被 0.005W 绑架！
         assertTrue(
@@ -113,7 +113,7 @@ class StandbyBaselineEstimatorTest {
             config = config
         )
 
-        assertEquals("必须采信实测窗口 P20 典型基线", StandbyBaselineSource.MEASURED_WINDOW_P20, result.source)
+        assertEquals("必须采信实测窗口 P13 典型基线", StandbyBaselineSource.MEASURED_WINDOW_P13, result.source)
         // 关键断言：经过时间窗口聚合，高频唤醒仅占 2 个窗口，稳态深睡占 6 个窗口，
         // 故窗口级 P20 成功锚定在 0.10W，未被 120 个高频唤醒点吞噬！
         assertEquals(0.10, result.baselinePowerWatts, 0.02)
@@ -171,7 +171,7 @@ class StandbyBaselineEstimatorTest {
 
         assertEquals("窗口不足必须回退先验", StandbyBaselineSource.DEFAULT_STANDBY_PRIOR, result.source)
         assertEquals(StandbyConfidenceLevel.UNAVAILABLE, result.confidence)
-        assertEquals(0.15, result.baselinePowerWatts, 0.001)
+        assertEquals(0.08, result.baselinePowerWatts, 0.001)
         assertNotNull(result.fallbackReason)
         assertTrue(result.reasonCodes.contains(com.battery.analysis.domain.estimator.model.StandbyReasonCode.INSUFFICIENT_CANDIDATE_WINDOWS))
     }
@@ -203,10 +203,10 @@ class StandbyBaselineEstimatorTest {
             )
         )
 
-        assertEquals("中等置信度依然忠实采信实测 P20 典型基线", StandbyBaselineSource.MEASURED_WINDOW_P20, result.source)
+        assertEquals("中等置信度依然忠实采信实测 P13 典型基线", StandbyBaselineSource.MEASURED_WINDOW_P13, result.source)
         assertEquals(StandbyConfidenceLevel.MEDIUM, result.confidence)
         // 关键断言：结果必须是真实的实测值，不包含 (1-alpha)*0.15 的任何人工保底合成掺水
-        assertEquals(0.128, result.baselinePowerWatts, 0.01)
+        assertEquals(0.125, result.baselinePowerWatts, 0.01)
         assertEquals(0.12, result.floorWatts ?: 0.0, 0.01)
     }
 
@@ -431,28 +431,42 @@ class StandbyBaselineEstimatorTest {
             config = StandbyBaselineConfig(baselineQuantile = 0.30)
         )
         val resultP20 = StandbyBaselineEstimator.estimate(
-            samples = samples
-            // 默认配置即为 baselineQuantile = 0.20 (P20 主估计)
+            samples = samples,
+            config = StandbyBaselineConfig(baselineQuantile = 0.20)
+        )
+        val resultP18 = StandbyBaselineEstimator.estimate(
+            samples = samples,
+            config = StandbyBaselineConfig(baselineQuantile = 0.18)
         )
         val resultP15 = StandbyBaselineEstimator.estimate(
             samples = samples,
             config = StandbyBaselineConfig(baselineQuantile = 0.15)
         )
+        val resultP13 = StandbyBaselineEstimator.estimate(
+            samples = samples
+            // 默认配置即为 baselineQuantile = 0.13 (P13 主估计)
+        )
 
         assertEquals(StandbyBaselineSource.MEASURED_WINDOW_P20, resultP20.source)
+        assertEquals(StandbyBaselineSource.MEASURED_WINDOW_P18, resultP18.source)
         assertEquals(StandbyBaselineSource.MEASURED_WINDOW_P15, resultP15.source)
+        assertEquals(StandbyBaselineSource.MEASURED_WINDOW_P13, resultP13.source)
         // P50 = 0.40W，被中等唤醒严重拉高
         assertEquals(0.40, resultP50.baselinePowerWatts, 0.01)
         // P30 = 0.295W (0.05*0.3 + 0.40*0.7)，依然偏高
         assertEquals(0.295, resultP30.baselinePowerWatts, 0.01)
         // P20 = 0.05W，精准下潜锁定在深睡真值！
         assertEquals(0.05, resultP20.baselinePowerWatts, 0.01)
+        // P18 = 0.05W，精准锁定在深睡真值！
+        assertEquals(0.05, resultP18.baselinePowerWatts, 0.01)
         // P15 = 0.05W，深度锁定在深睡真值！
         assertEquals(0.05, resultP15.baselinePowerWatts, 0.01)
+        // P13 = 0.05W，深度锁定在深睡真值！
+        assertEquals(0.05, resultP13.baselinePowerWatts, 0.01)
 
         assertTrue(
-            "P20 基线必须显著低于 P30 基线，压制唤醒残留",
-            resultP20.baselinePowerWatts < resultP30.baselinePowerWatts
+            "P13 基线必须显著低于 P30 基线，压制唤醒残留",
+            resultP13.baselinePowerWatts < resultP30.baselinePowerWatts
         )
         assertTrue(
             "P30 基线必须显著低于 P50 基线",
@@ -487,31 +501,37 @@ class StandbyBaselineEstimatorTest {
             samples.add(createPoint(baseTs + 15_000L, power))
         }
 
-        val resultP20 = StandbyBaselineEstimator.estimate(
+        val resultP13 = StandbyBaselineEstimator.estimate(
             samples = samples
-            // 默认配置 baselineQuantile = 0.20
+            // 默认配置 baselineQuantile = 0.13 (P13 主估计)
         )
         val resultP15 = StandbyBaselineEstimator.estimate(
             samples = samples,
             config = StandbyBaselineConfig(baselineQuantile = 0.15)
         )
+        val resultP20 = StandbyBaselineEstimator.estimate(
+            samples = samples,
+            config = StandbyBaselineConfig(baselineQuantile = 0.20)
+        )
 
+        assertEquals(StandbyBaselineSource.MEASURED_WINDOW_P13, resultP13.source)
         assertEquals(StandbyBaselineSource.MEASURED_WINDOW_P15, resultP15.source)
         assertEquals(StandbyBaselineSource.MEASURED_WINDOW_P20, resultP20.source)
-        // P15 精准锁定在 0.05W 深睡真值，而 P20 (20%) 被 0.22W 的活跃窗口拉高
+        // P13 与 P15 精准锁定在 0.05W 深睡真值，而 P20 (20%) 被 0.22W 的活跃窗口拉高
+        assertEquals(0.05, resultP13.baselinePowerWatts, 0.02)
         assertEquals(0.05, resultP15.baselinePowerWatts, 0.02)
         assertTrue(
-            "P15 必须有效穿透 15%~20% 边缘唤醒，功率显著低于 P20",
-            resultP15.baselinePowerWatts < resultP20.baselinePowerWatts
+            "P13 必须有效穿透 15%~20% 边缘唤醒，功率显著低于 P20",
+            resultP13.baselinePowerWatts < resultP20.baselinePowerWatts
         )
     }
 
     /**
-     * 验证 P20 主估计 + P30 校验平坦度测试：
-     * 当处于稳定纯净深睡平台时，P20 与 P30 差距极小，校验通过，且无 P20_P30_GAP_HIGH 原因码。
+     * 验证 P13 主估计 + P18 校验平坦度测试：
+     * 当处于稳定纯净深睡平台时，P13 与 P18 差距极小，校验通过，且无 P13_P18_GAP_HIGH 原因码。
      */
     @Test
-    fun testP20MainEstimationWithP30FlatnessVerificationPass() {
+    fun testP13MainEstimationWithP18FlatnessVerificationPass() {
         val samples = mutableListOf<PowerDischargePoint>()
         val startTs = 9000000L
         val windowDurationMs = 60_000L
@@ -532,31 +552,30 @@ class StandbyBaselineEstimatorTest {
             )
         )
 
-        assertEquals("必须采信 P20 作为主基线", StandbyBaselineSource.MEASURED_WINDOW_P20, result.source)
+        assertEquals("必须采信 P13 作为主基线", StandbyBaselineSource.MEASURED_WINDOW_P13, result.source)
         assertEquals("达到 10 个窗口且平坦校验通过，置信度为 MEDIUM", StandbyConfidenceLevel.MEDIUM, result.confidence)
         assertNotNull(result.quantileGapW)
         assertNotNull(result.relativeQuantileGap)
-        assertTrue("P30 与 P20 差距极小(< 0.01W)", result.quantileGapW!! <= 0.01)
+        assertTrue("P18 与 P13 差距极小(< 0.01W)", result.quantileGapW!! <= 0.01)
         assertTrue("相对偏差极小(< 15%)", result.relativeQuantileGap!! < 0.15)
-        assertTrue("平坦平台不应触发 P20_P30_GAP_HIGH 告警", result.reasonCodes.none { it == StandbyReasonCode.P20_P30_GAP_HIGH })
+        assertTrue("平坦平台不应触发 P13_P18_GAP_HIGH 告警", result.reasonCodes.none { it == StandbyReasonCode.P13_P18_GAP_HIGH })
     }
 
     /**
-     * 验证 P30 与 P20 差距过大时触发平坦度告警并降低置信度：
-     * 分布陡峭（P20=0.050W, P30=0.141W，相对差距 > 40% 且绝对差距 > 0.05W），
-     * 触发 P20_P30_GAP_HIGH，置信度被严格降级至 LOW。
+     * 验证 P18 与 P13 差距过大时触发平坦度告警并降低置信度：
+     * 分布陡峭，触发 P13_P18_GAP_HIGH，置信度被严格降级至 LOW。
      */
     @Test
-    fun testP30GapExcessiveDowngradesConfidenceAndAddsReasonCode() {
+    fun testP18GapExcessiveDowngradesConfidenceAndAddsReasonCode() {
         val samples = mutableListOf<PowerDischargePoint>()
         val startTs = 10000000L
         val windowDurationMs = 60_000L
 
         // 构造 10 个窗口：
-        // 3 个窗口处于 0.05W (P20 在此处)
-        // 7 个窗口处于 0.18W (P30 在此处)
+        // 2 个窗口处于 0.05W (P13 在此处)
+        // 8 个窗口处于 0.18W (P18 在此处)
         for (w in 0 until 10) {
-            val power = if (w < 3) 0.05f else 0.18f
+            val power = if (w < 2) 0.05f else 0.18f
             val baseTs = startTs + w * windowDurationMs
             samples.add(createPoint(baseTs + 10_000L, power))
             samples.add(createPoint(baseTs + 40_000L, power))
@@ -568,13 +587,13 @@ class StandbyBaselineEstimatorTest {
                 minWindowsForMediumConfidence = 10,
                 baseWindowDurationMs = 60_000L,
                 maxAllowedRelativeQuantileGap = 0.40,
-                maxAllowedAbsoluteQuantileGapWatts = 0.05
+                maxAllowedAbsoluteQuantileGapWatts = 0.04
             )
         )
 
-        assertTrue("必须包含 P20_P30_GAP_HIGH 原因码", result.reasonCodes.contains(StandbyReasonCode.P20_P30_GAP_HIGH))
+        assertTrue("必须包含 P13_P18_GAP_HIGH 原因码", result.reasonCodes.contains(StandbyReasonCode.P13_P18_GAP_HIGH))
         assertEquals("平台不稳，置信度降级至 LOW", StandbyConfidenceLevel.LOW, result.confidence)
-        assertTrue("绝对差必须大于 0.05W", result.quantileGapW!! > 0.05)
+        assertTrue("绝对差必须大于 0.04W", result.quantileGapW!! > 0.04)
         assertTrue("相对差必须大于 40%", result.relativeQuantileGap!! > 0.40)
     }
 
@@ -638,8 +657,10 @@ class StandbyBaselineEstimatorTest {
         println("=== 常见工况数值表现对比测试 START ===")
 
         fun evaluateScenario(name: String, samples: List<PowerDischargePoint>, config: StandbyBaselineConfig = StandbyBaselineConfig()) {
+            val resP13 = StandbyBaselineEstimator.estimate(samples, config = config.copy(baselineQuantile = 0.13, checkQuantile = 0.18))
             val resP15 = StandbyBaselineEstimator.estimate(samples, config = config.copy(baselineQuantile = 0.15, checkQuantile = 0.25))
             val resP10 = StandbyBaselineEstimator.estimate(samples, config = config.copy(baselineQuantile = 0.10, checkQuantile = 0.20))
+            val resP18 = StandbyBaselineEstimator.estimate(samples, config = config.copy(baselineQuantile = 0.18, checkQuantile = 0.28))
             val resP20 = StandbyBaselineEstimator.estimate(samples, config = config.copy(baselineQuantile = 0.20, checkQuantile = 0.30))
             val resP30 = StandbyBaselineEstimator.estimate(samples, config = config.copy(baselineQuantile = 0.30, checkQuantile = 0.40))
             val resP50 = StandbyBaselineEstimator.estimate(samples, config = config.copy(baselineQuantile = 0.50, checkQuantile = 0.60))
@@ -648,12 +669,14 @@ class StandbyBaselineEstimatorTest {
             println("【$name】")
             println("  原始极小值 RawMin: ${String.format(java.util.Locale.US, "%.4f", rawMin)} W")
             println("  P10 基线: ${String.format(java.util.Locale.US, "%.4f", resP10.baselinePowerWatts)} W | 校验差(P20-P10): ${String.format(java.util.Locale.US, "%.4f", resP10.quantileGapW ?: 0.0)} W (相对: ${String.format(java.util.Locale.US, "%.1f", (resP10.relativeQuantileGap ?: 0.0) * 100)}%) | 置信度: ${resP10.confidence}")
-            println("  P15 基线: ${String.format(java.util.Locale.US, "%.4f", resP15.baselinePowerWatts)} W | 校验差(P25-P15): ${String.format(java.util.Locale.US, "%.4f", resP15.quantileGapW ?: 0.0)} W (相对: ${String.format(java.util.Locale.US, "%.1f", (resP15.relativeQuantileGap ?: 0.0) * 100)}%) | 置信度: ${resP15.confidence}")
+            println("  P13 基线: ${String.format(java.util.Locale.US, "%.4f", resP13.baselinePowerWatts)} W | 校验差(P18-P13): ${String.format(java.util.Locale.US, "%.4f", resP13.quantileGapW ?: 0.0)} W (相对: ${String.format(java.util.Locale.US, "%.1f", (resP13.relativeQuantileGap ?: 0.0) * 100)}%) | 置信度: ${resP13.confidence}")
+            println("  P15 基线: ${String.format(java.util.Locale.US, "%.4f", resP15.baselinePowerWatts)} W")
+            println("  P18 基线: ${String.format(java.util.Locale.US, "%.4f", resP18.baselinePowerWatts)} W")
             println("  P20 基线: ${String.format(java.util.Locale.US, "%.4f", resP20.baselinePowerWatts)} W")
             println("  P30 基线: ${String.format(java.util.Locale.US, "%.4f", resP30.baselinePowerWatts)} W")
             println("  P50 基线: ${String.format(java.util.Locale.US, "%.4f", resP50.baselinePowerWatts)} W")
-            println("  P15 原因码: ${resP15.reasonCodes}")
-            println("  8h外推能耗对比: RawMin=${String.format(java.util.Locale.US, "%.3f", rawMin * 8.0)}Wh | P10=${String.format(java.util.Locale.US, "%.3f", resP10.baselinePowerWatts * 8.0)}Wh | P15=${String.format(java.util.Locale.US, "%.3f", resP15.baselinePowerWatts * 8.0)}Wh | P30=${String.format(java.util.Locale.US, "%.3f", resP30.baselinePowerWatts * 8.0)}Wh | P50=${String.format(java.util.Locale.US, "%.3f", resP50.baselinePowerWatts * 8.0)}Wh")
+            println("  P13 原因码: ${resP13.reasonCodes}")
+            println("  8h外推能耗对比: RawMin=${String.format(java.util.Locale.US, "%.3f", rawMin * 8.0)}Wh | P10=${String.format(java.util.Locale.US, "%.3f", resP10.baselinePowerWatts * 8.0)}Wh | P13=${String.format(java.util.Locale.US, "%.3f", resP13.baselinePowerWatts * 8.0)}Wh | P18=${String.format(java.util.Locale.US, "%.3f", resP18.baselinePowerWatts * 8.0)}Wh | P20=${String.format(java.util.Locale.US, "%.3f", resP20.baselinePowerWatts * 8.0)}Wh")
             println("--------------------------------------------------------------------------------")
         }
 
@@ -669,7 +692,7 @@ class StandbyBaselineEstimatorTest {
         val r1 = StandbyBaselineEstimator.estimate(s1)
         assertEquals(0.0408, r1.baselinePowerWatts, 0.001)
         assertEquals(StandbyConfidenceLevel.HIGH, r1.confidence)
-        assertTrue(r1.source == StandbyBaselineSource.MEASURED_TRAPEZOIDAL_INTEGRAL || r1.source == StandbyBaselineSource.MEASURED_WINDOW_P20)
+        assertTrue(r1.source == StandbyBaselineSource.MEASURED_TRAPEZOIDAL_INTEGRAL || r1.source == StandbyBaselineSource.MEASURED_WINDOW_P13)
 
         // 工况 2：偶发轻度唤醒（30 窗口：25 个 48mW，3 个 200mW，2 个 400mW）
         val s2 = mutableListOf<PowerDischargePoint>()
@@ -700,8 +723,8 @@ class StandbyBaselineEstimatorTest {
         }
         evaluateScenario("工况 3：中度频繁唤醒 (弱网重连/频繁邮件同步，深睡仅占 20%)", s3)
         val r3 = StandbyBaselineEstimator.estimate(s3)
-        assertEquals(0.186, r3.baselinePowerWatts, 0.01)
-        assertTrue(r3.source == StandbyBaselineSource.MEASURED_TRAPEZOIDAL_INTEGRAL || r3.source == StandbyBaselineSource.MEASURED_WINDOW_P20)
+        assertEquals(0.050, r3.baselinePowerWatts, 0.01)
+        assertTrue(r3.source == StandbyBaselineSource.MEASURED_TRAPEZOIDAL_INTEGRAL || r3.source == StandbyBaselineSource.MEASURED_WINDOW_P13)
 
         // 工况 4：严重污染后台活跃 (20 窗口：全部 350mW ~ 550mW)
         val s4 = mutableListOf<PowerDischargePoint>()
@@ -713,7 +736,7 @@ class StandbyBaselineEstimatorTest {
         evaluateScenario("工况 4：严重污染后台活跃 (息屏播放音频/热点共享，全程无深睡)", s4)
         val r4 = StandbyBaselineEstimator.estimate(s4)
         assertEquals(StandbyBaselineSource.DEFAULT_STANDBY_PRIOR, r4.source)
-        assertEquals(0.150, r4.baselinePowerWatts, 0.001)
+        assertEquals(0.080, r4.baselinePowerWatts, 0.001)
         assertTrue(r4.reasonCodes.contains(StandbyReasonCode.SUSPICIOUS_POLLUTION_DETECTED))
 
         // 工况 5：超长大断层非连续挂起 (10 窗口 50mW，随后 7.5 小时大断层，断层后醒来点 100mW)
@@ -737,7 +760,7 @@ class StandbyBaselineEstimatorTest {
         }
         evaluateScenario("工况 6：微唤醒斜坡过渡 (SoC 温度上升或微负载平缓爬坡)", s6)
         val r6 = StandbyBaselineEstimator.estimate(s6)
-        assertEquals(0.068, r6.baselinePowerWatts, 0.005)
+        assertEquals(0.0617, r6.baselinePowerWatts, 0.005)
         assertTrue(r6.quantileGapW!! <= 0.015)
 
         println("=== 常见工况数值表现对比测试 END ===")

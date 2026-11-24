@@ -13,17 +13,18 @@ import kotlin.math.abs
  * 息屏待机基线与深睡功耗多阶稳健估计器。
  *
  * 核心设计目标与物理原则：
- * 1. 三阶指标体系显式分离：
+ * 1. 四阶指标体系显式分离：
  *    - P_floor (P10)：有效深睡固定窗口功耗分布的低分位参考值，用于低功耗水平诊断，不代表硬件理论下限；
- *    - P_base (P15)：固定长度窗口代表功率的第 15 百分位数，代表系统在深睡挂起期的典型静态基线候选；
+ *    - P_base (P13)：固定长度窗口代表功率的第 13 百分位数，作为稳健深睡挂起期静态基线，深度穿透 15%~20% 边缘唤醒杂波；
+ *    - P_check (P18)：固定长度窗口代表功率的第 18 百分位数，用于与 P13 形成稳健的 P13-P18 低功耗平台平坦度校验区间；
  *    - P_sleep_mean：状态明确且连续采样覆盖率达标区间内的梯形时间积分观测均值，覆盖不足时如实返回 null。
  * 2. 状态筛选与质量筛选分离：
  *    - 质量筛选仅剔除物理无效、溢出或传感器故障读数；
  *    - 状态筛选依据系统息屏状态过滤，全额保留真实基带寻呼脉冲与周期性活动，绝不使用经验门限粗暴切除真实高耗电。
  * 3. 严格限制大断层插值：
  *    - 连续两点采样间隔超过最大允许插值门限（默认 30 秒）时，归入 UNKNOWN_GAP（疑似挂起或数据缺失），严禁跨断层首尾直接连线插值虚构能耗。
- *    - 彻底废除 rawMinWatts 篡权覆盖基线的逻辑，典型基线由窗口级 P15 决定。
- * 5. 坚守零假数据原则：
+ *    - 彻底废除 rawMinWatts 篡权覆盖基线的逻辑，典型基线由窗口级 P13 稳健决定。
+ * 4. 坚守零假数据原则：
  *    - 覆盖不足时如实返回 null 并采用基线推算，绝不伪造全量时间积分实测均值。
  */
 object StandbyBaselineEstimator {
@@ -52,7 +53,7 @@ object StandbyBaselineEstimator {
             }
             .sortedBy { it.timestamp }
 
-        // 第二层：状态筛选（按系统息屏状态筛选，全额保留所有物理读数，绝不使用 0.35W 切除真实脉冲）
+        // 第二层：状态筛选（按系统息屏状态筛选，全额保留所有物理读数，绝不使用经验门限粗暴切除真实脉冲）
         val validOffSamples = qualityPassedSamples.filter { !it.isScreenOn }
 
         val rawMinWatts = validOffSamples.minOfOrNull { it.powerWatts.toDouble() }
@@ -112,7 +113,7 @@ object StandbyBaselineEstimator {
             minSamplesPerWindow = minSamplesPerWindow
         )
 
-        // 若有效窗口数不足以支撑最低置信度估计 (< minWindowsForLowConfidence，默认 3 个窗口)
+        // 若有效窗口数不足以支撑最低置信度估计 (< minWindowsForLowConfidence，默认 2 个窗口)
         if (windows.size < config.minWindowsForLowConfidence) {
             return StandbyBaselineEstimate(
                 baselinePowerWatts = config.defaultPriorWatts,
@@ -130,18 +131,20 @@ object StandbyBaselineEstimator {
             )
         }
 
-        // 4. 计算固定窗口级代表功率稳健统计量（P5, P10, P15, P20, P25, P30, P50, MAD）
+        // 4. 计算固定窗口级代表功率稳健统计量（P5, P10, P13, P15, P18, P20, P25, P30, P50, MAD）
         val windowPowers = windows.map { it.representativePowerWatts }.sorted()
         val p5Watts = calculatePercentile(windowPowers, config.diagnosticLowerQuantile)
         val p10Watts = calculatePercentile(windowPowers, config.floorQuantile)
+        val p13Watts = calculatePercentile(windowPowers, 0.13)
         val p15Watts = calculatePercentile(windowPowers, 0.15)
+        val p18Watts = calculatePercentile(windowPowers, 0.18)
         val p20Watts = calculatePercentile(windowPowers, 0.20)
         val p25Watts = calculatePercentile(windowPowers, 0.25)
         val p30Watts = calculatePercentile(windowPowers, 0.30)
         val p50Watts = calculatePercentile(windowPowers, 0.50)
         val madWatts = calculateMad(windowPowers, p50Watts)
 
-        // 校验分位数（默认 P30）与主基线分位数（默认 P20）平坦度与离散度校验
+        // 校验分位数（默认 P18）与主基线分位数（默认 P13）平坦度与离散度校验
         val checkWatts = calculatePercentile(windowPowers, config.checkQuantile)
         val baselineQuantileWatts = calculatePercentile(windowPowers, config.baselineQuantile)
         val quantileGapW = (checkWatts - baselineQuantileWatts).coerceAtLeast(0.0)
@@ -169,7 +172,9 @@ object StandbyBaselineEstimator {
                 isMeanObserved = false,
                 p5Watts = p5Watts,
                 p10Watts = p10Watts,
+                p13Watts = p13Watts,
                 p15Watts = p15Watts,
+                p18Watts = p18Watts,
                 p20Watts = p20Watts,
                 p25Watts = p25Watts,
                 p30Watts = p30Watts,
@@ -183,7 +188,7 @@ object StandbyBaselineEstimator {
             )
         }
 
-        // 6. 三阶指标确定：主基线采用固定窗口主分位数（默认 P20）
+        // 6. 三阶指标确定：主基线采用固定窗口主分位数（默认 P13，有效穿透 15%~20% 边缘唤醒杂波）
         val candidateBaselineWatts = baselineQuantileWatts
 
         // 7. 时间积分观测均值与覆盖率门禁（70% 覆盖率与 15 分钟覆盖时长）
@@ -208,6 +213,7 @@ object StandbyBaselineEstimator {
             when {
                 config.baselineQuantile >= 0.20 -> reasonCodes.add(StandbyReasonCode.P20_P30_GAP_HIGH)
                 config.baselineQuantile >= 0.15 -> reasonCodes.add(StandbyReasonCode.P15_P25_GAP_HIGH)
+                config.baselineQuantile >= 0.12 -> reasonCodes.add(StandbyReasonCode.P13_P18_GAP_HIGH)
                 else -> reasonCodes.add(StandbyReasonCode.P10_P20_GAP_HIGH)
             }
         }
@@ -230,7 +236,9 @@ object StandbyBaselineEstimator {
         val baselineSource = when {
             isObservedMean -> StandbyBaselineSource.MEASURED_TRAPEZOIDAL_INTEGRAL
             config.baselineQuantile <= 0.10 -> StandbyBaselineSource.MEASURED_WINDOW_P10
+            config.baselineQuantile <= 0.13 -> StandbyBaselineSource.MEASURED_WINDOW_P13
             config.baselineQuantile <= 0.15 -> StandbyBaselineSource.MEASURED_WINDOW_P15
+            config.baselineQuantile <= 0.18 -> StandbyBaselineSource.MEASURED_WINDOW_P18
             config.baselineQuantile <= 0.20 -> StandbyBaselineSource.MEASURED_WINDOW_P20
             config.baselineQuantile <= 0.30 -> StandbyBaselineSource.MEASURED_WINDOW_P30
             else -> StandbyBaselineSource.MEASURED_WINDOW_P50
@@ -266,7 +274,9 @@ object StandbyBaselineEstimator {
             isMeanObserved = isObservedMean,
             p5Watts = p5Watts,
             p10Watts = p10Watts,
+            p13Watts = p13Watts,
             p15Watts = p15Watts,
+            p18Watts = p18Watts,
             p20Watts = p20Watts,
             p25Watts = p25Watts,
             p30Watts = p30Watts,

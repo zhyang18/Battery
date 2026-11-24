@@ -1005,7 +1005,7 @@ class RuntimeEstimator(
             hasAuthoritativeLongTerm = hasAuthoritativeLongGlobal
         )
 
-        val effectiveSmoothedOnMs = (smoothedOnMs ?: onEstimate.remainingMs)?.let {
+        val effectiveSmoothedOnMs = (smoothedOnMs?.takeIf { it > 0L } ?: onEstimate.remainingMs)?.let {
             if (theoreticalRemainingCapOnMs != null && theoreticalRemainingCapOnMs > 0L) minOf(it, theoreticalRemainingCapOnMs) else it
         }
         val safeMinOn = onEstimate.minRemainingMs?.let { minOf(it, effectiveSmoothedOnMs ?: it) } ?: effectiveSmoothedOnMs
@@ -1036,7 +1036,7 @@ class RuntimeEstimator(
             adaptiveWeights = onWeights
         )
 
-        val effectiveSmoothedOffMs = (smoothedOffMs ?: offEstimate.remainingMs)?.let {
+        val effectiveSmoothedOffMs = (smoothedOffMs?.takeIf { it > 0L } ?: offEstimate.remainingMs)?.let {
             if (theoreticalRemainingCapOffMs != null && theoreticalRemainingCapOffMs > 0L) minOf(it, theoreticalRemainingCapOffMs) else it
         }
         val safeMinOff = offEstimate.minRemainingMs?.let { minOf(it, effectiveSmoothedOffMs ?: it) } ?: effectiveSmoothedOffMs
@@ -1065,7 +1065,7 @@ class RuntimeEstimator(
             adaptiveWeights = offWeights
         )
 
-        val effectiveSmoothedGlobalMs = (smoothedGlobalMs ?: globalEstimate.remainingMs)?.let {
+        val effectiveSmoothedGlobalMs = (smoothedGlobalMs?.takeIf { it > 0L } ?: globalEstimate.remainingMs)?.let {
             if (theoreticalRemainingCapGlobalMs != null && theoreticalRemainingCapGlobalMs > 0L) minOf(it, theoreticalRemainingCapGlobalMs) else it
         }
         val safeMinGlobal = globalEstimate.minRemainingMs?.let { minOf(it, effectiveSmoothedGlobalMs ?: it) } ?: effectiveSmoothedGlobalMs

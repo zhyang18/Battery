@@ -1312,6 +1312,112 @@ class RuntimeEstimatorTest {
         val progress2 = remOn2!!.toDouble() / fullOn2.toDouble()
         assertEquals(progress1, progress2, 0.02)
     }
+
+    /**
+     * 针对用户反馈“亮屏、全局剩余续航时间不显示（显示为 --）”的真实截图场景专项回归测试。
+     * 复现参数：满电 24.60Wh，当前电量 60%，剩余能量 14.8Wh，亮屏放电速率 8.4%/h，息屏 1.6%/h，全局 4.9%/h。
+     * 场景：经过夜间长时间（11 小时）熄屏休眠后，先前记录的倒计时被自然时间流逝扣减归零。
+     * 验证：
+     * 1. 亮屏剩余续航、息屏待机续航、全局综合续航三维度计算结果均不为空（非 null 且大于 0L）；
+     * 2. [com.battery.analysis.ui.PowerDischargeMetricsViewBinder.formatRemainingDurationOnly]
+     *    格式化出的外显时长绝不为 "--"，而是展现精准的时分字符串（如 "07h10m"、"12h17m"）；
+     * 3. 满电基准时长分别保持在 11h55m、02d15h、20h21m 附近，各维度进度条均有正常比例。
+     */
+    @Test
+    fun testScreenshotScenario_screenOnAndGlobalRemainingMsAreDisplayed_neverDoubleDash() {
+        val smoother = com.battery.analysis.domain.estimator.EnduranceRuntimeSmoother.getInstance()
+        smoother.reset()
+
+        // 模拟 11 小时前（昨夜）确立基线（剩余续航 4 小时，经 11 小时夜间待机后自然衰减至 0L）
+        val now = System.currentTimeMillis()
+        val elevenHoursAgoTs = now - 11 * 3600_000L
+        smoother.smoothRemainingRuntime(
+            dimension = com.battery.analysis.domain.estimator.EnduranceRuntimeSmoother.DIMENSION_SCREEN_ON,
+            rawTargetRemainingMs = 4 * 3600_000L,
+            currentTimestampMs = elevenHoursAgoTs,
+            batteryLevelPercent = 91.0f,
+            hasAuthoritativeLongTerm = true
+        )
+        smoother.smoothRemainingRuntime(
+            dimension = com.battery.analysis.domain.estimator.EnduranceRuntimeSmoother.DIMENSION_GLOBAL,
+            rawTargetRemainingMs = 8 * 3600_000L,
+            currentTimestampMs = elevenHoursAgoTs,
+            batteryLevelPercent = 91.0f,
+            hasAuthoritativeLongTerm = true
+        )
+
+        // 今早 06:54 真实硬件数据包：满电 24.60Wh，当前电量 60%，剩余能量 14.8Wh
+        val fullCapacityWh = 24.60f
+        val batteryPercent = 60.0f
+        val remainingEnergyWh = 14.8f
+
+        val overview = com.battery.analysis.manager.PowerOverviewStats(
+            avgPowerWatts = 0.81f,
+            screenOnPowerWatts = 1.94f,
+            screenOffPowerWatts = 0.26f,
+            screenOnDurationMs = (3 * 3600 + 33 * 60) * 1000L,
+            screenOffDurationMs = (7 * 3600 + 24 * 60) * 1000L,
+            totalDurationMs = (10 * 3600 + 57 * 60) * 1000L
+        )
+
+        val v2Result = com.battery.analysis.domain.estimator.model.FullChargeRuntimeResult(
+            fullRuntimeMs = (20 * 3600 + 21 * 60) * 1000L, // 20h21m
+            fullEnergyWh = fullCapacityWh.toDouble(),
+            predictedPowerWatts = (fullCapacityWh.toDouble() / 20.35), // ~1.208W (4.9%/h)
+            predictedScreenOnPowerWatts = (fullCapacityWh.toDouble() / 11.91), // ~2.065W (8.4%/h)
+            predictedScreenOffPowerWatts = (fullCapacityWh.toDouble() / 63.0), // ~0.39W (1.6%/h)
+            screenOnFullRuntimeMs = (11 * 3600 + 55 * 60) * 1000L, // 11h55m
+            screenOffFullRuntimeMs = (63 * 3600) * 1000L, // 02d15h
+            modelVersion = com.battery.analysis.domain.estimator.model.RuntimeModelVersion.FULL_RUNTIME_V2_2,
+            confidenceLevel = com.battery.analysis.domain.estimator.model.RuntimeConfidenceLevel.HIGH,
+            energySource = com.battery.analysis.domain.estimator.model.EnergySource.FCC_TIMES_NOMINAL_VOLTAGE,
+            effectiveHistoryMs = 7 * 86400 * 1000L,
+            usedRegimeModel = true
+        )
+        val sevenDays = com.battery.analysis.model.SevenDaysDischargeStats(
+            screenOnDischargeRatePercentPerHour = 8.4f,
+            screenOffDischargeRatePercentPerHour = 1.6f,
+            globalDischargeRatePercentPerHour = 4.9f,
+            v2Result = v2Result
+        )
+
+        // 重新推算三维度续航
+        val result = estimator.estimateTripleRuntimes(
+            overview = overview,
+            sevenDaysStats = sevenDays,
+            batteryLevelPercent = batteryPercent,
+            remainingEnergyWh = remainingEnergyWh,
+            totalCapacityWh = fullCapacityWh,
+            tempCelsius = 34.0f
+        )
+
+        val remOnMs = result.screenOnEstimate.remainingMs
+        val remOffMs = result.screenOffEstimate.remainingMs
+        val remGlobalMs = result.globalEstimate.remainingMs
+
+        // 核心验证 1：三维度剩余续航均不为空且大于 0L
+        assertNotNull("亮屏剩余续航绝不为 null", remOnMs)
+        assertTrue("亮屏剩余续航大于 0 (当前为: ${remOnMs}ms)", remOnMs!! > 0L)
+
+        assertNotNull("息屏剩余续航绝不为 null", remOffMs)
+        assertTrue("息屏剩余续航大于 0 (当前为: ${remOffMs}ms)", remOffMs!! > 0L)
+
+        assertNotNull("全局综合剩余续航绝不为 null", remGlobalMs)
+        assertTrue("全局综合剩余续航大于 0 (当前为: ${remGlobalMs}ms)", remGlobalMs!! > 0L)
+
+        // 核心验证 2：UI 文本格式化结果绝不为 "--"
+        val onText = com.battery.analysis.ui.PowerDischargeMetricsViewBinder.formatRemainingDurationOnly(remOnMs)
+        val offText = com.battery.analysis.ui.PowerDischargeMetricsViewBinder.formatRemainingDurationOnly(remOffMs)
+        val globalText = com.battery.analysis.ui.PowerDischargeMetricsViewBinder.formatRemainingDurationOnly(remGlobalMs)
+
+        org.junit.Assert.assertNotEquals("亮屏剩余续航UI显示绝不为 --", "--", onText)
+        org.junit.Assert.assertNotEquals("息屏剩余续航UI显示绝不为 --", "--", offText)
+        org.junit.Assert.assertNotEquals("全局剩余续航UI显示绝不为 --", "--", globalText)
+
+        // 验证亮屏续航大约在 6.8h ~ 7.4h 之间（约 07h10m）
+        val remOnHours = remOnMs / 3600_000.0
+        assertTrue("亮屏剩余续航合理符合物理能力(实测 ${remOnHours}h)", remOnHours in 6.5..7.5)
+    }
 }
 
 

@@ -661,6 +661,104 @@ class ChargingHistoryRecordTest {
         val recordSingle = recordEmpty.copy(samplePointsJson = ChargingHistoryRecord.pointsToJson(singlePoint))
         org.junit.Assert.assertNull(recordSingle.getNetChargeMah())
     }
+
+    /**
+     * 回归测试（图三 4-5W 低功率慢充场景）：
+     * 模拟 3 小时 41 分钟（30% -> 91%，+61%）、约 1050mA 慢充过程，且包含开屏 1 秒级短时高频突增采样（前 10 分钟 600 个点）
+     * 与随后长达 211 分钟、15 秒间隔（或 4 分钟被动广播间隔）的息屏持续慢充序列。
+     * 验证按时间分层保间距抽稀与连续慢充审计积分能完整还原 ~3868 mAh（而非丢弃息屏段变成 1201 mAh）。
+     */
+    @Test
+    fun testSlowCharge4to5W_downsamplePreservesScreenOffAndRecoversContinuity() {
+        val baseTime = 1700000000000L
+        val points = mutableListOf<ChargingSamplePoint>()
+
+        // 前 10 分钟：亮屏每秒采样（600 个高频点，电流 1050mA，30% -> 33%）
+        for (sec in 0 until 600) {
+            val lvl = 30 + (sec * 3 / 600)
+            points.add(ChargingSamplePoint(baseTime + sec * 1000L, 4.4f, lvl, 33.0f, 4.18f, 1050f, isScreenOn = true))
+        }
+        // 后 211 分钟：息屏低功率慢充，被动广播约每 220 秒触发一次（约 58 个稀疏点，33% -> 91%）
+        val offStart = baseTime + 600_000L
+        val offDurationSec = 211 * 60L
+        var tSec = 220L
+        while (tSec <= offDurationSec) {
+            val lvl = (33 + ((tSec.toDouble() / offDurationSec) * 58).toInt()).coerceIn(33, 91)
+            points.add(ChargingSamplePoint(offStart + tSec * 1000L, 4.5f, lvl, 33.8f, 4.25f, 1050f, isScreenOn = false))
+            tSec += 220L
+        }
+
+        // 1. 验证按时间分层抽稀绝不会将 600 个高频亮屏点挤满配额而丢弃息屏点
+        val compacted = ChargingHistoryRecord.downsamplePreservingGaps(points, maxPoints = 200)
+        assertTrue("抽稀后保留节点数不超过上限 200", compacted.size <= 200)
+        val compactedScreenOffCount = compacted.count { !it.isScreenOn }
+        assertTrue("息屏慢充稀节点必须被高比例保留 ($compactedScreenOffCount)", compactedScreenOffCount >= 50)
+
+        // 2. 构建历史归档记录（即使作为旧记录 chargedMah = 0f 也应通过连续性积分还原真实充入电荷）
+        val json = ChargingHistoryRecord.pointsToJson(points)
+        val totalDurationMs = (points.last().timestamp - points.first().timestamp)
+        val legacySlowRecord = ChargingHistoryRecord(
+            id = points.last().timestamp,
+            recordTime = "2026-11-26 15:21:00",
+            startTimestamp = points.first().timestamp,
+            endTimestamp = points.last().timestamp,
+            durationMs = totalDurationMs,
+            startLevel = 30,
+            endLevel = 91,
+            levelGain = 61,
+            chargedEnergyWh = 16.5f,
+            avgPowerWatts = 4.48f,
+            maxPowerWatts = 4.8f,
+            maxTemperature = 34.5f,
+            chargeType = "USB充电",
+            chargedMah = 0f,
+            samplePointsJson = json
+        )
+
+        val stats = legacySlowRecord.getChargeContinuityStats()
+        org.junit.Assert.assertNotNull("连续慢充净电荷量不应为空", stats.integratedMah)
+        // 3.68h * 1050mA ≈ 3864 mAh（允许最后一个不足220s离散点微小尾巴误差）
+        assertTrue("4-5W 低功率连续慢充净充入应还原至 3600~4000 mAh，而非残缺 1201 mAh (实测 ${stats.integratedMah})", stats.integratedMah!! in 3600f..4050f)
+        assertTrue("时间连续覆盖率应高于 0.90 (实测 ${stats.timeCoverageRatio})", stats.timeCoverageRatio >= 0.90)
+        assertTrue("SOC连续覆盖率应高于 0.90 (实测 ${stats.socCoverageRatio})", stats.socCoverageRatio >= 0.90)
+    }
+
+    /**
+     * 回归测试：当旧历史充电记录确实存在超长失联断层（> 30 分钟且丢失超过 60% 充电进度）时，
+     * 审计模块必须如实暴露低覆盖率（timeCoverageRatio < 0.60），交由容量评估器剔除而绝不污染 FCC 模型。
+     */
+    @Test
+    fun testChargeContinuityStats_detectsGenuinelyIncompleteLegacySession() {
+        val baseTime = 1700000000000L
+        val brokenPoints = listOf(
+            ChargingSamplePoint(baseTime, 4.5f, 30, 33.0f, 4.1f, 1000f, isScreenOn = true),
+            ChargingSamplePoint(baseTime + 30 * 60_000L, 4.5f, 40, 33.0f, 4.15f, 1000f, isScreenOn = true),
+            // 中间 2.5 小时彻底失联（无点），随后在 91% 时才恢复 2 个点
+            ChargingSamplePoint(baseTime + 180 * 60_000L, 4.5f, 89, 34.0f, 4.3f, 1000f, isScreenOn = false),
+            ChargingSamplePoint(baseTime + 210 * 60_000L, 4.5f, 91, 33.5f, 4.35f, 900f, isScreenOn = false)
+        )
+        val brokenRecord = ChargingHistoryRecord(
+            id = baseTime + 210 * 60_000L,
+            recordTime = "2026-11-26 15:21:00",
+            startTimestamp = baseTime,
+            endTimestamp = baseTime + 210 * 60_000L,
+            durationMs = 210 * 60_000L,
+            startLevel = 30,
+            endLevel = 91,
+            levelGain = 61,
+            chargedEnergyWh = 5.0f,
+            avgPowerWatts = 4.5f,
+            maxPowerWatts = 4.6f,
+            maxTemperature = 34.0f,
+            chargeType = "USB充电",
+            chargedMah = 0f,
+            samplePointsJson = ChargingHistoryRecord.pointsToJson(brokenPoints)
+        )
+
+        val stats = brokenRecord.getChargeContinuityStats()
+        assertTrue("存在 2.5h 断层的残缺记录时间覆盖率必须小于 0.60 (实测 ${stats.timeCoverageRatio})", stats.timeCoverageRatio < 0.60)
+        assertTrue("存在 2.5h 断层的残缺记录 SOC 覆盖率必须小于 0.60 (实测 ${stats.socCoverageRatio})", stats.socCoverageRatio < 0.60)
+    }
 }
 
 

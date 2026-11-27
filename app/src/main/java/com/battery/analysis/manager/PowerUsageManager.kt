@@ -277,10 +277,19 @@ class PowerUsageManager private constructor(private val context: Context) {
         ): DischargePowerStats? {
             if (samples.size < 2) return null
 
-            val timeSpanMs = if (samples.size >= 2) (samples.last().timestamp - samples.first().timestamp).coerceAtLeast(0L) else 0L
-            val avgIntervalMs = if (samples.size > 1 && timeSpanMs > 0L) timeSpanMs / (samples.size - 1) else recordIntervalMs
-            val screenOnConfidenceThresholdMs = maxOf(300_000L, avgIntervalMs * 4L)
-            val confidenceThresholdMs = maxOf((recordIntervalMs * 30L).coerceAtLeast(30_000L), avgIntervalMs * 3L)
+            val positiveDts = ArrayList<Long>(samples.size)
+            for (i in 1 until samples.size) {
+                val gap = samples[i].timestamp - samples[i - 1].timestamp
+                if (gap > 0L) positiveDts.add(gap)
+            }
+            val medianIntervalMs = if (positiveDts.isNotEmpty()) {
+                positiveDts.sort()
+                positiveDts[positiveDts.size / 2]
+            } else {
+                recordIntervalMs
+            }
+            val screenOnConfidenceThresholdMs = maxOf(300_000L, medianIntervalMs * 4L)
+            val confidenceThresholdMs = maxOf((recordIntervalMs * 30L).coerceAtLeast(30_000L), medianIntervalMs * 3L)
             var totalDurationMs = 0L
             var screenOnDurationMs = 0L
             var screenOnEnergyWh = 0.0
@@ -1023,17 +1032,82 @@ class PowerUsageManager private constructor(private val context: Context) {
          * @param quiescentWatts 已提取的纯净静态待机底噪功耗（瓦特 W）
          * @return 息屏唤醒活跃状态的典型放电功耗（瓦特 W），若无有效活跃样本则返回 null
          */
+        /**
+         * 从瞬时物理采样点序列中提取息屏唤醒（Active Standby / Wakelock）状态的典型平均功耗（瓦特 W）。
+         * 先过滤亮屏转息屏后 3 秒内硬件背光/余温过渡拖尾，再按采样点覆盖时长计算加权中位数（P50），
+         * 避免短暂高功耗过渡尖峰凭借样本点数量优势虚高拉抬整段息屏唤醒能耗。
+         *
+         * @param samples 瞬时放电采样点列表
+         * @param quiescentWatts 已提取的纯净静态待机底噪功耗（瓦特 W）
+         * @return 息屏唤醒活跃状态的典型放电功耗（瓦特 W），若无有效活跃样本则返回 null
+         */
+        /**
+         * 计算息屏或亮灭屏过渡切片在待机阶段的真实物理放电功耗（瓦特 W）。
+         * 当相邻采样间隔落在最大连续积分上限 [MAX_INTEGRATION_INTERVAL_MS] 内且实测功率有效时，直接采信硬件采样值；
+         * 当间隔跨过系统挂起深睡长断层时，按静态待机底噪功率结算，彻底杜绝将瞬态唤醒高功率乘满整夜休眠时长。
+         *
+         * @param durationMs 该段息屏有效时长（毫秒）
+         * @param measuredWatts 硬件观测到的瞬态功率（瓦特 W）
+         * @return 物理守恒的待机段有效功率（瓦特 W）
+         */
+        internal fun resolveStandbyDurationWatts(durationMs: Long, measuredWatts: Double): Double {
+            return if (durationMs <= MAX_INTEGRATION_INTERVAL_MS && measuredWatts > 0.0) {
+                measuredWatts
+            } else {
+                ShizukuBatteryStatsParser.DEFAULT_STANDBY_BASE_WATTS.toDouble()
+            }
+        }
+
         internal fun extractActiveStandbyWatts(
             samples: List<PowerDischargePoint>,
             quiescentWatts: Float?
         ): Float? {
-            val validOffSamples = samples.filter { !it.isScreenOn && it.powerWatts > 0f }
-            if (validOffSamples.isEmpty()) return null
+            if (samples.isEmpty()) return null
+            val sortedSamples = samples.sortedBy { it.timestamp }
             val base = quiescentWatts ?: 0f
-            val activePowers = validOffSamples.map { it.powerWatts }.filter { it > base + 0.03f }.sorted()
-            if (activePowers.isEmpty()) return null
-            val p75Index = (activePowers.size * 0.75).toInt().coerceIn(0, activePowers.size - 1)
-            return activePowers[p75Index]
+
+            val screenOffMoments = mutableListOf<Long>()
+            for (i in 1 until sortedSamples.size) {
+                if (sortedSamples[i - 1].isScreenOn && !sortedSamples[i].isScreenOn) {
+                    screenOffMoments.add(sortedSamples[i].timestamp)
+                }
+            }
+
+            val weightedCandidates = mutableListOf<WeightedPowerSample>()
+            val fallbackCandidates = mutableListOf<WeightedPowerSample>()
+            for (i in sortedSamples.indices) {
+                val pt = sortedSamples[i]
+                if (pt.isScreenOn || pt.powerWatts <= 0f || pt.powerWatts <= base + 0.03f) continue
+                val nextDt = if (i + 1 < sortedSamples.size) {
+                    (sortedSamples[i + 1].timestamp - pt.timestamp).coerceIn(500L, MAX_INTEGRATION_INTERVAL_MS)
+                } else {
+                    1_000L
+                }
+                val item = WeightedPowerSample(pt.powerWatts.toDouble(), nextDt)
+                fallbackCandidates.add(item)
+                val isTransitionTail = screenOffMoments.any { offTs ->
+                    pt.timestamp in offTs..(offTs + 3_000L)
+                }
+                if (!isTransitionTail) {
+                    weightedCandidates.add(item)
+                }
+            }
+
+            val effective = if (weightedCandidates.isNotEmpty()) weightedCandidates else fallbackCandidates
+            if (effective.isEmpty()) return null
+
+            val sortedByPower = effective.sortedBy { it.powerWatts }
+            val totalWeight = sortedByPower.sumOf { it.durationMs }
+            if (totalWeight <= 0L) return null
+            var accWeight = 0L
+            val halfWeight = totalWeight / 2.0
+            for (item in sortedByPower) {
+                accWeight += item.durationMs
+                if (accWeight >= halfWeight) {
+                    return item.powerWatts.toFloat()
+                }
+            }
+            return sortedByPower.last().powerWatts.toFloat()
         }
 
         /**
@@ -2890,24 +2964,20 @@ class PowerUsageManager private constructor(private val context: Context) {
                     }
                 }
             } else if (!lastOn && !isScreenOn) {
-                // 纯息屏切片：正常采样间隔内如实采用梯形微积分；超长深度休眠断层或无正向功率采样时按待机底噪微积分，杜绝人为钳位篡改真实放电数据
-                val effectiveStandbyWatts = if (dt <= MAX_INTEGRATION_INTERVAL_MS && avgWatts > 0.0) {
-                    avgWatts
-                } else {
-                    ShizukuBatteryStatsParser.DEFAULT_STANDBY_BASE_WATTS.toDouble()
-                }
+                // 纯息屏切片：正常采样间隔内如实采用梯形微积分；超长深度休眠断层按待机底噪计算
+                val effectiveStandbyWatts = resolveStandbyDurationWatts(dt, avgWatts)
                 val offJoules = effectiveStandbyWatts * (dt / 1000.0)
                 dischargeAccumulator.screenOffJoules += offJoules
                 dischargeAccumulator.screenOffDurationMs += dt
             } else if (lastOn && !isScreenOn) {
-                // 亮屏转息屏过渡切片
+                // 亮屏转息屏过渡切片：超出最大可信间隔的深睡断层同样按待机底噪兜底，杜绝乘以关屏瞬态余热高功率
                 val onMs = minOf(1000L, dt)
                 val offMs = dt - onMs
                 val onJoules = lastWatts * (onMs / 1000.0)
                 dischargeAccumulator.screenOnJoules += onJoules
                 dischargeAccumulator.screenOnDurationMs += onMs
                 if (offMs > 0L) {
-                    val effectiveStandbyWatts = if (roundedWatts > 0f) roundedWatts.toDouble() else ShizukuBatteryStatsParser.DEFAULT_STANDBY_BASE_WATTS.toDouble()
+                    val effectiveStandbyWatts = resolveStandbyDurationWatts(offMs, roundedWatts.toDouble())
                     val offJoules = effectiveStandbyWatts * (offMs / 1000.0)
                     dischargeAccumulator.screenOffJoules += offJoules
                     dischargeAccumulator.screenOffDurationMs += offMs
@@ -2922,11 +2992,11 @@ class PowerUsageManager private constructor(private val context: Context) {
                     appAcc.maxTempCelsius = maxOf(appAcc.maxTempCelsius, roundedTemp)
                 }
             } else {
-                // 息屏转亮屏过渡切片
+                // 息屏转亮屏过渡切片：跨越整夜息屏的断层禁止把末次唤醒高功率乘满整个息屏时间
                 val onMs = minOf(1000L, dt)
                 val offMs = dt - onMs
                 if (offMs > 0L) {
-                    val effectiveStandbyWatts = if (lastWatts > 0f) lastWatts.toDouble() else ShizukuBatteryStatsParser.DEFAULT_STANDBY_BASE_WATTS.toDouble()
+                    val effectiveStandbyWatts = resolveStandbyDurationWatts(offMs, lastWatts.toDouble())
                     val offJoules = effectiveStandbyWatts * (offMs / 1000.0)
                     dischargeAccumulator.screenOffJoules += offJoules
                     dischargeAccumulator.screenOffDurationMs += offMs
@@ -3283,7 +3353,8 @@ class PowerUsageManager private constructor(private val context: Context) {
             val accFile = java.io.File(context.filesDir, "discharge_accumulators.json")
             val tempAccFile = java.io.File(context.filesDir, "discharge_accumulators.json.tmp")
             val accSb = java.lang.StringBuilder(1024)
-            accSb.append("{\"onJ\":").append(dischargeAccumulator.screenOnJoules)
+            accSb.append("{\"accVer\":2")
+                .append(",\"onJ\":").append(dischargeAccumulator.screenOnJoules)
                 .append(",\"offJ\":").append(dischargeAccumulator.screenOffJoules)
                 .append(",\"onMs\":").append(dischargeAccumulator.screenOnDurationMs)
                 .append(",\"offMs\":").append(dischargeAccumulator.screenOffDurationMs)
@@ -3326,6 +3397,63 @@ class PowerUsageManager private constructor(private val context: Context) {
                 prefs.edit().remove(PREF_KEY_REALTIME_SAMPLES_JSON).apply()
             }
         } catch (_: Exception) {}
+    }
+
+    /**
+     * 基于持久化恢复的原始瞬时物理采样点序列重新累计亮息屏能耗累加器。
+     * 用于版本升级（accVer < 2）迁移期间清除旧版跨状态过渡切片误累加产生的息屏虚高脏能量。
+     *
+     * @param samples 按时间先后有序排列的瞬时放电采样点列表
+     */
+    private fun rebuildAccumulatorFromSamples(samples: List<PowerDischargePoint>) {
+        dischargeAccumulator.screenOnJoules = 0.0
+        dischargeAccumulator.screenOffJoules = 0.0
+        dischargeAccumulator.screenOnDurationMs = 0L
+        dischargeAccumulator.screenOffDurationMs = 0L
+        if (samples.size < 2) return
+
+        val ordered = samples.sortedBy { it.timestamp }
+        for (i in 1 until ordered.size) {
+            val prev = ordered[i - 1]
+            val curr = ordered[i]
+            val dt = curr.timestamp - prev.timestamp
+            if (dt <= 0L) continue
+
+            val p0 = prev.powerWatts.coerceAtLeast(0f).toDouble()
+            val p1 = curr.powerWatts.coerceAtLeast(0f).toDouble()
+            val avgWatts = ((p0 + p1) / 2.0).coerceAtLeast(0.0)
+
+            if (prev.isScreenOn && curr.isScreenOn) {
+                if (dt in 1L..MAX_INTEGRATION_INTERVAL_MS) {
+                    dischargeAccumulator.screenOnJoules += avgWatts * (dt / 1000.0)
+                    dischargeAccumulator.screenOnDurationMs += dt
+                }
+            } else if (!prev.isScreenOn && !curr.isScreenOn) {
+                val effWatts = resolveStandbyDurationWatts(dt, avgWatts)
+                dischargeAccumulator.screenOffJoules += effWatts * (dt / 1000.0)
+                dischargeAccumulator.screenOffDurationMs += dt
+            } else if (prev.isScreenOn && !curr.isScreenOn) {
+                val onMs = minOf(1000L, dt)
+                val offMs = dt - onMs
+                dischargeAccumulator.screenOnJoules += p0 * (onMs / 1000.0)
+                dischargeAccumulator.screenOnDurationMs += onMs
+                if (offMs > 0L) {
+                    val effOffWatts = resolveStandbyDurationWatts(offMs, p1)
+                    dischargeAccumulator.screenOffJoules += effOffWatts * (offMs / 1000.0)
+                    dischargeAccumulator.screenOffDurationMs += offMs
+                }
+            } else {
+                val onMs = minOf(1000L, dt)
+                val offMs = dt - onMs
+                if (offMs > 0L) {
+                    val effOffWatts = resolveStandbyDurationWatts(offMs, p0)
+                    dischargeAccumulator.screenOffJoules += effOffWatts * (offMs / 1000.0)
+                    dischargeAccumulator.screenOffDurationMs += offMs
+                }
+                dischargeAccumulator.screenOnJoules += p1 * (onMs / 1000.0)
+                dischargeAccumulator.screenOnDurationMs += onMs
+            }
+        }
     }
 
     /**
@@ -3396,6 +3524,7 @@ class PowerUsageManager private constructor(private val context: Context) {
                 val accStr = accFile.readText(Charsets.UTF_8)
                 if (accStr.isNotEmpty()) {
                     val accObj = org.json.JSONObject(accStr)
+                    val accVer = accObj.optInt("accVer", 1)
                     dischargeAccumulator.screenOnJoules = accObj.optDouble("onJ", 0.0)
                     dischargeAccumulator.screenOffJoules = accObj.optDouble("offJ", 0.0)
                     dischargeAccumulator.screenOnDurationMs = accObj.optLong("onMs", 0L)
@@ -3410,8 +3539,18 @@ class PowerUsageManager private constructor(private val context: Context) {
                     localScreenOffDeepSleepCount = accObj.optInt("offSleepCount", 0)
                     localScreenOffHwDrainMah = accObj.optDouble("offHwMah", 0.0).toFloat()
                     localScreenOffHwEnergyWh = accObj.optDouble("offHwWh", 0.0).toFloat()
-                    confirmedScreenOffEnergyWh = accObj.optDouble("confOffWh", 0.0).toFloat()
-                    confirmedScreenOffDurationMs = accObj.optLong("confOffMs", 0L)
+                    if (accVer >= 2) {
+                        confirmedScreenOffEnergyWh = accObj.optDouble("confOffWh", 0.0).toFloat()
+                        confirmedScreenOffDurationMs = accObj.optLong("confOffMs", 0L)
+                    } else {
+                        confirmedScreenOffEnergyWh = 0f
+                        confirmedScreenOffDurationMs = 0L
+                        confirmedAwakeEnergyWh = 0f
+                        confirmedAwakeDurationMs = 0L
+                        if (dischargeRealtimeSamples.size >= 2) {
+                            rebuildAccumulatorFromSamples(dischargeRealtimeSamples)
+                        }
+                    }
                     lastKernelOffEnergyWh = accObj.optDouble("lastKOffWh", 0.0).toFloat()
                     lastKernelOffDurationMs = accObj.optLong("lastKOffMs", 0L)
 

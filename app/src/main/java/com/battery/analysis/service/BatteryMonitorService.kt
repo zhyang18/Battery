@@ -388,11 +388,15 @@ class BatteryMonitorService : Service() {
                         PowerUsageManager.getInstance(appContext).requestCheckpoint(force = false)
                     }
 
-                    // 4. 检查息屏待机策略：若为智能省电模式（<=0L），无论是充电还是放电，彻底停止轮询协程，完全释放 CPU 休眠
+                    // 4. 检查息屏待机策略：
+                    // 非充电状态下若为智能省电模式(0L)或不采样(-1L)，彻底停止轮询协程，完全释放 CPU 休眠；
+                    // 充电状态下若配置为智能省电(0L)，保留并切换至 15 秒低频连续采样，避免 4-5W 慢充期间被动广播间隔超过安时积分阈值。
                     val screenOffInterval = getScreenOffIntervalMs(appContext)
-                    if (screenOffInterval <= 0L) {
+                    if (screenOffInterval == INTERVAL_NEVER || (!cachedIsCharging && screenOffInterval <= 0L)) {
                         monitorSamplingJob?.cancel()
                         monitorSamplingJob = null
+                    } else if (cachedIsCharging && screenOffInterval == 0L) {
+                        startMonitorSamplingLoop()
                     }
                 }
                 Intent.ACTION_BATTERY_CHANGED -> {
@@ -842,12 +846,21 @@ class BatteryMonitorService : Service() {
                     break
                 }
 
-                // 智能省电零唤醒优化或不采样：息屏状态下若配置为 0L 或不采样(-1L)，直接结束轮询，释放 CPU Deep Sleep
-                if (!isInteractive && screenOffInterval <= 0L) {
+                // 智能省电零唤醒优化或不采样：
+                // 1. 息屏配置为不采样(-1L)时立即结束轮询；
+                // 2. 非充电（放电）状态下息屏配置为智能省电(0L)时结束轮询，释放 CPU Deep Sleep；
+                // 3. 充电状态下若息屏为智能省电(0L)，降频至 CHARGING_SCREEN_OFF_INTERVAL_MS (15s) 保持安时积分连续不断层。
+                if (!isInteractive && (screenOffInterval == INTERVAL_NEVER || (!isCharging && screenOffInterval <= 0L))) {
                     break
                 }
 
-                val targetInterval = if (isInteractive) screenOnInterval else screenOffInterval
+                val targetInterval = if (isInteractive) {
+                    screenOnInterval
+                } else if (isCharging && screenOffInterval == 0L) {
+                    CHARGING_SCREEN_OFF_INTERVAL_MS
+                } else {
+                    screenOffInterval
+                }
                 if (targetInterval <= 0L) {
                     break
                 }
@@ -855,7 +868,7 @@ class BatteryMonitorService : Service() {
                 val shouldSample = if (isInteractive) {
                     screenOnInterval != INTERVAL_NEVER
                 } else {
-                    screenOffInterval > 0L
+                    screenOffInterval > 0L || (isCharging && screenOffInterval == 0L)
                 }
 
                 if (shouldSample) {
@@ -1410,6 +1423,8 @@ class BatteryMonitorService : Service() {
         const val DEFAULT_SCREEN_ON_INTERVAL_MS = 1000L
         /** 息屏放电采样默认间隔（毫秒）：默认为 1 秒（1000L）高频精准采集 */
         const val DEFAULT_SCREEN_OFF_INTERVAL_MS = 1000L
+        /** 息屏充电兜底采样间隔（毫秒）：智能省电(0L)下充电期间采用 15 秒低频采集，防止慢充周期断层 */
+        const val CHARGING_SCREEN_OFF_INTERVAL_MS = 15_000L
 
         private const val KEY_LAST_SCREEN_OFF_REALTIME = "pref_last_screen_off_realtime"
         private const val KEY_LAST_SCREEN_OFF_UPTIME = "pref_last_screen_off_uptime"

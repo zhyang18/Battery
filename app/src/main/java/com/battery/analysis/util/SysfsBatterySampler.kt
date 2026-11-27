@@ -128,52 +128,60 @@ object SysfsBatterySampler {
         }
     }
 
-    /** 上次采样获取到的库仑计真实电荷量（微安时 uAh） */
+    /** 上次采样获取到的库仑计真实电荷量（毫安时 mAh，已完成量纲规范化） */
     @Volatile
-    private var lastCoulombChargeUah: Long = 0L
+    private var lastCoulombChargeMah: Float = 0f
 
     /** 上次记录库仑计真实电荷量的时间戳（SystemClock.elapsedRealtime 毫秒） */
     @Volatile
     private var lastCoulombTimestampMs: Long = 0L
 
+    /** 非充电（放电）状态下观测到的 sysfs 电流符号极性，用于识别 Linux 标准“-充/+放”内核节点 */
+    @Volatile
+    private var observedSysfsDischargePolarity: com.battery.analysis.model.CurrentPolarity =
+        com.battery.analysis.model.CurrentPolarity.UNKNOWN
+
     /**
      * 基于底层硬件库仑计真实剩余电荷量 [BatteryManager.BATTERY_PROPERTY_CHARGE_COUNTER]，
      * 结合前后时间微元通过差分公式推算真实瞬时物理电流（毫安 mA）。
-     * 针对部分国产手机（华为/荣耀/小米/vivo等）在普通权限下 CURRENT_NOW 为 0 的情况，
-     * 通过纯硬件电荷差分算法精确换算真实瞬时电流，绝不伪造虚假数据。
+     * 先经由 [BatteryUnitNormalizer.normalizeChargeCounterToMah] 统一转换量纲，兼容 uAh / 0.1uAh / mAh。
      *
      * @param bm 系统底层 BatteryManager 服务
      * @return 推算出的真实瞬时电流（毫安 mA），若差分条件未就绪或未发生电荷流动则返回 null
      */
     private fun calculateCurrentFromChargeCounter(bm: BatteryManager): Float? {
-        val chargeUah = bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CHARGE_COUNTER).toLong()
-        if (chargeUah <= 0L) return null
+        val rawCounter = bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CHARGE_COUNTER).toLong()
+        if (rawCounter <= 0L || rawCounter == Int.MIN_VALUE.toLong()) return null
+        val levelProp = bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)
+        val levelOpt = if (levelProp in 0..100) levelProp else null
+        val chargeMah = BatteryUnitNormalizer.normalizeChargeCounterToMah(rawCounter, levelOpt)
+        if (chargeMah <= 0f) return null
+
         val now = android.os.SystemClock.elapsedRealtime()
-        val prevUah = lastCoulombChargeUah
+        val prevMah = lastCoulombChargeMah
         val prevTime = lastCoulombTimestampMs
 
-        if (prevTime <= 0L || prevUah <= 0L) {
-            lastCoulombChargeUah = chargeUah
+        if (prevTime <= 0L || prevMah <= 0f) {
+            lastCoulombChargeMah = chargeMah
             lastCoulombTimestampMs = now
             return null
         }
 
-        val deltaUah = Math.abs(chargeUah - prevUah)
-        if (deltaUah == 0L) {
+        val deltaMah = Math.abs(chargeMah - prevMah)
+        if (deltaMah <= 0f) {
             // 电荷尚未发生离散步进，保持 prevTime 记录步进起始时间
             return null
         }
 
         // 仅在电荷量真实发生跳变时更新基准时间与电荷量
         val dtMs = now - prevTime
-        lastCoulombChargeUah = chargeUah
+        lastCoulombChargeMah = chargeMah
         lastCoulombTimestampMs = now
 
-        // 步进周期在有效合理窗口（3秒 ~ 5分钟）内推算真实放电电流
+        // 步进周期在有效合理窗口（3秒 ~ 5分钟）内推算真实物理平均电流，不设置虚假上限钳位
         if (dtMs in 3_000L..300_000L) {
-            val ma = (deltaUah * 3600f) / dtMs
-            // 物理放电保护：手机正常瞬时放电电流绝不会超过 4000mA（约 16W），若超出说明属于跨周期阶跃，不作为瞬时物理电流
-            if (ma in 10f..4000f) {
+            val ma = (deltaMah * 3_600_000f) / dtMs
+            if (ma.isFinite() && ma >= 1f) {
                 return ma
             }
         }
@@ -192,7 +200,6 @@ object SysfsBatterySampler {
         "/sys/class/power_supply/battery/current_avg",
         "/sys/class/power_supply/Battery/current_avg",
         "/sys/class/power_supply/battery/batt_current",
-        "/sys/class/power_supply/battery/input_current_now",
         "/sys/class/power_supply/parallel/current_now",
         "/sys/class/power_supply/main/current_now",
         "/sys/class/power_supply/bk_battery/current_now",
@@ -467,71 +474,64 @@ object SysfsBatterySampler {
                     val curMa = com.battery.analysis.manager.CurrentCalibrationManager.applyCalibration(rawCurMa, context)
                     val voltV = normalizeVoltageToVolts(rawVolt)
                     val tempC = if (rawTemp != 0) (if (rawTemp >= 100 || rawTemp <= -100) rawTemp / 10f else rawTemp.toFloat()) else fallbackTempCelsius
-                    val pWatts = (curMa * voltV) / 1000f
                     val isDischargingStatus = rawStatus == 'D'.code || rawStatus == 'd'.code || rawStatus == 'N'.code || rawStatus == 'n'.code
-                    var isNetDischarging = isDischargingStatus || (rawCur < 0L)
-                    if (com.battery.analysis.manager.CurrentCalibrationManager.isEffectiveInvertPolarity(context)) {
-                        isNetDischarging = !isNetDischarging
-                    }
-                    val signedPower = if (isCharging) {
-                        if (isNetDischarging) -pWatts else pWatts
-                    } else {
-                        pWatts
-                    }
-                    val signedCur = if (isCharging) {
-                        if (isNetDischarging) -curMa else curMa
-                    } else {
-                        curMa
-                    }
-                    val pol = if (rawCur < 0L) com.battery.analysis.model.CurrentPolarity.DISCHARGE_NEGATIVE else if (rawCur > 0L) com.battery.analysis.model.CurrentPolarity.DISCHARGE_POSITIVE else com.battery.analysis.model.CurrentPolarity.UNKNOWN
+                    val resolved = resolveSignedSampleValues(
+                        context = context,
+                        rawCurrent = rawCur,
+                        isDischargingStatus = isDischargingStatus,
+                        isCharging = isCharging,
+                        magnitudeMa = curMa,
+                        voltageVolts = voltV,
+                        isSysfsSource = true
+                    )
                     val rawUa = if (rawCur != 0L && rawCur != Long.MIN_VALUE && rawCur.toInt() != Int.MIN_VALUE) rawCur.toInt() else null
                     return HardwareSample(
-                        currentMa = signedCur,
+                        currentMa = resolved.signedCurMa,
                         voltageVolts = voltV,
-                        powerWatts = Math.round(signedPower * 1000f) / 1000f,
+                        powerWatts = resolved.signedPowerWatts,
                         temperatureCelsius = tempC,
                         rawCurrentUa = rawUa,
                         currentSource = com.battery.analysis.model.CurrentSource.SYSFS_BATTERY,
-                        currentPolarity = pol,
-                        isNetDischarging = isNetDischarging
+                        currentPolarity = resolved.polarity,
+                        isNetDischarging = resolved.isNetDischarging
                     )
                 }
             } catch (_: Throwable) {}
         }
 
         // 2. 尝试 App 内部直接文件读取（若有权限直接读取 sysfs 节点，0 IPC，0 fork）
-        val directCur = cachedCurrentPath?.let { tryReadCurrentFile(it) }
+        val directCurRawPair = cachedCurrentPath?.let { tryReadCurrentFileRaw(it) }
         val directVolt = cachedVoltagePath?.let { tryReadVoltageFile(it) }
-        if (directCur != null && directVolt != null && directCur > 0f && directVolt > 0f) {
+        if (directCurRawPair != null && directVolt != null && directCurRawPair.second > 0f && directVolt > 0f) {
+            val (rawDirectCur, directCurMa) = directCurRawPair
             val directTemp = cachedTempPath?.let { tryReadTempFile(it) } ?: fallbackTempCelsius
-            val calibratedCur = com.battery.analysis.manager.CurrentCalibrationManager.applyCalibration(directCur, context)
-            val pWatts = (calibratedCur * directVolt) / 1000f
+            val calibratedCur = com.battery.analysis.manager.CurrentCalibrationManager.applyCalibration(directCurMa, context)
             val isDischargingStatus = cachedStatusPath?.let { tryReadStatusFile(it) }?.let {
                 it.startsWith("D", ignoreCase = true) || it.startsWith("N", ignoreCase = true)
             } ?: false
-            var isNetDischarging = isDischargingStatus
-            if (com.battery.analysis.manager.CurrentCalibrationManager.isEffectiveInvertPolarity(context)) {
-                isNetDischarging = !isNetDischarging
-            }
-            val signedPower = if (isCharging) {
-                if (isNetDischarging) -pWatts else pWatts
+            val resolved = resolveSignedSampleValues(
+                context = context,
+                rawCurrent = rawDirectCur,
+                isDischargingStatus = isDischargingStatus,
+                isCharging = isCharging,
+                magnitudeMa = calibratedCur,
+                voltageVolts = directVolt,
+                isSysfsSource = true
+            )
+            val rawUa = if (rawDirectCur != 0L && rawDirectCur.toInt() != Int.MIN_VALUE && kotlin.math.abs(rawDirectCur) < Int.MAX_VALUE) {
+                rawDirectCur.toInt()
             } else {
-                pWatts
-            }
-            val signedCur = if (isCharging) {
-                if (isNetDischarging) -calibratedCur else calibratedCur
-            } else {
-                calibratedCur
+                (calibratedCur * 1000f).toInt()
             }
             return HardwareSample(
-                currentMa = signedCur,
+                currentMa = resolved.signedCurMa,
                 voltageVolts = directVolt,
-                powerWatts = Math.round(signedPower * 1000f) / 1000f,
+                powerWatts = resolved.signedPowerWatts,
                 temperatureCelsius = directTemp,
-                rawCurrentUa = (calibratedCur * 1000f).toInt(),
+                rawCurrentUa = rawUa,
                 currentSource = com.battery.analysis.model.CurrentSource.SYSFS_BATTERY,
-                currentPolarity = com.battery.analysis.model.CurrentPolarity.DISCHARGE_POSITIVE,
-                isNetDischarging = isNetDischarging
+                currentPolarity = resolved.polarity,
+                isNetDischarging = resolved.isNetDischarging
             )
         }
 
@@ -691,39 +691,26 @@ object SysfsBatterySampler {
 
             val calibratedMa = com.battery.analysis.manager.CurrentCalibrationManager.applyCalibration(curMa, context)
             val finalTemp = resolvedTemp ?: cachedTempPath?.let { tryReadTempFile(it) }
-
-            val pWatts = (calibratedMa * finalVoltage) / 1000f
-            var isNetDischarging = rawCur < 0
-            if (com.battery.analysis.manager.CurrentCalibrationManager.isEffectiveInvertPolarity(context)) {
-                isNetDischarging = !isNetDischarging
-            }
-
-            val signedPower = if (isCharging) {
-                if (isNetDischarging) -pWatts else pWatts
-            } else {
-                pWatts
-            }
-            val signedCur = if (isCharging) {
-                if (isNetDischarging) -calibratedMa else calibratedMa
-            } else {
-                calibratedMa
-            }
-
-            val pol = if (validRawCurUa != null) {
-                if (validRawCurUa < 0) com.battery.analysis.model.CurrentPolarity.DISCHARGE_NEGATIVE
-                else com.battery.analysis.model.CurrentPolarity.DISCHARGE_POSITIVE
-            } else com.battery.analysis.model.CurrentPolarity.UNKNOWN
+            val resolved = resolveSignedSampleValues(
+                context = context,
+                rawCurrent = effectiveCurForCalc?.toLong(),
+                isDischargingStatus = false,
+                isCharging = isCharging,
+                magnitudeMa = calibratedMa,
+                voltageVolts = finalVoltage,
+                isSysfsSource = false
+            )
 
             HardwareSample(
-                currentMa = signedCur,
+                currentMa = resolved.signedCurMa,
                 voltageVolts = finalVoltage,
-                powerWatts = Math.round(signedPower * 1000f) / 1000f,
+                powerWatts = resolved.signedPowerWatts,
                 temperatureCelsius = finalTemp,
                 rawCurrentUa = validRawCurUa,
                 rawCurrentAvgUa = validAvgCurUa,
                 currentSource = com.battery.analysis.model.CurrentSource.BATTERY_MANAGER,
-                currentPolarity = pol,
-                isNetDischarging = isNetDischarging,
+                currentPolarity = resolved.polarity,
+                isNetDischarging = resolved.isNetDischarging,
                 chargeCounterUah = validCounterUah
             )
         } catch (_: Throwable) {
@@ -1020,15 +1007,129 @@ object SysfsBatterySampler {
     }
 
     /**
-     * 直接尝试从指定路径读取电流原始值（不调用 exists()）。
+     * 直接尝试从指定路径读取原始有符号电流与规范化绝对值（不调用 exists()）。
+     *
+     * @param path sysfs 节点文件绝对路径
+     * @return Pair(原始有符号整数, 归一化正毫安值)，读取失败或为 0 返回 null
+     */
+    private fun tryReadCurrentFileRaw(path: String): Pair<Long, Float>? {
+        val raw = readFirstLineDirect(path)?.toLongOrNull() ?: return null
+        if (raw == 0L) return null
+        return raw to normalizeCurrentToMa(Math.abs(raw))
+    }
+
+    /**
+     * 直接尝试从指定路径读取电流归一化绝对值（不调用 exists()）。
      *
      * @param path sysfs 节点文件绝对路径
      * @return 归一化后的毫安值，若读取失败则返回 null
      */
-    private fun tryReadCurrentFile(path: String): Float? {
-        val raw = readFirstLineDirect(path)?.toLongOrNull() ?: return null
-        if (raw == 0L) return null
-        return normalizeCurrentToMa(Math.abs(raw))
+    private fun tryReadCurrentFile(path: String): Float? = tryReadCurrentFileRaw(path)?.second
+
+    /**
+     * sysfs/HAL 统一符号与极性判定内部载体。
+     *
+     * @property signedCurMa 带方向符号的毫安电流值
+     * @property signedPowerWatts 带方向符号的功率值（W）
+     * @property isNetDischarging 当前是否处于净放电状态
+     * @property polarity 底层硬件原始极性特征
+     */
+    private data class ResolvedPolarityMetrics(
+        val signedCurMa: Float,
+        val signedPowerWatts: Float,
+        val isNetDischarging: Boolean,
+        val polarity: com.battery.analysis.model.CurrentPolarity
+    )
+
+    /**
+     * 统一解析硬件电流与功率方向极性。
+     * 在充电期若 sysfs 返回负值且状态非 Discharging/Not charging、未手动启用极性反转时，
+     * 自动交叉校验系统 Health HAL 符号与已知放电符号，识别 Linux 标准“-充/+放”内核节点，防止充电电流被误翻转。
+     *
+     * @param context 应用上下文（可为 null）
+     * @param rawCurrent 传感器原始有符号电流值
+     * @param isDischargingStatus 状态文本或系统状态是否表明正在放电或未充电
+     * @param isCharging 当前采样意图是否为充电监测
+     * @param magnitudeMa 已规范化并经缩放的电流幅值（mA）
+     * @param voltageVolts 已规范化的电池端电压（V）
+     * @param isSysfsSource 数据源是否为 Linux sysfs 节点（区别于 Android BatteryManager HAL）
+     * @return 包含最终有符号电流、功率、净放电标记与原始极性的 [ResolvedPolarityMetrics]
+     */
+    private fun resolveSignedSampleValues(
+        context: Context?,
+        rawCurrent: Long?,
+        isDischargingStatus: Boolean,
+        isCharging: Boolean,
+        magnitudeMa: Float,
+        voltageVolts: Float,
+        isSysfsSource: Boolean
+    ): ResolvedPolarityMetrics {
+        if (!isCharging && isSysfsSource && rawCurrent != null && rawCurrent != 0L) {
+            observedSysfsDischargePolarity = if (rawCurrent < 0L) {
+                com.battery.analysis.model.CurrentPolarity.DISCHARGE_NEGATIVE
+            } else {
+                com.battery.analysis.model.CurrentPolarity.DISCHARGE_POSITIVE
+            }
+        }
+
+        val pWatts = (magnitudeMa * voltageVolts) / 1000f
+        val manualInvert = context != null && com.battery.analysis.manager.CurrentCalibrationManager.isEffectiveInvertPolarity(context)
+
+        var isNetDischarging = if (isSysfsSource) {
+            if (isDischargingStatus) {
+                true
+            } else if (rawCurrent != null && rawCurrent < 0L) {
+                if (isCharging && !manualInvert) {
+                    val bmCur = context?.let {
+                        (it.getSystemService(Context.BATTERY_SERVICE) as? BatteryManager)
+                            ?.getIntProperty(BatteryManager.BATTERY_PROPERTY_CURRENT_NOW)
+                    } ?: 0
+                    val bmPositiveCharging = bmCur != 0 && bmCur != Int.MIN_VALUE && bmCur > 0
+                    val knownDischargePositive = observedSysfsDischargePolarity == com.battery.analysis.model.CurrentPolarity.DISCHARGE_POSITIVE
+                    !(bmPositiveCharging || knownDischargePositive)
+                } else {
+                    true
+                }
+            } else if (isCharging && rawCurrent != null && rawCurrent > 0L && !manualInvert &&
+                observedSysfsDischargePolarity == com.battery.analysis.model.CurrentPolarity.DISCHARGE_POSITIVE
+            ) {
+                val bmCur = context?.let {
+                    (it.getSystemService(Context.BATTERY_SERVICE) as? BatteryManager)
+                        ?.getIntProperty(BatteryManager.BATTERY_PROPERTY_CURRENT_NOW)
+                } ?: 0
+                bmCur != 0 && bmCur != Int.MIN_VALUE && bmCur < 0
+            } else {
+                false
+            }
+        } else {
+            isDischargingStatus || (rawCurrent != null && rawCurrent < 0L)
+        }
+
+        if (manualInvert) {
+            isNetDischarging = !isNetDischarging
+        }
+
+        val signedPower = if (isCharging) {
+            if (isNetDischarging) -pWatts else pWatts
+        } else {
+            pWatts
+        }
+        val signedCur = if (isCharging) {
+            if (isNetDischarging) -magnitudeMa else magnitudeMa
+        } else {
+            magnitudeMa
+        }
+        val pol = when {
+            rawCurrent == null || rawCurrent == 0L -> com.battery.analysis.model.CurrentPolarity.UNKNOWN
+            rawCurrent < 0L -> com.battery.analysis.model.CurrentPolarity.DISCHARGE_NEGATIVE
+            else -> com.battery.analysis.model.CurrentPolarity.DISCHARGE_POSITIVE
+        }
+        return ResolvedPolarityMetrics(
+            signedCurMa = signedCur,
+            signedPowerWatts = Math.round(signedPower * 1000f) / 1000f,
+            isNetDischarging = isNetDischarging,
+            polarity = pol
+        )
     }
 
     /**
@@ -1218,33 +1319,26 @@ object SysfsBatterySampler {
                         if (rawTemp != null) cachedTempPath = tempPath
                         if (rawStatus != null && rawStatus.isNotEmpty()) cachedStatusPath = statusPath
 
-                        val pWatts = (curMa * voltV) / 1000f
                         val isDischargingStatus = rawStatus != null && (rawStatus.startsWith("D", ignoreCase = true) || rawStatus.startsWith("N", ignoreCase = true))
-                        var isNetDischarging = isDischargingStatus || (rawCur < 0L)
-                        if (context != null && com.battery.analysis.manager.CurrentCalibrationManager.isEffectiveInvertPolarity(context)) {
-                            isNetDischarging = !isNetDischarging
-                        }
-                        val signedPower = if (isCharging) {
-                            if (isNetDischarging) -pWatts else pWatts
-                        } else {
-                            pWatts
-                        }
-                        val signedCur = if (isCharging) {
-                            if (isNetDischarging) -curMa else curMa
-                        } else {
-                            curMa
-                        }
-
-                        val pol = if (rawCur < 0L) com.battery.analysis.model.CurrentPolarity.DISCHARGE_NEGATIVE else com.battery.analysis.model.CurrentPolarity.DISCHARGE_POSITIVE
-                        val sample = HardwareSample(
-                            currentMa = signedCur,
+                        val resolved = resolveSignedSampleValues(
+                            context = context,
+                            rawCurrent = rawCur,
+                            isDischargingStatus = isDischargingStatus,
+                            isCharging = isCharging,
+                            magnitudeMa = curMa,
                             voltageVolts = voltV,
-                            powerWatts = Math.round(signedPower * 1000f) / 1000f,
+                            isSysfsSource = true
+                        )
+
+                        val sample = HardwareSample(
+                            currentMa = resolved.signedCurMa,
+                            voltageVolts = voltV,
+                            powerWatts = resolved.signedPowerWatts,
                             temperatureCelsius = tempC,
                             rawCurrentUa = if (rawCur.toInt() != Int.MIN_VALUE) rawCur.toInt() else null,
                             currentSource = com.battery.analysis.model.CurrentSource.SYSFS_BATTERY,
-                            currentPolarity = pol,
-                            isNetDischarging = isNetDischarging
+                            currentPolarity = resolved.polarity,
+                            isNetDischarging = resolved.isNetDischarging
                         )
                         lastShizukuSampleTime = now
                         cachedShizukuSample = sample

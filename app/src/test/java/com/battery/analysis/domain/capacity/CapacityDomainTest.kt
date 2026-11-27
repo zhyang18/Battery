@@ -5768,4 +5768,71 @@ class CapacityDomainTest {
         val relaxedPurityCondition = DataPurityCondition(minMeasuredCoveragePercent = 70.0)
         assertTrue("放宽至 70% 纯度后，75% 候选样本合格", candidate75Purity.qualityScore * 100.0 >= relaxedPurityCondition.minMeasuredCoveragePercent)
     }
+
+    /**
+     * 回归测试（图一 / 图三场景）：
+     * 1. 当外部透传了权威电量（如 1201 mAh）但审计显示连续覆盖率仅 30%（< 60%）时，必须明确标记排除，绝不能虚构为 100% 覆盖纳入模型；
+     * 2. 当容量样本池同时包含正常 6377 mAh 样本与被低估的 2500 mAh 异常样本（相同 60% SOC 跨度）时，
+     *    无量纲相对精度 WLS 权重不得因 2500^2 更小而赋予异常低值 6.5 倍压倒性权重。
+     */
+    @Test
+    fun testChargeCapacityEstimator_excludesPartialCoverageAndPreventsDqSquaredBias() {
+        val partialSamples = listOf(
+            CapacitySample(timestampMs = 0L, socFraction = 0.30, currentAmp = 1.05, voltageVolt = 4.2, temperatureC = 33.7, chargingStatus = ChargingStatus.CHARGING),
+            CapacitySample(timestampMs = 60_000L, socFraction = 0.31, currentAmp = 1.05, voltageVolt = 4.2, temperatureC = 33.7, chargingStatus = ChargingStatus.CHARGING)
+        )
+        val rejected = ChargeCapacityEstimator.buildCandidate(
+            sessionId = "partial_slow_charge",
+            samples = partialSamples,
+            startSoc = 0.30,
+            endSoc = 0.91,
+            authoritativeChargeMah = 1201.0,
+            authoritativeEnergyWh = 4.6,
+            authoritativeCoverageRatio = 0.30
+        )
+        assertTrue("连续采集覆盖率仅 30% 时必须被排除出模型", rejected.isExcluded)
+        assertEquals(0.30, rejected.coverageRatio, 1e-6)
+
+        val candidates = listOf(
+            CapacityCandidate(
+                id = 1L,
+                sessionType = CandidateSessionType.DISCHARGE,
+                startSoc = 100,
+                endSoc = 40,
+                socSpanPercent = 60,
+                netBatteryChargeMah = 3826.0,
+                fccObservedMah = 6377.0,
+                startTimestamp = 1000L,
+                endTimestamp = 2000L,
+                durationMs = 1000L,
+                avgTemperatureCelsius = 30f,
+                maxTemperatureCelsius = 32f,
+                sampleCount = 100,
+                qualityScore = 1.0,
+                isExcluded = false
+            ),
+            CapacityCandidate(
+                id = 2L,
+                sessionType = CandidateSessionType.CHARGE,
+                startSoc = 30,
+                endSoc = 90,
+                socSpanPercent = 60,
+                netBatteryChargeMah = 1500.0,
+                fccObservedMah = 2500.0,
+                startTimestamp = 3000L,
+                endTimestamp = 4000L,
+                durationMs = 1000L,
+                avgTemperatureCelsius = 33f,
+                maxTemperatureCelsius = 34f,
+                sampleCount = 100,
+                qualityScore = 1.0,
+                isExcluded = false
+            )
+        )
+        val fused = com.battery.analysis.domain.estimator.RobustFccEstimator.estimateFusedFcc(candidates)
+        assertNotNull(fused.estimatedFccMah)
+        // 若按旧绝对方差 (1/Q^2) 融合，2500 会因 (6377/2500)^2 = 6.5x 权重把均值拉低至 ~3018 mAh；
+        // 修复为无量纲相对精度 WLS 后，相同 SOC 跨度权重均等，融合值约 4438.5 mAh（绝不向低值倾斜）。
+        assertEquals(4438.5, fused.estimatedFccMah!!, 5.0)
+    }
 }

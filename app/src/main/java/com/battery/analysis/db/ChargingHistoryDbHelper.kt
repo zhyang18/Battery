@@ -17,7 +17,7 @@ class ChargingHistoryDbHelper private constructor(private val context: Context) 
 
     companion object {
         private const val DATABASE_NAME = "battery_charging_history.db"
-        private const val DATABASE_VERSION = 2
+        private const val DATABASE_VERSION = 3
         private const val TABLE_NAME = "charging_history"
 
         private const val COL_ID = "id"
@@ -37,6 +37,9 @@ class ChargingHistoryDbHelper private constructor(private val context: Context) 
         private const val COL_SCREEN_OFF_LEVEL_GAIN = "screen_off_level_gain"
         private const val COL_SCREEN_OFF_ENERGY_WH = "screen_off_energy_wh"
         private const val COL_SAMPLE_POINTS_JSON = "sample_points_json"
+        private const val COL_CHARGED_MAH = "charged_mah"
+        private const val COL_SCREEN_OFF_CHARGED_MAH = "screen_off_charged_mah"
+        private const val COL_CHARGE_COUNTER_DELTA_MAH = "charge_counter_delta_mah"
 
         @Volatile
         private var instance: ChargingHistoryDbHelper? = null
@@ -78,7 +81,10 @@ class ChargingHistoryDbHelper private constructor(private val context: Context) 
                 $COL_SCREEN_OFF_DURATION_MS INTEGER,
                 $COL_SCREEN_OFF_LEVEL_GAIN INTEGER,
                 $COL_SCREEN_OFF_ENERGY_WH REAL,
-                $COL_SAMPLE_POINTS_JSON TEXT
+                $COL_SAMPLE_POINTS_JSON TEXT,
+                $COL_CHARGED_MAH REAL DEFAULT 0,
+                $COL_SCREEN_OFF_CHARGED_MAH REAL DEFAULT 0,
+                $COL_CHARGE_COUNTER_DELTA_MAH REAL DEFAULT 0
             )
         """.trimIndent()
         db.execSQL(createSql)
@@ -87,7 +93,7 @@ class ChargingHistoryDbHelper private constructor(private val context: Context) 
 
     /**
      * 数据库升级回调。
-     * 支持版本 1 到版本 2 的平滑结构升级，无损增加 sample_points_json 字段。
+     * 支持版本 1->2 增加 sample_points_json 字段，以及 2->3 无损增加全分辨率安时积分与库仑计差值字段。
      *
      * @param db 数据库实例
      * @param oldVersion 旧版本号
@@ -98,6 +104,11 @@ class ChargingHistoryDbHelper private constructor(private val context: Context) 
         try {
             if (oldVersion < 2) {
                 db.execSQL("ALTER TABLE $TABLE_NAME ADD COLUMN $COL_SAMPLE_POINTS_JSON TEXT")
+            }
+            if (oldVersion < 3) {
+                db.execSQL("ALTER TABLE $TABLE_NAME ADD COLUMN $COL_CHARGED_MAH REAL DEFAULT 0")
+                db.execSQL("ALTER TABLE $TABLE_NAME ADD COLUMN $COL_SCREEN_OFF_CHARGED_MAH REAL DEFAULT 0")
+                db.execSQL("ALTER TABLE $TABLE_NAME ADD COLUMN $COL_CHARGE_COUNTER_DELTA_MAH REAL DEFAULT 0")
             }
             db.setTransactionSuccessful()
         } catch (e: Exception) {
@@ -120,26 +131,7 @@ class ChargingHistoryDbHelper private constructor(private val context: Context) 
 
         // 1. 业务防重检测：查询是否已有起止时间相同或相近（30秒内）且电量增量相同的已归档记录
         val existingId = findDuplicateRecordId(db, record)
-
-        val values = ContentValues().apply {
-            put(COL_ID, if (existingId != null && existingId > 0L) existingId else record.id)
-            put(COL_RECORD_TIME, record.recordTime)
-            put(COL_START_TIMESTAMP, record.startTimestamp)
-            put(COL_END_TIMESTAMP, record.endTimestamp)
-            put(COL_DURATION_MS, record.durationMs)
-            put(COL_START_LEVEL, record.startLevel)
-            put(COL_END_LEVEL, record.endLevel)
-            put(COL_LEVEL_GAIN, record.levelGain)
-            put(COL_CHARGED_ENERGY_WH, record.chargedEnergyWh)
-            put(COL_AVG_POWER_WATTS, record.avgPowerWatts)
-            put(COL_MAX_POWER_WATTS, record.maxPowerWatts)
-            put(COL_MAX_TEMPERATURE, record.maxTemperature)
-            put(COL_CHARGE_TYPE, record.chargeType)
-            put(COL_SCREEN_OFF_DURATION_MS, record.screenOffDurationMs)
-            put(COL_SCREEN_OFF_LEVEL_GAIN, record.screenOffLevelGain)
-            put(COL_SCREEN_OFF_ENERGY_WH, record.screenOffEnergyWh)
-            put(COL_SAMPLE_POINTS_JSON, record.samplePointsJson)
-        }
+        val values = buildContentValues(record, existingId)
 
         return if (existingId != null && existingId > 0L) {
             val updated = db.update(TABLE_NAME, values, "$COL_ID = ?", arrayOf(existingId.toString()))
@@ -175,6 +167,9 @@ class ChargingHistoryDbHelper private constructor(private val context: Context) 
             put(COL_SCREEN_OFF_LEVEL_GAIN, record.screenOffLevelGain)
             put(COL_SCREEN_OFF_ENERGY_WH, record.screenOffEnergyWh)
             put(COL_SAMPLE_POINTS_JSON, record.samplePointsJson)
+            put(COL_CHARGED_MAH, record.chargedMah)
+            put(COL_SCREEN_OFF_CHARGED_MAH, record.screenOffChargedMah)
+            put(COL_CHARGE_COUNTER_DELTA_MAH, record.chargeCounterDeltaMah)
         }
     }
 
@@ -532,32 +527,46 @@ class ChargingHistoryDbHelper private constructor(private val context: Context) 
             "$COL_ID DESC"
         )
         cursor.use {
-            val sampleIdx = it.getColumnIndex(COL_SAMPLE_POINTS_JSON)
             while (it.moveToNext()) {
-                list.add(
-                    ChargingHistoryRecord(
-                        id = it.getLong(it.getColumnIndexOrThrow(COL_ID)),
-                        recordTime = it.getString(it.getColumnIndexOrThrow(COL_RECORD_TIME)),
-                        startTimestamp = it.getLong(it.getColumnIndexOrThrow(COL_START_TIMESTAMP)),
-                        endTimestamp = it.getLong(it.getColumnIndexOrThrow(COL_END_TIMESTAMP)),
-                        durationMs = it.getLong(it.getColumnIndexOrThrow(COL_DURATION_MS)),
-                        startLevel = it.getInt(it.getColumnIndexOrThrow(COL_START_LEVEL)),
-                        endLevel = it.getInt(it.getColumnIndexOrThrow(COL_END_LEVEL)),
-                        levelGain = it.getInt(it.getColumnIndexOrThrow(COL_LEVEL_GAIN)),
-                        chargedEnergyWh = it.getFloat(it.getColumnIndexOrThrow(COL_CHARGED_ENERGY_WH)),
-                        avgPowerWatts = it.getFloat(it.getColumnIndexOrThrow(COL_AVG_POWER_WATTS)),
-                        maxPowerWatts = it.getFloat(it.getColumnIndexOrThrow(COL_MAX_POWER_WATTS)),
-                        maxTemperature = it.getFloat(it.getColumnIndexOrThrow(COL_MAX_TEMPERATURE)),
-                        chargeType = it.getString(it.getColumnIndexOrThrow(COL_CHARGE_TYPE)) ?: "",
-                        screenOffDurationMs = it.getLong(it.getColumnIndexOrThrow(COL_SCREEN_OFF_DURATION_MS)),
-                        screenOffLevelGain = it.getInt(it.getColumnIndexOrThrow(COL_SCREEN_OFF_LEVEL_GAIN)),
-                        screenOffEnergyWh = it.getFloat(it.getColumnIndexOrThrow(COL_SCREEN_OFF_ENERGY_WH)),
-                        samplePointsJson = if (sampleIdx >= 0) it.getString(sampleIdx) ?: "" else ""
-                    )
-                )
+                list.add(cursorToRecord(it))
             }
         }
         return list
+    }
+
+    /**
+     * 将 SQLite 查询游标当前行映射转换为 [ChargingHistoryRecord] 实体。
+     *
+     * @param cursor 已定位至有效数据行的数据库游标
+     * @return 映射构建的充电历史记录实体
+     */
+    private fun cursorToRecord(cursor: android.database.Cursor): ChargingHistoryRecord {
+        val sampleIdx = cursor.getColumnIndex(COL_SAMPLE_POINTS_JSON)
+        val chargedMahIdx = cursor.getColumnIndex(COL_CHARGED_MAH)
+        val offMahIdx = cursor.getColumnIndex(COL_SCREEN_OFF_CHARGED_MAH)
+        val counterDeltaIdx = cursor.getColumnIndex(COL_CHARGE_COUNTER_DELTA_MAH)
+        return ChargingHistoryRecord(
+            id = cursor.getLong(cursor.getColumnIndexOrThrow(COL_ID)),
+            recordTime = cursor.getString(cursor.getColumnIndexOrThrow(COL_RECORD_TIME)),
+            startTimestamp = cursor.getLong(cursor.getColumnIndexOrThrow(COL_START_TIMESTAMP)),
+            endTimestamp = cursor.getLong(cursor.getColumnIndexOrThrow(COL_END_TIMESTAMP)),
+            durationMs = cursor.getLong(cursor.getColumnIndexOrThrow(COL_DURATION_MS)),
+            startLevel = cursor.getInt(cursor.getColumnIndexOrThrow(COL_START_LEVEL)),
+            endLevel = cursor.getInt(cursor.getColumnIndexOrThrow(COL_END_LEVEL)),
+            levelGain = cursor.getInt(cursor.getColumnIndexOrThrow(COL_LEVEL_GAIN)),
+            chargedEnergyWh = cursor.getFloat(cursor.getColumnIndexOrThrow(COL_CHARGED_ENERGY_WH)),
+            avgPowerWatts = cursor.getFloat(cursor.getColumnIndexOrThrow(COL_AVG_POWER_WATTS)),
+            maxPowerWatts = cursor.getFloat(cursor.getColumnIndexOrThrow(COL_MAX_POWER_WATTS)),
+            maxTemperature = cursor.getFloat(cursor.getColumnIndexOrThrow(COL_MAX_TEMPERATURE)),
+            chargeType = cursor.getString(cursor.getColumnIndexOrThrow(COL_CHARGE_TYPE)) ?: "",
+            screenOffDurationMs = cursor.getLong(cursor.getColumnIndexOrThrow(COL_SCREEN_OFF_DURATION_MS)),
+            screenOffLevelGain = cursor.getInt(cursor.getColumnIndexOrThrow(COL_SCREEN_OFF_LEVEL_GAIN)),
+            screenOffEnergyWh = cursor.getFloat(cursor.getColumnIndexOrThrow(COL_SCREEN_OFF_ENERGY_WH)),
+            samplePointsJson = if (sampleIdx >= 0) cursor.getString(sampleIdx) ?: "" else "",
+            chargedMah = if (chargedMahIdx >= 0) cursor.getFloat(chargedMahIdx) else 0f,
+            screenOffChargedMah = if (offMahIdx >= 0) cursor.getFloat(offMahIdx) else 0f,
+            chargeCounterDeltaMah = if (counterDeltaIdx >= 0) cursor.getFloat(counterDeltaIdx) else 0f
+        )
     }
 
     /**
@@ -584,27 +593,8 @@ class ChargingHistoryDbHelper private constructor(private val context: Context) 
             "$COL_ID DESC"
         )
         cursor.use {
-            val sampleIdx = it.getColumnIndex(COL_SAMPLE_POINTS_JSON)
             while (it.moveToNext()) {
-                val rawRecord = ChargingHistoryRecord(
-                    id = it.getLong(it.getColumnIndexOrThrow(COL_ID)),
-                    recordTime = it.getString(it.getColumnIndexOrThrow(COL_RECORD_TIME)),
-                    startTimestamp = it.getLong(it.getColumnIndexOrThrow(COL_START_TIMESTAMP)),
-                    endTimestamp = it.getLong(it.getColumnIndexOrThrow(COL_END_TIMESTAMP)),
-                    durationMs = it.getLong(it.getColumnIndexOrThrow(COL_DURATION_MS)),
-                    startLevel = it.getInt(it.getColumnIndexOrThrow(COL_START_LEVEL)),
-                    endLevel = it.getInt(it.getColumnIndexOrThrow(COL_END_LEVEL)),
-                    levelGain = it.getInt(it.getColumnIndexOrThrow(COL_LEVEL_GAIN)),
-                    chargedEnergyWh = it.getFloat(it.getColumnIndexOrThrow(COL_CHARGED_ENERGY_WH)),
-                    avgPowerWatts = it.getFloat(it.getColumnIndexOrThrow(COL_AVG_POWER_WATTS)),
-                    maxPowerWatts = it.getFloat(it.getColumnIndexOrThrow(COL_MAX_POWER_WATTS)),
-                    maxTemperature = it.getFloat(it.getColumnIndexOrThrow(COL_MAX_TEMPERATURE)),
-                    chargeType = it.getString(it.getColumnIndexOrThrow(COL_CHARGE_TYPE)) ?: "",
-                    screenOffDurationMs = it.getLong(it.getColumnIndexOrThrow(COL_SCREEN_OFF_DURATION_MS)),
-                    screenOffLevelGain = it.getInt(it.getColumnIndexOrThrow(COL_SCREEN_OFF_LEVEL_GAIN)),
-                    screenOffEnergyWh = it.getFloat(it.getColumnIndexOrThrow(COL_SCREEN_OFF_ENERGY_WH)),
-                    samplePointsJson = if (sampleIdx >= 0) it.getString(sampleIdx) ?: "" else ""
-                )
+                val rawRecord = cursorToRecord(it)
                 val effectiveEnd = rawRecord.getEffectiveEndLevel()
                 val effectiveGain = rawRecord.getEffectiveLevelGain()
                 val record = if (effectiveEnd != rawRecord.endLevel || effectiveGain != rawRecord.levelGain) {
@@ -646,28 +636,7 @@ class ChargingHistoryDbHelper private constructor(private val context: Context) 
             null
         )
         return cursor.use {
-            if (it.moveToNext()) {
-                val sampleIdx = it.getColumnIndex(COL_SAMPLE_POINTS_JSON)
-                ChargingHistoryRecord(
-                    id = it.getLong(it.getColumnIndexOrThrow(COL_ID)),
-                    recordTime = it.getString(it.getColumnIndexOrThrow(COL_RECORD_TIME)),
-                    startTimestamp = it.getLong(it.getColumnIndexOrThrow(COL_START_TIMESTAMP)),
-                    endTimestamp = it.getLong(it.getColumnIndexOrThrow(COL_END_TIMESTAMP)),
-                    durationMs = it.getLong(it.getColumnIndexOrThrow(COL_DURATION_MS)),
-                    startLevel = it.getInt(it.getColumnIndexOrThrow(COL_START_LEVEL)),
-                    endLevel = it.getInt(it.getColumnIndexOrThrow(COL_END_LEVEL)),
-                    levelGain = it.getInt(it.getColumnIndexOrThrow(COL_LEVEL_GAIN)),
-                    chargedEnergyWh = it.getFloat(it.getColumnIndexOrThrow(COL_CHARGED_ENERGY_WH)),
-                    avgPowerWatts = it.getFloat(it.getColumnIndexOrThrow(COL_AVG_POWER_WATTS)),
-                    maxPowerWatts = it.getFloat(it.getColumnIndexOrThrow(COL_MAX_POWER_WATTS)),
-                    maxTemperature = it.getFloat(it.getColumnIndexOrThrow(COL_MAX_TEMPERATURE)),
-                    chargeType = it.getString(it.getColumnIndexOrThrow(COL_CHARGE_TYPE)) ?: "",
-                    screenOffDurationMs = it.getLong(it.getColumnIndexOrThrow(COL_SCREEN_OFF_DURATION_MS)),
-                    screenOffLevelGain = it.getInt(it.getColumnIndexOrThrow(COL_SCREEN_OFF_LEVEL_GAIN)),
-                    screenOffEnergyWh = it.getFloat(it.getColumnIndexOrThrow(COL_SCREEN_OFF_ENERGY_WH)),
-                    samplePointsJson = if (sampleIdx >= 0) it.getString(sampleIdx) ?: "" else ""
-                )
-            } else null
+            if (it.moveToNext()) cursorToRecord(it) else null
         }
     }
 

@@ -45,7 +45,27 @@ object ChargeCapacityEstimator {
     }
 
     /**
+     * 计算无量纲相对方差，用于 WLS 公平加权融和，避免表观容量低估的异常样本因方差平方项偏小而获高权重。
+     *
+     * @param deltaSoc 有效 SOC 变化跨度 Δz（0.0 ~ 1.0）
+     * @return 无量纲相对方差
+     */
+    fun calculateRelativeVariance(deltaSoc: Double): Double {
+        val dz = deltaSoc.coerceIn(0.01, 1.0)
+        val termQ = RELATIVE_UNCERTAINTY_CHARGE_Q.pow(2.0)
+        val termZ = VARIANCE_DELTA_Z / dz.pow(2.0)
+        return (termQ + termZ).coerceAtLeast(1e-6)
+    }
+
+    /**
      * 评估充电会话的满充端点质量（Section 7.3）。
+     *
+     * @param endSoc 结束电量百分比比例（0.0 ~ 1.0）
+     * @param lastVoltage 末点电池端电压（伏特 V，可空）
+     * @param lastCurrentAmp 末点充电电流（安培 A，可空）
+     * @param lastStatus 末点充电状态
+     * @param isDualCell 是否串联双电芯
+     * @return 满充端点质量评级 [FullEndpointQuality]
      */
     fun evaluateEndpointQuality(
         endSoc: Double,
@@ -81,6 +101,7 @@ object ChargeCapacityEstimator {
      * @param isDualCell 是否为串联双电芯
      * @param authoritativeChargeMah 可选的主账本权威净充入电量（mAh，由全局连续微积分计算得出）
      * @param authoritativeEnergyWh 可选的主账本权威充入能量（Wh）
+     * @param authoritativeCoverageRatio 可选的主账本时间/SOC连续性审计覆盖率（0.0 ~ 1.0），不传时保持直连主账本兼容判定
      * @return 单次充电候选样本 [FccCandidateSample]
      */
     fun buildCandidate(
@@ -90,7 +111,8 @@ object ChargeCapacityEstimator {
         endSoc: Double,
         isDualCell: Boolean = false,
         authoritativeChargeMah: Double? = null,
-        authoritativeEnergyWh: Double? = null
+        authoritativeEnergyWh: Double? = null,
+        authoritativeCoverageRatio: Double? = null
     ): FccCandidateSample {
         val deltaSoc = abs(endSoc - startSoc)
         val segment = CoulombIntegrator.integrate(samples)
@@ -121,10 +143,15 @@ object ChargeCapacityEstimator {
 
         val maxTemp = samples.mapNotNull { it.temperatureC }.maxOrNull()
 
+        val effCoverage = authoritativeCoverageRatio?.coerceIn(0.0, 1.0)
+            ?: if (authoritativeChargeMah != null && authoritativeChargeMah > 0.0) 1.0 else segment.coverageRatio
+
         val isSpanTooSmall = deltaSoc < MIN_ELIGIBLE_SOC_SPAN
         val isRangeDefective = fccApparent < 500.0 || fccApparent > 25000.0
-        val isCoveragePoor = if (authoritativeChargeMah != null && authoritativeChargeMah > 0.0) {
-            false // 具备权威主账本微积分支持，不因微元切片断层被误排除
+        val isCoveragePoor = if (authoritativeCoverageRatio != null) {
+            effCoverage < 0.60
+        } else if (authoritativeChargeMah != null && authoritativeChargeMah > 0.0) {
+            false
         } else {
             segment.coverageRatio < 0.60
         }
@@ -135,12 +162,11 @@ object ChargeCapacityEstimator {
             isReverseDrain -> "充电期间出现逆向净掉电"
             isSpanTooSmall -> "充电跨度不足(<10%)"
             isRangeDefective -> "推算表观容量超出物理合理范围"
-            isCoveragePoor -> "充电采样断层过多(覆盖率<60%)"
+            isCoveragePoor -> "充电连续采集覆盖不足(<60%)"
             else -> ""
         }
 
         val effAvgVolt = segment.avgVoltageVolts ?: (if (qMah > 0.0 && eWh > 0.0) eWh / (qMah / 1000.0) else null)
-        val effCoverage = if (authoritativeChargeMah != null && authoritativeChargeMah > 0.0) 1.0 else segment.coverageRatio
 
         return FccCandidateSample(
             sessionId = sessionId,
@@ -188,7 +214,7 @@ object ChargeCapacityEstimator {
         var tempSpanSum = 0.0
 
         for (c in valid) {
-            val weight = 1.0 / c.varianceMah2.coerceAtLeast(1.0)
+            val weight = (1.0 / calculateRelativeVariance(c.deltaSoc)) * c.coverageRatio.coerceIn(0.1, 1.0)
             sumWeight += weight
             sumWeightedFcc += weight * c.fccObservedMah
             totalSpan += c.deltaSoc
@@ -202,7 +228,7 @@ object ChargeCapacityEstimator {
 
         var weightedVarSum = 0.0
         for (c in valid) {
-            val w = 1.0 / c.varianceMah2.coerceAtLeast(1.0)
+            val w = (1.0 / calculateRelativeVariance(c.deltaSoc)) * c.coverageRatio.coerceIn(0.1, 1.0)
             val diff = c.fccObservedMah - estimatedFcc
             weightedVarSum += w * diff * diff
         }

@@ -1752,9 +1752,21 @@ class AppPowerUsageAdapter : RecyclerView.Adapter<RecyclerView.ViewHolder>() {
     }
 
     /**
+     * 重置前台剩余续航倒计时心跳的物理挂钟起点时间戳。
+     * 用于页面退到后台或从熄屏/其他应用切回前台时重新锚定计时起点，
+     * 坚决杜绝将后台挂起或熄屏期间的流逝时长误扣至前台倒计时。
+     */
+    fun resetRuntimeTickerTimestamp() {
+        lastTripleRuntimeCalculationTimestamp = System.currentTimeMillis()
+    }
+
+    /**
      * 前台挂钟自然流逝倒计时器调用接口：
-     * 依据系统真实流逝的时间 Δt，对已缓存的三维度剩余续航执行单向线性时间扣除，
-     * 并即时驱动可见卡片上的剩余时长文本刷新，彻底终结用户停留在页面时数字长时间静止不动的迟滞感。
+     * 严格遵循分状态物理隔离的倒计时流逝使用规则：
+     * 1. 仅在用户停留在当前亮屏前台界面连续观察期间生效（单次跨度超过 2 分钟直接跳过重置起点）；
+     * 2. 亮屏维度（Screen-On）：屏幕当前处于点亮做功状态，按真实流逝 1.0x 平滑扣减挂钟流逝时间 [elapsedMs]；
+     * 3. 息屏维度（Screen-Off）：用户在亮屏观看界面，设备未处于息屏状态，息屏剩余续航保持冻结不动（扣减量为 0），仅随底层电池能量真实刷新同步；
+     * 4. 全局维度（Global）：按真实流逝 1.0x 温和同步扣减，杜绝乘以瞬态高倍率造成超扣与后续反弹。
      */
     fun tickRemainingRuntimeDecay() {
         val currentResult = cachedTripleRuntimeResult ?: return
@@ -1771,30 +1783,24 @@ class AppPowerUsageAdapter : RecyclerView.Adapter<RecyclerView.ViewHolder>() {
         }
 
         // 若流逝时间超过 2 分钟（120,000ms），说明应用刚经历后台挂起或长时间熄屏休眠，
-        // 绝不可盲目执行大跨度挂钟时间扣减（防止将剩余续航瞬间清零），直接跳过微观心跳衰减，等待刷新重新计算物理真实续航
+        // 绝不可盲目执行大跨度挂钟时间扣减（防止将剩余续航瞬间清零或跨状态误扣），直接重置起点等待刷新重新计算物理真实续航
         if (elapsedMs > com.battery.analysis.manager.AppLifecycleTracker.REFRESH_INTERVAL_THRESHOLD_MS) {
             lastTripleRuntimeCalculationTimestamp = now
             return
         }
 
-        // 分别对三维度根据其有效动态能耗流速扣减流逝时间
-        val onRate = currentResult.screenOnEstimate.drainRateMultiplier?.coerceIn(0.1, 5.0) ?: 1.0
-        val offRate = currentResult.screenOffEstimate.drainRateMultiplier?.coerceIn(0.1, 5.0) ?: 1.0
-        val globalRate = currentResult.globalEstimate.drainRateMultiplier?.coerceIn(0.1, 5.0) ?: 1.0
-
+        // 严格分状态倒计时：前台亮屏浏览期间仅亮屏与全局按 1.0x 自然流逝递减，息屏维度严禁在亮屏期间扣减
         val newOnRemainingMs = currentResult.screenOnEstimate.remainingMs?.let {
-            kotlin.math.max(0L, it - (elapsedMs * onRate).toLong())
+            kotlin.math.max(0L, it - elapsedMs)
         }
-        val newOffRemainingMs = currentResult.screenOffEstimate.remainingMs?.let {
-            kotlin.math.max(0L, it - (elapsedMs * offRate).toLong())
-        }
+        val preservedOffRemainingMs = currentResult.screenOffEstimate.remainingMs
         val newGlobalRemainingMs = currentResult.globalEstimate.remainingMs?.let {
-            kotlin.math.max(0L, it - (elapsedMs * globalRate).toLong())
+            kotlin.math.max(0L, it - elapsedMs)
         }
 
         val updatedResult = currentResult.copy(
             screenOnEstimate = currentResult.screenOnEstimate.copy(remainingMs = newOnRemainingMs),
-            screenOffEstimate = currentResult.screenOffEstimate.copy(remainingMs = newOffRemainingMs),
+            screenOffEstimate = currentResult.screenOffEstimate.copy(remainingMs = preservedOffRemainingMs),
             globalEstimate = currentResult.globalEstimate.copy(remainingMs = newGlobalRemainingMs)
         )
 

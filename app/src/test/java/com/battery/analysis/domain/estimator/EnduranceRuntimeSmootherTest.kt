@@ -545,4 +545,124 @@ class EnduranceRuntimeSmootherTest {
         // 核心断言：坚决杜绝输出 0L（导致 UI 显示为 "--"），必须立即采纳客观物理真理 7 小时重新确立基准！
         assertEquals("先前倒计时归零且物理电量依然可用时，必须立即解除死锁恢复真实剩余续航", morningTargetMs, resMorning)
     }
+
+    /**
+     * 测试通过分维度累计活跃时长（activeDurationMs）严格隔离跨状态时间流逝。
+     * 场景 A：连续息屏 3 小时（亮屏 activeDurationMs 增量 = 0），验证亮屏剩余续航绝不按挂钟扣除 3 小时而跌穿反弹；
+     * 场景 B：连续亮屏 1.5 小时（息屏 activeDurationMs 增量 = 0），验证息屏剩余续航绝不按亮屏耗时乘倍率狂降，仅随电量真实下降平滑跟进。
+     */
+    @Test
+    fun testCrossStateIsolation_activeDurationPreventsCrossStateDecay() {
+        val baseTs = 1700000000_000L
+        val onFullMs = 12 * 3600_000L
+        val offFullMs = 78 * 3600_000L
+
+        // 1. 75% 电量初态（已亮屏 1h46m，已息屏 3h00m）
+        val onDur1 = (1 * 3600 + 46 * 60) * 1000L
+        val offDur1 = 3 * 3600_000L
+        val initOn = smoother.smoothRemainingRuntime(
+            dimension = EnduranceRuntimeSmoother.DIMENSION_SCREEN_ON,
+            rawTargetRemainingMs = (onFullMs * 0.75).toLong(), // 9h00m
+            currentTimestampMs = baseTs,
+            batteryLevelPercent = 75.0f,
+            hasAuthoritativeLongTerm = true,
+            activeDurationMs = onDur1
+        )
+        val initOff = smoother.smoothRemainingRuntime(
+            dimension = EnduranceRuntimeSmoother.DIMENSION_SCREEN_OFF,
+            rawTargetRemainingMs = (offFullMs * 0.75).toLong(), // 58h30m
+            currentTimestampMs = baseTs,
+            batteryLevelPercent = 75.0f,
+            hasAuthoritativeLongTerm = true,
+            activeDurationMs = offDur1
+        )
+        assertEquals((onFullMs * 0.75).toLong(), initOn)
+        assertEquals((offFullMs * 0.75).toLong(), initOff)
+
+        // 2. 经过 1.5 小时全程亮屏（息屏耗时不变：仍为 3h00m），电量掉至 61%
+        val afterScreenOnTs = baseTs + 5400_000L
+        val onDur2 = onDur1 + 5400_000L
+        val offDur2 = offDur1 // 息屏活跃增量为 0
+        val on61Target = (onFullMs * 0.61).toLong() // 7h19m
+        val off61Target = (offFullMs * 0.61).toLong() // 47h34m
+
+        val resOffAfterScreenOn = smoother.smoothRemainingRuntime(
+            dimension = EnduranceRuntimeSmoother.DIMENSION_SCREEN_OFF,
+            rawTargetRemainingMs = off61Target,
+            currentTimestampMs = afterScreenOnTs,
+            batteryLevelPercent = 61.0f,
+            drainRateMultiplier = 5.0, // 即使息屏此时瞬时高倍率，因活跃增量为 0，绝不可狂扣
+            hasAuthoritativeLongTerm = true,
+            activeDurationMs = offDur2
+        )
+        val resOnAfterScreenOn = smoother.smoothRemainingRuntime(
+            dimension = EnduranceRuntimeSmoother.DIMENSION_SCREEN_ON,
+            rawTargetRemainingMs = on61Target,
+            currentTimestampMs = afterScreenOnTs,
+            batteryLevelPercent = 61.0f,
+            drainRateMultiplier = 1.5,
+            hasAuthoritativeLongTerm = true,
+            activeDurationMs = onDur2
+        )
+
+        // 断言：息屏稳步从 58h30m 平滑降至 ~47h34m，绝不按 1.5h * 5 倍率扣成更低
+        assertTrue("全程亮屏 1.5 小时后息屏仍紧跟 61% 物理能力 (~47.5h)", resOffAfterScreenOn!! >= (offFullMs * 0.60).toLong())
+        assertTrue("息屏随电量减少而单调下降", resOffAfterScreenOn <= initOff!!)
+        assertTrue("亮屏紧跟 61% 物理能力 (~7.3h)", resOnAfterScreenOn!! in (on61Target - 60_000L)..(on61Target + 60_000L))
+
+        // 3. 再经过 3 小时息屏（亮屏耗时不变：仍为 onDur2），电量微降至 57%
+        val afterSleepTs = afterScreenOnTs + 3 * 3600_000L
+        val on57Target = (onFullMs * 0.57).toLong() // 6h50m
+        val resOnAfterSleep = smoother.smoothRemainingRuntime(
+            dimension = EnduranceRuntimeSmoother.DIMENSION_SCREEN_ON,
+            rawTargetRemainingMs = on57Target,
+            currentTimestampMs = afterSleepTs,
+            batteryLevelPercent = 57.0f,
+            drainRateMultiplier = 2.0,
+            hasAuthoritativeLongTerm = true,
+            activeDurationMs = onDur2 // 亮屏活跃增量为 0
+        )
+
+        // 核心断言：息屏 3 小时期间亮屏一秒没亮，亮屏续航按 57% 电量平稳微降到 6h50m，绝不会被 3h * 2.0 扣穿归零！
+        assertTrue("息屏 3 小时后亮屏稳健维持在 ~6h50m", resOnAfterSleep!! in (on57Target - 60_000L)..(on57Target + 60_000L))
+        assertTrue("全程严格单调非递增，绝不先扣虚低再涨回", resOnAfterSleep <= resOnAfterScreenOn)
+    }
+
+    /**
+     * 回归测试（图二 02h17m / 01h43m 过度下扣场景）：
+     * 当此前因阶段性重度负载导致平滑续航短暂低于最新物理真实目标（如平滑处于 2h17m 而真值为 3h52m），
+     * 恢复稳态正常使用（1.0x，非重载突变）后，欠幅收拢阻尼必须在遵守单向非递增的同时明显减缓扣减速度，
+     * 绝不允许在正常功耗下继续按全速或 2x 往下滚雪球跌穿。
+     */
+    @Test
+    fun testDeficitConvergenceDamping_preventsRunawayUnderpredictionWhileKeepingStrictMonotonicity() {
+        val baseTs = 1700000000_000L
+        val targetOnMs = (3 * 3600 + 52 * 60) * 1000L // 3h 52m 真实物理目标
+        val heavyDipMs = (2 * 3600 + 17 * 60) * 1000L // 曾因阶段性重载下探至 2h 17m
+
+        // 先因短时重载下探至 2h 17m
+        smoother.smoothRemainingRuntime(
+            dimension = EnduranceRuntimeSmoother.DIMENSION_SCREEN_ON,
+            rawTargetRemainingMs = heavyDipMs,
+            currentTimestampMs = baseTs,
+            isRegimeChanging = true,
+            batteryLevelPercent = 35.0f,
+            activeDurationMs = 5 * 3600_000L
+        )
+
+        // 恢复稳态使用 30 分钟：真实物理目标在 31% 仍有 3h 52m
+        val after30Min = smoother.smoothRemainingRuntime(
+            dimension = EnduranceRuntimeSmoother.DIMENSION_SCREEN_ON,
+            rawTargetRemainingMs = targetOnMs,
+            currentTimestampMs = baseTs + 1800_000L,
+            isRegimeChanging = false,
+            batteryLevelPercent = 31.0f,
+            drainRateMultiplier = 1.0,
+            activeDurationMs = (5 * 3600 + 30 * 60) * 1000L
+        )
+        assertNotNull(after30Min)
+        assertTrue("严格单调非递增，不得逆向跳涨超过 2h17m", after30Min!! <= heavyDipMs)
+        val deductedMs = heavyDipMs - after30Min
+        assertTrue("欠幅阻尼后 30 分钟仅应极缓慢扣减 (< 15 分钟)，绝不能按全速 30 分钟往下狂跌 (实测扣减 ${deductedMs / 60_000}m)", deductedMs < 15 * 60_000L)
+    }
 }

@@ -193,4 +193,24 @@ object BatteryUnitNormalizer {
         val pWatts = (voltageVolts * safeCur) / 1000f
         return (Math.round(pWatts * 100f) / 100f).coerceAtLeast(0f)
     }
+
+    /**
+     * 将系统底层读取的硬件库仑计剩余电荷量（BATTERY_PROPERTY_CHARGE_COUNTER）规范化为毫安时（mAh）。
+     * 兼容标准微安时（uAh）、0.1 微安时（0.1uAh）及少数直接以毫安时（mAh）上报的硬件驱动，
+     * 仅做真实物理量纲换算，不进行任何数据捏造或人为阈值钳位。
+     *
+     * @param rawCounter 硬件库仑计原始读数
+     * @param levelPercent 可选的当前电量百分比（0..100），用于辅助区分直接 mAh 上报与低电量 uAh
+     * @return 规范化后的剩余电荷量（mAh），若硬件读数无效（<= 0）返回 0f
+     */
+    fun normalizeChargeCounterToMah(rawCounter: Long, levelPercent: Int? = null): Float {
+        if (rawCounter <= 0L || rawCounter == Int.MIN_VALUE.toLong() || rawCounter == Long.MIN_VALUE) {
+            return 0f
+        }
+        return when {
+            rawCounter >= 30_000_000L -> rawCounter / 10_000f
+            rawCounter < 20_000L && levelPercent != null && levelPercent > 10 -> rawCounter.toFloat()
+            else -> rawCounter / 1000f
+        }
+    }
 }

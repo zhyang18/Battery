@@ -127,5 +127,24 @@ class BatteryUnitNormalizerTest {
         )
         assertEquals("零电流必须返回 0f 功率", 0f, powerZeroCur, 0.0001f)
     }
+
+    /**
+     * 测试硬件库仑计 CHARGE_COUNTER 多厂商单位自适应归一化（uAh、0.1uAh 与 mAh），
+     * 验证非法或负值如实返回 0f，绝不篡改或伪造物理量。
+     */
+    @Test
+    fun testNormalizeChargeCounterToMah_handlesMultipleUnitsSafely() {
+        val n = com.battery.analysis.util.BatteryUnitNormalizer
+        assertEquals(0f, n.normalizeChargeCounterToMah(-100L), 0.0001f)
+        assertEquals(0f, n.normalizeChargeCounterToMah(0L), 0.0001f)
+        // 标准 Android uAh（如 4,200,000 uAh = 4200 mAh）
+        assertEquals(4200f, n.normalizeChargeCounterToMah(4_200_000L, 65), 0.1f)
+        // 0.1 uAh 极大量程（如 50,000,000 = 5000 mAh）
+        assertEquals(5000f, n.normalizeChargeCounterToMah(50_000_000L, 80), 0.1f)
+        // 低电量 1% 时保持 uAh 精度不被误认成 mAh（25,000 uAh = 25 mAh）
+        assertEquals(25f, n.normalizeChargeCounterToMah(25_000L, 1), 0.1f)
+        // 高于 10% 电量下直接报告小整数 mAh（4,500 mAh @ 70%）
+        assertEquals(4500f, n.normalizeChargeCounterToMah(4_500L, 70), 0.1f)
+    }
 }
 

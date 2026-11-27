@@ -65,12 +65,14 @@ class EnduranceRuntimeSmoother {
      * @property lastTimestampMs 上次计算时的系统物理挂钟时间戳（毫秒）
      * @property lastBatteryLevel 上次记录的电池剩余百分比
      * @property hasAuthoritativeLongTerm 上次基准是否由完整权威的 7 天历史大样本驱动
+     * @property lastActiveDurationMs 上次记录的本维度累计物理活跃做功时长（毫秒，用于隔离跨状态时间流逝）
      */
     private data class DimensionState(
         val lastSmoothedRemainingMs: Long,
         val lastTimestampMs: Long,
         val lastBatteryLevel: Float?,
-        val hasAuthoritativeLongTerm: Boolean = false
+        val hasAuthoritativeLongTerm: Boolean = false,
+        val lastActiveDurationMs: Long? = null
     )
 
     /** 独立维度的时序平滑状态缓存字典 */
@@ -110,6 +112,7 @@ class EnduranceRuntimeSmoother {
      * @param batteryLevelPercent 当前电池剩余电量百分比（0.0 ~ 100.0，可选，用于感知外源物理充能注入）
      * @param drainRateMultiplier 动态能耗流速倍率（即时做功功率 / 基准稳态功率，默认 1.0）
      * @param hasAuthoritativeLongTerm 本次预测是否基于完整权威的 7 天历史大样本习惯支撑
+     * @param activeDurationMs 本维度当前统计周期内真实累计的物理活跃时长（毫秒，可选，用于严格隔离亮屏与息屏各自流逝，杜绝跨态误扣）
      * @return 经过动态流速递减与工况阻尼平滑后的最终剩余续航毫秒数，数据不可用时如实返回 null
      */
     @Synchronized
@@ -121,7 +124,8 @@ class EnduranceRuntimeSmoother {
         recoveryDecayRatio: Double = 0.0,
         batteryLevelPercent: Float? = null,
         drainRateMultiplier: Double = 1.0,
-        hasAuthoritativeLongTerm: Boolean = false
+        hasAuthoritativeLongTerm: Boolean = false,
+        activeDurationMs: Long? = null
     ): Long? {
         // 原始推算值无效时，如实返回 null
         if (rawTargetRemainingMs == null || rawTargetRemainingMs <= 0L) {
@@ -136,23 +140,28 @@ class EnduranceRuntimeSmoother {
                 lastSmoothedRemainingMs = rawTargetRemainingMs,
                 lastTimestampMs = currentTimestampMs,
                 lastBatteryLevel = batteryLevelPercent,
-                hasAuthoritativeLongTerm = hasAuthoritativeLongTerm
+                hasAuthoritativeLongTerm = hasAuthoritativeLongTerm,
+                lastActiveDurationMs = activeDurationMs
             )
             return rawTargetRemainingMs
         }
 
-        // 核心物理第一性原理：检测能量外源注入（电池被充入电量，电量百分比显著增加）
+        // 核心物理第一性原理：检测能量外源注入（电池被充入电量，电量百分比显著增加）或新周期重置（活跃时长回退）
         // 增加 0.5% 物理迟滞门限，彻底消除电芯开路电压自然回弹与浮点精度噪声
         val isEnergyInjected = batteryLevelPercent != null &&
                 prevState.lastBatteryLevel != null &&
                 (batteryLevelPercent - prevState.lastBatteryLevel) >= MIN_INFLUX_BATTERY_PERCENT_DIFF
+        val isNewDischargeCycle = activeDurationMs != null &&
+                prevState.lastActiveDurationMs != null &&
+                activeDurationMs < prevState.lastActiveDurationMs
 
-        if (isEnergyInjected) {
+        if (isEnergyInjected || isNewDischargeCycle) {
             dimensionStates[dimension] = DimensionState(
                 lastSmoothedRemainingMs = rawTargetRemainingMs,
                 lastTimestampMs = currentTimestampMs,
                 lastBatteryLevel = batteryLevelPercent,
-                hasAuthoritativeLongTerm = hasAuthoritativeLongTerm || prevState.hasAuthoritativeLongTerm
+                hasAuthoritativeLongTerm = hasAuthoritativeLongTerm || prevState.hasAuthoritativeLongTerm,
+                lastActiveDurationMs = activeDurationMs
             )
             return rawTargetRemainingMs
         }
@@ -173,7 +182,8 @@ class EnduranceRuntimeSmoother {
                 lastSmoothedRemainingMs = upgradedRemainingMs,
                 lastTimestampMs = currentTimestampMs,
                 lastBatteryLevel = batteryLevelPercent,
-                hasAuthoritativeLongTerm = true
+                hasAuthoritativeLongTerm = true,
+                lastActiveDurationMs = activeDurationMs ?: prevState.lastActiveDurationMs
             )
             return upgradedRemainingMs
         }
@@ -186,21 +196,60 @@ class EnduranceRuntimeSmoother {
                 lastSmoothedRemainingMs = rawTargetRemainingMs,
                 lastTimestampMs = currentTimestampMs,
                 lastBatteryLevel = batteryLevelPercent,
-                hasAuthoritativeLongTerm = hasAuthoritativeLongTerm || prevState.hasAuthoritativeLongTerm
+                hasAuthoritativeLongTerm = hasAuthoritativeLongTerm || prevState.hasAuthoritativeLongTerm,
+                lastActiveDurationMs = activeDurationMs
             )
             return rawTargetRemainingMs
         }
 
-        // 1. 动态能耗流速时间衰减：
-        // 挂钟时间流逝 Δt 结合当前工况相对基准习惯的能耗倍率进行流速缩放：
-        // 重载时 Δt_eff = Δt * 3.0（加速消耗），轻载时 Δt_eff = Δt * 0.6（省电耐用）
+        // 1. 分维度独立时间衰减驱动：
+        // 若具备本维度真实的累计物理活跃时长（如亮屏统计时长、息屏统计时长），
+        // 严格只使用本维度的真实增量时长 activeDeltaMs 作为衰减驱动，彻底终结“息屏时狂扣亮屏、亮屏时狂扣息屏”的跨状态错位扣减；
+        // 若未提供（如独立单测调用），兼容使用挂钟流逝 elapsedMs。
+        val activeDeltaMs = if (activeDurationMs != null && prevState.lastActiveDurationMs != null) {
+            max(0L, activeDurationMs - prevState.lastActiveDurationMs).coerceAtMost(elapsedMs)
+        } else {
+            elapsedMs
+        }
+
         val effectiveRate = if (drainRateMultiplier.isFinite() && drainRateMultiplier > 0.0) {
             drainRateMultiplier.coerceIn(0.1, 10.0)
         } else {
             1.0
         }
-        val effectiveElapsedMs = (elapsedMs * effectiveRate).toLong()
-        val decayedRemainingMs = max(0L, prevState.lastSmoothedRemainingMs - effectiveElapsedMs)
+        val naturalElapsedMs = (activeDeltaMs * effectiveRate).toLong()
+        // 欠幅收拢阻尼保护：仅在具备真实分状态活跃时长连续轨迹、先前的残余寿命尚未自然耗尽，
+        // 且平滑输出显著低于物理真值目标（如阶段性重载结束后恢复正常浏览）时，按 (prev / rawTarget)^2 减缓表显往下扣除速率，
+        // 在保持严格单调非递增的同时阻止续航越扣越离谱（如跌穿至 01h43m）；若自然消耗已耗尽此前基线则直接进入归零破锁。
+        val dampedElapsedMs = if (prevState.lastSmoothedRemainingMs <= naturalElapsedMs) {
+            naturalElapsedMs
+        } else if (!isRegimeChanging &&
+            activeDurationMs != null &&
+            prevState.lastActiveDurationMs != null &&
+            rawTargetRemainingMs > 0L &&
+            prevState.lastSmoothedRemainingMs < rawTargetRemainingMs - 120_000L &&
+            effectiveRate <= 1.25
+        ) {
+            val deficitRatio = (prevState.lastSmoothedRemainingMs.toDouble() / rawTargetRemainingMs.toDouble()).coerceIn(0.05, 1.0)
+            val dampedRate = (effectiveRate * deficitRatio * deficitRatio).coerceAtLeast(0.05)
+            (activeDeltaMs * dampedRate).toLong()
+        } else {
+            naturalElapsedMs
+        }
+        val rawDecayedMs = max(0L, prevState.lastSmoothedRemainingMs - dampedElapsedMs)
+
+        // 稳态物理锚定护栏：在具备分状态物理活跃时长轨迹、非重载突变且物理目标不超过当前表显输出时，
+        // 绝不允许时间步长乘以估算倍率把衰减值扣减到跌破最新物理真实目标 rawTargetRemainingMs 以下，
+        // 彻底消灭“先过度透支扣虚低 -> 后续触底归零突变暴涨反弹”的过山车现象！
+        val decayedRemainingMs = if (!isRegimeChanging &&
+            activeDurationMs != null &&
+            prevState.lastActiveDurationMs != null &&
+            rawTargetRemainingMs <= prevState.lastSmoothedRemainingMs
+        ) {
+            max(rawDecayedMs, rawTargetRemainingMs)
+        } else {
+            rawDecayedMs
+        }
         val elapsedSec = elapsedMs / 1000.0
 
         // 核心物理真实性守卫：检测并彻底打破归零死锁陷阱（Zero Lockout Trap Guard）
@@ -213,7 +262,8 @@ class EnduranceRuntimeSmoother {
                 lastSmoothedRemainingMs = rawTargetRemainingMs,
                 lastTimestampMs = currentTimestampMs,
                 lastBatteryLevel = batteryLevelPercent,
-                hasAuthoritativeLongTerm = hasAuthoritativeLongTerm || prevState.hasAuthoritativeLongTerm
+                hasAuthoritativeLongTerm = hasAuthoritativeLongTerm || prevState.hasAuthoritativeLongTerm,
+                lastActiveDurationMs = activeDurationMs
             )
             return rawTargetRemainingMs
         }
@@ -239,11 +289,14 @@ class EnduranceRuntimeSmoother {
 
             // Case C: 稳态放电或工况持续加重（rawTargetRemainingMs <= decayedRemainingMs）
             rawTargetRemainingMs <= decayedRemainingMs -> {
-                if (elapsedMs < 120_000L) {
-                    // 短时刷新（< 2 分钟）且无工况突变：严格跟随自然挂钟时间单调线性流逝，彻底过滤微小白噪声
+                if (elapsedMs < 120_000L && activeDeltaMs > 0L) {
+                    // 短时刷新（< 2 分钟）且本维度确实正在消耗：严格跟随自身增量时间自然流逝，过滤微小白噪声
+                    decayedRemainingMs
+                } else if (elapsedMs < 120_000L) {
+                    // 短时刷新但本维度当前未消耗（例如亮屏期间看息屏）：保持防抖或温和向真实电量消耗靠拢
                     decayedRemainingMs
                 } else {
-                    // 长周期自然稳态收敛
+                    // 长周期自然稳态收敛（挂钟 >= 2 分钟，涵盖息屏后其他维度电量同步跟进）
                     val alpha = 1.0 - exp(-elapsedSec / TAU_STEADY_SEC)
                     val targetDiff = (rawTargetRemainingMs - decayedRemainingMs).toDouble()
                     val blended = decayedRemainingMs + (alpha * targetDiff)
@@ -253,9 +306,7 @@ class EnduranceRuntimeSmoother {
 
             // Case D: 物理目标续航变长（rawTargetRemainingMs > decayedRemainingMs，如退出游戏看小说、息屏待机）
             // 严格遵循「单向非递增准则（Monotonic Non-Increasing）」与「动态流速时间缩放」：
-            // - 在未接入外源物理充能时，无论瞬态工况如何轻载，剩余可用时长在物理上不可凭空增加，坚决杜绝表显时间倒流升高；
-            // - 轻载工况通过前面已计算的有效能耗流速 effectiveRate（如 0.2x~0.6x）自适应减缓挂钟时间的流逝消耗，
-            //   直接输出自然衰减值 decayedRemainingMs，既忠实呈现电池极耐用的平缓过渡，又彻底保证全局单调递减！
+            // 在未接入外源物理充能时，严禁表显续航无故逆向升高；输出自然衰减后的 decayedRemainingMs
             else -> {
                 decayedRemainingMs
             }
@@ -266,7 +317,8 @@ class EnduranceRuntimeSmoother {
             lastSmoothedRemainingMs = smoothedMs,
             lastTimestampMs = currentTimestampMs,
             lastBatteryLevel = batteryLevelPercent,
-            hasAuthoritativeLongTerm = hasAuthoritativeLongTerm || prevState.hasAuthoritativeLongTerm
+            hasAuthoritativeLongTerm = hasAuthoritativeLongTerm || prevState.hasAuthoritativeLongTerm,
+            lastActiveDurationMs = activeDurationMs ?: prevState.lastActiveDurationMs
         )
 
         return smoothedMs

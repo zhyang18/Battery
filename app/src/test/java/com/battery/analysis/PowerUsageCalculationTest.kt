@@ -7251,4 +7251,48 @@ class PowerUsageCalculationTest {
         org.junit.Assert.assertTrue("灭屏早期 0.16W 样本坚决保留，绝不受 0.12W 限制误杀", highStable.any { it.timestamp == screenOffTs + 10_000L })
         org.junit.Assert.assertTrue("灭屏瞬态 0.65W 尖峰被剔除", highStable.none { it.powerWatts >= 0.60f })
     }
+
+    /**
+     * 回归测试（图二息屏唤醒能量 1.788Wh / 1.51W 虚高根因验证）：
+     * 1. 当亮屏转息屏后前 3 秒内存在高功耗过渡拖尾（如 2.2W、1.8W）而实际后台连续同步唤醒为时长更长的 0.55W 时，
+     *    [PowerUsageManager.extractActiveStandbyWatts] 必须剔除关屏过渡拖尾并采用时长加权中位数 P50，准确输出 ~0.55W；
+     * 2. 当亮/息屏切换过渡切片跨过数小时深度睡眠断层（> MAX_INTEGRATION_INTERVAL_MS）时，
+     *    [PowerUsageManager.resolveStandbyDurationWatts] 必须切换为待机底噪功率，严禁将切换瞬间 1.5W 乘满整夜息屏时段。
+     */
+    @Test
+    fun testExtractActiveStandbyWatts_filtersTransitionTailsAndGuardsLongTransitionGaps() {
+        val t0 = 1_000_000L
+        val samples = mutableListOf(
+            PowerDischargePoint(t0 - 1000L, 0f, 80, 3.85f, 30f, 2.50f, emptyList(), true),
+            // 刚熄屏后 0s、1s、2s 硬件余温/背光未归零的高功耗过渡拖尾（不应拉高唤醒功耗）
+            PowerDischargePoint(t0, 0f, 80, 3.85f, 30f, 2.20f, emptyList(), false),
+            PowerDischargePoint(t0 + 1_000L, 0f, 80, 3.85f, 30f, 1.85f, emptyList(), false),
+            PowerDischargePoint(t0 + 2_000L, 0f, 80, 3.85f, 30f, 1.55f, emptyList(), false),
+            // 稳定进入纯休眠底噪
+            PowerDischargePoint(t0 + 30_000L, 0f, 80, 3.85f, 30f, 0.14f, emptyList(), false),
+            PowerDischargePoint(t0 + 60_000L, 0f, 80, 3.85f, 30f, 0.14f, emptyList(), false)
+        )
+        // 随后半夜发生真实活跃后台同步：持续 10 分钟（按 60 秒间隔采样 10 点），实际功率约 0.55W
+        val wakeStart = t0 + 3_600_000L
+        for (k in 0..9) {
+            samples.add(PowerDischargePoint(wakeStart + k * 60_000L, 1f, 78, 3.85f, 28f, 0.55f, emptyList(), false))
+        }
+
+        val activeWatts = PowerUsageManager.extractActiveStandbyWatts(samples, quiescentWatts = 0.14f)
+        org.junit.Assert.assertNotNull("必须成功提取活跃唤醒功耗", activeWatts)
+        org.junit.Assert.assertEquals("剔除关屏过渡尖峰并时长加权 P50 后应贴近真实活跃功耗 0.55W", 0.55f, activeWatts!!, 0.05f)
+
+        // 验证跨整夜过渡断层的功率护栏
+        val shortTransitionWatts = PowerUsageManager.resolveStandbyDurationWatts(durationMs = 30_000L, measuredWatts = 1.50)
+        org.junit.Assert.assertEquals(1.50, shortTransitionWatts, 1e-6)
+
+        val overnightGapMs = 6L * 3600_000L // 6 小时休眠跨度
+        val overnightTransitionWatts = PowerUsageManager.resolveStandbyDurationWatts(durationMs = overnightGapMs, measuredWatts = 1.50)
+        org.junit.Assert.assertEquals(
+            "超出连续积分门限的切换长断层必须退守待机底噪，严禁将 1.50W 乘满 6 小时",
+            com.battery.analysis.provider.ShizukuBatteryStatsParser.DEFAULT_STANDBY_BASE_WATTS.toDouble(),
+            overnightTransitionWatts,
+            1e-6
+        )
+    }
 }

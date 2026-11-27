@@ -161,9 +161,8 @@ object RobustFccEstimator {
         val weights = mutableListOf<Double>()
 
         for (candidate in cleanCandidates) {
-            val variance = calculateSampleVariance(candidate.netBatteryChargeMah, candidate.getNormalizedSocSpan())
-            // 权重与方差成反比，同时乘以此会话的综合质检分
-            val weight = (1.0 / variance.coerceAtLeast(1e-6)) * candidate.qualityScore.coerceIn(0.1, 1.0)
+            // 采用无量纲相对精度权重 * 质检覆盖率：按 SOC 跨度稀释比例公平加权，避免低估异常样本获得 dq^-2 虚假高权重
+            val weight = calculateCandidateRelativeWeight(candidate, includeQuality = true)
             weights.add(weight)
             totalWeight += weight
             weightedSumFcc += weight * candidate.fccObservedMah
@@ -239,6 +238,27 @@ object RobustFccEstimator {
     }
 
     /**
+     * 计算无量纲相对精度 WLS 权重，消除绝对方差中 Q^2 项对低估异常样本的反向权重大幅放大效应。
+     *
+     * @param candidate 候选容量样本
+     * @param includeQuality 是否乘入样本综合质检覆盖分
+     * @return WLS 融合权重
+     */
+    private fun calculateCandidateRelativeWeight(
+        candidate: CapacityCandidate,
+        includeQuality: Boolean
+    ): Double {
+        val dz = candidate.getNormalizedSocSpan().coerceIn(0.01, 1.0)
+        val relVar = CURRENT_INTEGRAL_RELATIVE_UNCERTAINTY.pow(2.0) + (VARIANCE_DELTA_Z / dz.pow(2.0))
+        val baseWeight = 1.0 / relVar.coerceAtLeast(1e-6)
+        return if (includeQuality) {
+            baseWeight * candidate.qualityScore.coerceIn(0.1, 1.0)
+        } else {
+            baseWeight
+        }
+    }
+
+    /**
      * 计算一组样本的加权均值。
      *
      * @param candidates 候选样本列表
@@ -249,8 +269,7 @@ object RobustFccEstimator {
         var sumW = 0.0
         var sumWVal = 0.0
         for (c in candidates) {
-            val v = calculateSampleVariance(c.netBatteryChargeMah, c.getNormalizedSocSpan())
-            val w = 1.0 / v.coerceAtLeast(1e-6)
+            val w = calculateCandidateRelativeWeight(c, includeQuality = false)
             sumW += w
             sumWVal += w * c.fccObservedMah
         }

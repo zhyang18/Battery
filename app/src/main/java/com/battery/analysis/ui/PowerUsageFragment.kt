@@ -619,8 +619,8 @@ class PowerUsageFragment : Fragment() {
                         renderFullPowerData(cached, markAsRefreshed = false)
                     }
                 } else if (hasRendered) {
-                    // 处于防刷新周期内切回前台：立即对齐从后台到前台这段时间流逝的挂钟时长，驱动剩余续航卡片自然递减
-                    adapter.tickRemainingRuntimeDecay()
+                    // 处于防刷新周期内切回前台：绝不追扣后台或熄屏期间流逝时间，重置前台倒计时起点，从当前时刻起继续平滑递减
+                    adapter.resetRuntimeTickerTimestamp()
                 }
                 startDischargeRuntimeTicker()
             }

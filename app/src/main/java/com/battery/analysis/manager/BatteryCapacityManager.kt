@@ -133,8 +133,8 @@ class BatteryCapacityManager private constructor(private val context: Context) {
         /** 默认锂电池放电标称平台中位电压（单位：V） */
         private const val NOMINAL_VOLTAGE_VOLTS: Double = 3.85
 
-        /** 当前放电容量自学习算法核心版本（FCC-v1.2：基于实测工作电压与能量域顶部平台解耦） */
-        const val CURRENT_DISCHARGE_ALGO_VERSION: String = "FCC-v1.2"
+        /** 当前容量自学习算法核心版本（FCC-v1.3：升级连续慢充审计覆盖率校验与无偏相对精度融合） */
+        const val CURRENT_DISCHARGE_ALGO_VERSION: String = "FCC-v1.3"
 
         @Volatile
         private var instance: BatteryCapacityManager? = null
@@ -415,10 +415,10 @@ class BatteryCapacityManager private constructor(private val context: Context) {
         val eligibleCandidates = allCandidates.filter { c ->
             if (c.isExcluded || c.fccObservedMah <= 0.0) return@filter false
             if (c.socSpanPercent < threshold) return@filter false
-            if (c.sessionType == CandidateSessionType.DISCHARGE) {
-                if (!startCondition.isSatisfied(c.startSoc)) return@filter false
-                val coveragePercent = c.qualityScore * 100.0
-                if (coveragePercent < purityCondition.minMeasuredCoveragePercent) return@filter false
+            val coveragePercent = c.qualityScore * 100.0
+            if (coveragePercent < purityCondition.minMeasuredCoveragePercent) return@filter false
+            if (c.sessionType == CandidateSessionType.DISCHARGE && !startCondition.isSatisfied(c.startSoc)) {
+                return@filter false
             }
             true
         }
@@ -447,6 +447,7 @@ class BatteryCapacityManager private constructor(private val context: Context) {
                 avgTemperatureC = c.avgTemperatureCelsius.toDouble(),
                 maxTemperatureC = c.maxTemperatureCelsius.toDouble(),
                 durationSec = c.durationMs / 1000.0,
+                coverageRatio = c.qualityScore.coerceIn(0.0, 1.0),
                 isExcluded = c.isExcluded,
                 exclusionReason = c.exclusionReason
             )
@@ -612,85 +613,99 @@ class BatteryCapacityManager private constructor(private val context: Context) {
     ) : IntegrablePoint
 
     /**
-     * 当一次充电会话正式结束归档时调用。
-     * 自动从会话持久化采样数据中提取电池端净电流时序，执行梯形安时微积分并生成候选样本。
+     * 基于归档充电记录构建或重算标准充电容量候选样本 [CapacityCandidate]。
+     * 统一收敛实时归档、历史回溯与异常校准三处构建路径，并透传主账本的时间与 SOC 连续性覆盖率进行真实审计。
      *
-     * @param record 归档的充电历史记录实体 [ChargingHistoryRecord]
+     * @param record 充电历史记录实体 [ChargingHistoryRecord]
+     * @param isDualCell 是否启用串联双电芯校准
+     * @return 构建完成的 [CapacityCandidate]；若跨度不足或缺少有效物理采样则返回 null
      */
+    private fun buildChargeCandidateFromRecord(
+        record: ChargingHistoryRecord,
+        isDualCell: Boolean
+    ): CapacityCandidate? {
+        val startSocLvl = record.startLevel
+        val endSocLvl = record.getEffectiveEndLevel()
+        if (endSocLvl <= startSocLvl) return null
+        val span = endSocLvl - startSocLvl
+        if (span < MIN_SOC_SPAN_THRESHOLD) return null
+
+        val points = record.getSamplePoints()
+        if (points.size < 2 && record.chargedMah <= 0f) return null
+
+        val startSoc = startSocLvl / 100.0
+        val endSoc = endSocLvl / 100.0
+
+        val samples = points.map { pt ->
+            val currentA = if (pt.currentMa > 0f) {
+                (pt.currentMa / 1000.0).toDouble()
+            } else {
+                0.0
+            }
+            CapacitySample(
+                timestampMs = pt.timestamp,
+                socFraction = pt.batteryLevel / 100.0,
+                currentAmp = currentA,
+                voltageVolt = pt.voltageVolts.toDouble(),
+                temperatureC = pt.temperature.toDouble(),
+                isScreenOn = pt.isScreenOn,
+                chargingStatus = ChargingStatus.CHARGING
+            )
+        }
+
+        val continuity = record.getChargeContinuityStats()
+        val authChargeMah = continuity.integratedMah?.toDouble()
+        val authEnergyWh = record.chargedEnergyWh.toDouble().takeIf { it > 0.0 }
+        val authCoverage = if (continuity.integratedMah != null) {
+            minOf(continuity.timeCoverageRatio, continuity.socCoverageRatio)
+        } else {
+            null
+        }
+        val candidateSample = ChargeCapacityEstimator.buildCandidate(
+            sessionId = record.id.toString(),
+            samples = samples,
+            startSoc = startSoc,
+            endSoc = endSoc,
+            isDualCell = isDualCell,
+            authoritativeChargeMah = authChargeMah,
+            authoritativeEnergyWh = authEnergyWh,
+            authoritativeCoverageRatio = authCoverage
+        )
+
+        return CapacityCandidate(
+            id = record.id,
+            sessionType = CandidateSessionType.CHARGE,
+            startSoc = startSocLvl,
+            endSoc = endSocLvl,
+            socSpanPercent = span,
+            netBatteryChargeMah = candidateSample.chargeMah,
+            fccObservedMah = candidateSample.fccObservedMah,
+            startTimestamp = record.startTimestamp,
+            endTimestamp = record.endTimestamp,
+            durationMs = record.durationMs,
+            avgTemperatureCelsius = candidateSample.avgTemperatureC?.toFloat() ?: record.maxTemperature,
+            maxTemperatureCelsius = candidateSample.maxTemperatureC?.toFloat() ?: record.maxTemperature,
+            sampleCount = points.size,
+            qualityScore = candidateSample.coverageRatio,
+            isExcluded = candidateSample.isExcluded,
+            exclusionReason = candidateSample.exclusionReason,
+            energyWh = candidateSample.energyWh,
+            avgVoltageVolts = candidateSample.avgVoltageVolts?.toFloat() ?: 0f,
+            algorithmVersion = CURRENT_DISCHARGE_ALGO_VERSION
+        )
+    }
+
     /**
      * 当一次充电会话正式结束归档时调用。
-     * 自动从会话持久化采样数据中提取电池端净电流时序，执行梯形安时微积分并生成候选样本。
+     * 自动从会话持久化采样数据与主账本中核算净充入电量并生成候选样本入库。
      *
      * @param record 归档的充电历史记录实体 [ChargingHistoryRecord]
      */
     fun onChargingSessionArchived(record: ChargingHistoryRecord) {
         scope.launch {
             try {
-                val startSocLvl = record.startLevel
-                val endSocLvl = record.getEffectiveEndLevel()
-                if (endSocLvl <= startSocLvl) return@launch
-                val span = endSocLvl - startSocLvl
-                if (span < MIN_SOC_SPAN_THRESHOLD) return@launch
-
-                val points = record.getSamplePoints()
-                if (points.size < 2) return@launch
-
-                val startSoc = startSocLvl / 100.0
-                val endSoc = endSocLvl / 100.0
-
-                val samples = points.map { pt ->
-                    val currentA = if (pt.currentMa > 0f) {
-                        (pt.currentMa / 1000.0).toDouble()
-                    } else if (pt.voltageVolts > 0f && pt.powerWatts > 0f) {
-                        (pt.powerWatts / pt.voltageVolts).toDouble()
-                    } else {
-                        0.0
-                    }
-                    CapacitySample(
-                        timestampMs = pt.timestamp,
-                        socFraction = pt.batteryLevel / 100.0,
-                        currentAmp = currentA,
-                        voltageVolt = pt.voltageVolts.toDouble(),
-                        temperatureC = pt.temperature.toDouble(),
-                        isScreenOn = pt.isScreenOn,
-                        chargingStatus = ChargingStatus.CHARGING
-                    )
-                }
-
                 val isDualCell = CurrentCalibrationManager.isDualCellEnabled(context)
-                val authChargeMah = record.getNetChargeMah()?.toDouble()
-                val authEnergyWh = record.chargedEnergyWh.toDouble().takeIf { it > 0.0 }
-                val candidateSample = ChargeCapacityEstimator.buildCandidate(
-                    sessionId = record.id.toString(),
-                    samples = samples,
-                    startSoc = startSoc,
-                    endSoc = endSoc,
-                    isDualCell = isDualCell,
-                    authoritativeChargeMah = authChargeMah,
-                    authoritativeEnergyWh = authEnergyWh
-                )
-
-                val candidate = CapacityCandidate(
-                    id = record.id,
-                    sessionType = CandidateSessionType.CHARGE,
-                    startSoc = startSocLvl,
-                    endSoc = endSocLvl,
-                    socSpanPercent = span,
-                    netBatteryChargeMah = candidateSample.chargeMah,
-                    fccObservedMah = candidateSample.fccObservedMah,
-                    startTimestamp = record.startTimestamp,
-                    endTimestamp = record.endTimestamp,
-                    durationMs = record.durationMs,
-                    avgTemperatureCelsius = candidateSample.avgTemperatureC?.toFloat() ?: record.maxTemperature,
-                    maxTemperatureCelsius = candidateSample.maxTemperatureC?.toFloat() ?: record.maxTemperature,
-                    sampleCount = points.size,
-                    qualityScore = candidateSample.coverageRatio,
-                    isExcluded = candidateSample.isExcluded,
-                    exclusionReason = candidateSample.exclusionReason,
-                    energyWh = candidateSample.energyWh,
-                    avgVoltageVolts = candidateSample.avgVoltageVolts?.toFloat() ?: 0f
-                )
-
+                val candidate = buildChargeCandidateFromRecord(record, isDualCell) ?: return@launch
                 candidateDbHelper.insertCandidate(candidate)
                 refreshEstimateInternal()
             } catch (e: Exception) {
@@ -836,74 +851,16 @@ class BatteryCapacityManager private constructor(private val context: Context) {
                 val isDualCell = CurrentCalibrationManager.isDualCellEnabled(context)
 
                 for (record in chargingRecords) {
-                    val authChargeMah = record.getNetChargeMah()?.toDouble()
-                    val authEnergyWh = record.chargedEnergyWh.toDouble().takeIf { it > 0.0 }
+                    val continuity = record.getChargeContinuityStats()
+                    val authChargeMah = continuity.integratedMah?.toDouble()
                     val existingCandidate = existingCandidates.firstOrNull { it.id == record.id }
                     val isCandidateDeviated = if (existingCandidate != null && authChargeMah != null && authChargeMah > 0.0) {
-                        kotlin.math.abs(existingCandidate.netBatteryChargeMah - authChargeMah) / authChargeMah > 0.05
+                        kotlin.math.abs(existingCandidate.netBatteryChargeMah - authChargeMah) / authChargeMah > 0.05 ||
+                            existingCandidate.algorithmVersion != CURRENT_DISCHARGE_ALGO_VERSION
                     } else false
 
                     if (existingCandidate != null && !isCandidateDeviated) continue
-                    val startSocLvl = record.startLevel
-                    val endSocLvl = record.getEffectiveEndLevel()
-                    if (endSocLvl <= startSocLvl) continue
-                    val span = endSocLvl - startSocLvl
-                    if (span < MIN_SOC_SPAN_THRESHOLD) continue
-
-                    val points = record.getSamplePoints()
-                    if (points.size < 2) continue
-
-                    val startSoc = startSocLvl / 100.0
-                    val endSoc = endSocLvl / 100.0
-                    val samples = points.map { pt ->
-                        val currentA = if (pt.currentMa > 0f) {
-                            (pt.currentMa / 1000.0).toDouble()
-                        } else if (pt.voltageVolts > 0f && pt.powerWatts > 0f) {
-                            (pt.powerWatts / pt.voltageVolts).toDouble()
-                        } else {
-                            0.0
-                        }
-                        CapacitySample(
-                            timestampMs = pt.timestamp,
-                            socFraction = pt.batteryLevel / 100.0,
-                            currentAmp = currentA,
-                            voltageVolt = pt.voltageVolts.toDouble(),
-                            temperatureC = pt.temperature.toDouble(),
-                            isScreenOn = pt.isScreenOn,
-                            chargingStatus = ChargingStatus.CHARGING
-                        )
-                    }
-
-                    val candidateSample = ChargeCapacityEstimator.buildCandidate(
-                        sessionId = record.id.toString(),
-                        samples = samples,
-                        startSoc = startSoc,
-                        endSoc = endSoc,
-                        isDualCell = isDualCell,
-                        authoritativeChargeMah = authChargeMah,
-                        authoritativeEnergyWh = authEnergyWh
-                    )
-
-                    val candidate = CapacityCandidate(
-                        id = record.id,
-                        sessionType = CandidateSessionType.CHARGE,
-                        startSoc = startSocLvl,
-                        endSoc = endSocLvl,
-                        socSpanPercent = span,
-                        netBatteryChargeMah = candidateSample.chargeMah,
-                        fccObservedMah = candidateSample.fccObservedMah,
-                        startTimestamp = record.startTimestamp,
-                        endTimestamp = record.endTimestamp,
-                        durationMs = record.durationMs,
-                        avgTemperatureCelsius = candidateSample.avgTemperatureC?.toFloat() ?: record.maxTemperature,
-                        maxTemperatureCelsius = candidateSample.maxTemperatureC?.toFloat() ?: record.maxTemperature,
-                        sampleCount = points.size,
-                        qualityScore = candidateSample.coverageRatio,
-                        isExcluded = candidateSample.isExcluded,
-                        exclusionReason = candidateSample.exclusionReason,
-                        energyWh = candidateSample.energyWh,
-                        avgVoltageVolts = candidateSample.avgVoltageVolts?.toFloat() ?: 0f
-                    )
+                    val candidate = buildChargeCandidateFromRecord(record, isDualCell) ?: continue
                     candidateDbHelper.insertCandidate(candidate)
                     insertedAny = true
                 }
@@ -1147,63 +1104,34 @@ class BatteryCapacityManager private constructor(private val context: Context) {
                 }
             }
 
-            // 2. 扫描校准充电候选样本（解决因微元切片门限过严导致的息屏快充电量低估）
+            // 2. 扫描校准充电候选样本（回收连续慢充被低估的历史记录，并清理连续覆盖率不足的历史样本）
             for (c in candidates.filter { it.sessionType == CandidateSessionType.CHARGE }) {
-                // 极速短路剪枝：若版本已是最新且具备有效正向电量，直接跳过
                 if (c.algorithmVersion == CURRENT_DISCHARGE_ALGO_VERSION && c.netBatteryChargeMah > 0.0 && c.fccObservedMah > 0.0) {
                     continue
                 }
 
                 val record = chargingDbHelper.getRecordById(c.id) ?: continue
-                val authChargeMah = record.getNetChargeMah()?.toDouble() ?: continue
-                if (authChargeMah <= 0.0) continue
+                val rebuilt = buildChargeCandidateFromRecord(record, isDualCell) ?: continue
+                val authChargeMah = rebuilt.netBatteryChargeMah
+                val diffRatio = if (authChargeMah > 0.0) {
+                    kotlin.math.abs(c.netBatteryChargeMah - authChargeMah) / authChargeMah
+                } else {
+                    1.0
+                }
+                val needsUpdate = diffRatio > 0.05 ||
+                    rebuilt.isExcluded != c.isExcluded ||
+                    kotlin.math.abs(rebuilt.qualityScore - c.qualityScore) > 0.05 ||
+                    c.algorithmVersion != CURRENT_DISCHARGE_ALGO_VERSION
 
-                val diffRatio = kotlin.math.abs(c.netBatteryChargeMah - authChargeMah) / authChargeMah
-                if (diffRatio > 0.05) {
-                    val points = record.getSamplePoints()
-                    val startSocLvl = record.startLevel
-                    val endSocLvl = record.getEffectiveEndLevel()
-                    val startSoc = startSocLvl / 100.0
-                    val endSoc = endSocLvl / 100.0
-
-                    val samples = points.map { pt ->
-                        val currentA = if (pt.currentMa > 0f) {
-                            (pt.currentMa / 1000.0).toDouble()
-                        } else if (pt.voltageVolts > 0f && pt.powerWatts > 0f) {
-                            (pt.powerWatts / pt.voltageVolts).toDouble()
-                        } else {
-                            0.0
-                        }
-                        CapacitySample(
-                            timestampMs = pt.timestamp,
-                            socFraction = pt.batteryLevel / 100.0,
-                            currentAmp = currentA,
-                            voltageVolt = pt.voltageVolts.toDouble(),
-                            temperatureC = pt.temperature.toDouble(),
-                            isScreenOn = pt.isScreenOn,
-                            chargingStatus = ChargingStatus.CHARGING
-                        )
-                    }
-
-                    val authEnergyWh = record.chargedEnergyWh.toDouble().takeIf { it > 0.0 }
-                    val candidateSample = ChargeCapacityEstimator.buildCandidate(
-                        sessionId = record.id.toString(),
-                        samples = samples,
-                        startSoc = startSoc,
-                        endSoc = endSoc,
-                        isDualCell = isDualCell,
-                        authoritativeChargeMah = authChargeMah,
-                        authoritativeEnergyWh = authEnergyWh
-                    )
-
+                if (needsUpdate) {
                     val updatedCandidate = c.copy(
-                        netBatteryChargeMah = candidateSample.chargeMah,
-                        fccObservedMah = candidateSample.fccObservedMah,
-                        energyWh = candidateSample.energyWh,
-                        isExcluded = candidateSample.isExcluded,
-                        exclusionReason = candidateSample.exclusionReason,
-                        qualityScore = candidateSample.coverageRatio,
-                        avgVoltageVolts = candidateSample.avgVoltageVolts?.toFloat() ?: c.avgVoltageVolts,
+                        netBatteryChargeMah = rebuilt.netBatteryChargeMah,
+                        fccObservedMah = rebuilt.fccObservedMah,
+                        energyWh = rebuilt.energyWh,
+                        isExcluded = rebuilt.isExcluded,
+                        exclusionReason = rebuilt.exclusionReason,
+                        qualityScore = rebuilt.qualityScore,
+                        avgVoltageVolts = rebuilt.avgVoltageVolts.takeIf { it > 0f } ?: c.avgVoltageVolts,
                         algorithmVersion = CURRENT_DISCHARGE_ALGO_VERSION
                     )
                     candidateDbHelper.insertCandidate(updatedCandidate)
@@ -1212,6 +1140,7 @@ class BatteryCapacityManager private constructor(private val context: Context) {
             }
 
             if (correctedCount > 0) {
+                com.battery.analysis.domain.estimator.EnduranceRuntimeSmoother.getInstance().reset()
                 refreshEstimateInternal()
             }
         } catch (e: Exception) {

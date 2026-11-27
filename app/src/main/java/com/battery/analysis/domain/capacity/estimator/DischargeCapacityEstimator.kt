@@ -53,6 +53,19 @@ object DischargeCapacityEstimator {
     }
 
     /**
+     * 计算无量纲相对方差，用于 WLS 公平融合各放电会话样本，避免表观低估样本在反方差加权下获得异常高权重。
+     *
+     * @param deltaSoc 有效 SOC 变化跨度 Δz（0.0 ~ 1.0）
+     * @return 无量纲相对方差
+     */
+    fun calculateRelativeVariance(deltaSoc: Double): Double {
+        val dz = deltaSoc.coerceIn(0.01, 1.0)
+        val termQ = RELATIVE_UNCERTAINTY_Q.pow(2.0)
+        val termZ = VARIANCE_DELTA_Z / dz.pow(2.0)
+        return (termQ + termZ).coerceAtLeast(1e-6)
+    }
+
+    /**
      * 从一组放电采样点中评估并构建单次放电候选样本（集成顶部平台解耦与 P1-B 细粒度质检、断层-SOC绑定、Q/E解耦与 Counter 交叉验证）。
      *
      * @param sessionId 唯一会话 ID
@@ -237,7 +250,7 @@ object DischargeCapacityEstimator {
         var tempSpanSum = 0.0
 
         for (c in valid) {
-            val weight = 1.0 / c.varianceMah2.coerceAtLeast(1.0)
+            val weight = (1.0 / calculateRelativeVariance(c.deltaSoc)) * c.coverageRatio.coerceIn(0.1, 1.0)
             sumWeight += weight
             sumWeightedFcc += weight * c.fccObservedMah
             totalSpan += c.deltaSoc
@@ -252,7 +265,7 @@ object DischargeCapacityEstimator {
         // 估计标准误差与置信区间 (95% 置信度: 1.96 * SE)
         var weightedVarSum = 0.0
         for (c in valid) {
-            val w = 1.0 / c.varianceMah2.coerceAtLeast(1.0)
+            val w = (1.0 / calculateRelativeVariance(c.deltaSoc)) * c.coverageRatio.coerceIn(0.1, 1.0)
             val diff = c.fccObservedMah - estimatedFcc
             weightedVarSum += w * diff * diff
         }

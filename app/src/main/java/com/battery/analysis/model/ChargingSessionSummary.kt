@@ -18,6 +18,10 @@ package com.battery.analysis.model
  * @property screenOffDurationMs 充电过程中处于息屏状态的累计时长（毫秒）
  * @property screenOffLevelGain 息屏期间充入的电池电量百分比增量
  * @property screenOffEnergyWh 息屏期间累计充入的能量（单位：Wh）
+ * @property chargedMah 本次充电全分辨率梯形微元实时累计净充入电荷量（单位：mAh）
+ * @property screenOffChargedMah 息屏充电期间累计净充入电荷量（单位：mAh）
+ * @property chargeCounterStartMah 本次充电会话起点捕获的硬件库仑计基准值（单位：mAh；无硬件支持时为 0f）
+ * @property chargeCounterDeltaMah 硬件库仑计测得的净充入电荷差值（单位：mAh；无硬件支持或无效时为 0f）
  */
 data class ChargingSessionSummary(
     val startTimestamp: Long = 0L,
@@ -33,7 +37,11 @@ data class ChargingSessionSummary(
     val isCharging: Boolean = false,
     val screenOffDurationMs: Long = 0L,
     val screenOffLevelGain: Int = 0,
-    val screenOffEnergyWh: Float = 0f
+    val screenOffEnergyWh: Float = 0f,
+    val chargedMah: Float = 0f,
+    val screenOffChargedMah: Float = 0f,
+    val chargeCounterStartMah: Float = 0f,
+    val chargeCounterDeltaMah: Float = 0f
 ) {
     /**
      * 计算本次充电累计已持续的时长（毫秒）。

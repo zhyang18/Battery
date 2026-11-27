@@ -47,13 +47,15 @@ class ChargingStatsManager private constructor(private val context: Context) {
     @Volatile
     private var lastPersistedStartTimestamp: Long = 0L
 
-    // 上一次采样时刻与电量、瞬时功率，用于精准核算梯形微元能量与息屏增量
+    // 上一次采样时刻与电量、瞬时功率、电流，用于精准核算梯形微元能量、电荷量与息屏增量
     @Volatile
     private var lastSampleTimestamp: Long = 0L
     @Volatile
     private var lastSampleLevel: Int = -1
     @Volatile
     private var lastSamplePower: Float = 0f
+    @Volatile
+    private var lastSampleCurrentMa: Float = 0f
 
     companion object {
         private const val PREF_KEY_SAVED_SUMMARY = "pref_last_charging_summary"
@@ -61,6 +63,10 @@ class ChargingStatsManager private constructor(private val context: Context) {
         private const val PREF_KEY_HAS_PERSISTED = "pref_has_persisted_session"
         private const val PREF_KEY_LAST_PERSISTED_START = "pref_last_persisted_start"
         private const val MAX_SAMPLE_POINTS = 5000
+        /** 连续慢充会话挂起超时判定窗口（30 分钟）：避免低功率 4-5W 息屏被动广播超过 3 分钟时误中断或重置进行中的充电会话 */
+        private const val ACTIVE_CHARGING_STALE_TIMEOUT_MS = 1_800_000L
+        /** 无线充电短暂移位微断开后的平滑续接允许窗口（3 分钟） */
+        private const val MICRO_DISCONNECT_RECONNECT_MS = 180_000L
 
         @Volatile
         private var instance: ChargingStatsManager? = null
@@ -159,7 +165,7 @@ class ChargingStatsManager private constructor(private val context: Context) {
 
         // 场景 0：当前底层系统确在充电，但内存记录为陈旧悬挂会话（超时断开未闭合、电量倒跌、或已归档）
         val isStaleOngoing = currentSummary.isCharging && confirmedCharging && (
-                (now - currentSummary.endTimestamp).coerceAtLeast(0L) > 180_000L ||
+                (now - currentSummary.endTimestamp).coerceAtLeast(0L) > ACTIVE_CHARGING_STALE_TIMEOUT_MS ||
                 (currentLevel in 1..100 && currentSummary.currentLevel in 1..100 && currentLevel < (currentSummary.currentLevel - 2)) ||
                 hasPersistedCurrentSession ||
                 (currentSummary.startTimestamp > 0L && currentSummary.startTimestamp == lastPersistedStartTimestamp)
@@ -190,28 +196,17 @@ class ChargingStatsManager private constructor(private val context: Context) {
             val alreadyPersisted = hasPersistedCurrentSession || (currentSummary.startTimestamp > 0L && currentSummary.startTimestamp == lastPersistedStartTimestamp)
             if (!alreadyPersisted && (duration >= 10000L || currentSummary.chargedEnergyWh > 0.005f || levelGain > 0)) {
                 try {
-                    val recordTime = dateFormatter.get()!!.format(Date(effectiveEndTs))
                     val snapshotPoints = synchronized(samplePoints) { samplePoints.toList() }
                     val pointsJson = ChargingHistoryRecord.pointsToJson(snapshotPoints)
-
-                    val record = ChargingHistoryRecord(
-                        id = effectiveEndTs,
-                        recordTime = recordTime,
-                        startTimestamp = currentSummary.startTimestamp,
+                    val record = createHistoryRecordFromSummary(
+                        summary = currentSummary,
                         endTimestamp = effectiveEndTs,
                         durationMs = duration,
-                        startLevel = currentSummary.startLevel,
                         endLevel = realEndLevel,
                         levelGain = levelGain,
                         chargedEnergyWh = currentSummary.chargedEnergyWh,
                         avgPowerWatts = currentSummary.avgPowerWatts,
-                        maxPowerWatts = currentSummary.maxPowerWatts,
-                        maxTemperature = currentSummary.maxTemperature,
-                        chargeType = currentSummary.chargeType,
-                        screenOffDurationMs = currentSummary.screenOffDurationMs,
-                        screenOffLevelGain = currentSummary.screenOffLevelGain,
-                        screenOffEnergyWh = currentSummary.screenOffEnergyWh,
-                        samplePointsJson = pointsJson
+                        pointsJson = pointsJson
                     )
                     ChargingHistoryDbHelper.getInstance(context).insertRecord(record)
                     BatteryCapacityManager.getInstance(context).onChargingSessionArchived(record)
@@ -272,28 +267,17 @@ class ChargingStatsManager private constructor(private val context: Context) {
             val alreadyPersisted = hasPersistedCurrentSession || (currentSummary.startTimestamp > 0L && currentSummary.startTimestamp == lastPersistedStartTimestamp)
             if (!alreadyPersisted && (duration >= 10000L || finalChargedEnergyWh > 0.005f || levelGain > 0)) {
                 try {
-                    val recordTime = dateFormatter.get()!!.format(Date(effectiveEndTs))
                     val snapshotPoints = synchronized(samplePoints) { samplePoints.toList() }
                     val pointsJson = ChargingHistoryRecord.pointsToJson(snapshotPoints)
-
-                    val record = ChargingHistoryRecord(
-                        id = effectiveEndTs,
-                        recordTime = recordTime,
-                        startTimestamp = currentSummary.startTimestamp,
+                    val record = createHistoryRecordFromSummary(
+                        summary = currentSummary,
                         endTimestamp = effectiveEndTs,
                         durationMs = duration,
-                        startLevel = currentSummary.startLevel,
                         endLevel = realEndLevel,
                         levelGain = levelGain,
                         chargedEnergyWh = finalChargedEnergyWh,
                         avgPowerWatts = finalAvgPower,
-                        maxPowerWatts = currentSummary.maxPowerWatts,
-                        maxTemperature = currentSummary.maxTemperature,
-                        chargeType = currentSummary.chargeType,
-                        screenOffDurationMs = currentSummary.screenOffDurationMs,
-                        screenOffLevelGain = currentSummary.screenOffLevelGain,
-                        screenOffEnergyWh = currentSummary.screenOffEnergyWh,
-                        samplePointsJson = pointsJson
+                        pointsJson = pointsJson
                     )
                     ChargingHistoryDbHelper.getInstance(context).insertRecord(record)
                     BatteryCapacityManager.getInstance(context).onChargingSessionArchived(record)
@@ -319,7 +303,7 @@ class ChargingStatsManager private constructor(private val context: Context) {
             val isRecentSession = currentSummary.startTimestamp > 0L &&
                     !hasPersistedCurrentSession &&
                     currentSummary.startTimestamp != lastPersistedStartTimestamp &&
-                    (now - currentSummary.endTimestamp).coerceAtLeast(0L) < 180_000L &&
+                    (now - currentSummary.endTimestamp).coerceAtLeast(0L) < MICRO_DISCONNECT_RECONNECT_MS &&
                     currentLevel >= (currentSummary.currentLevel - 2)
 
             if (hasValidPoints && isRecentSession) {
@@ -365,28 +349,17 @@ class ChargingStatsManager private constructor(private val context: Context) {
 
             if (isOrphanUnsaved) {
                 try {
-                    val recordTime = dateFormatter.get()!!.format(Date(effectiveEndTs))
                     val snapshotPoints = synchronized(samplePoints) { samplePoints.toList() }
                     val pointsJson = ChargingHistoryRecord.pointsToJson(snapshotPoints)
-
-                    val record = ChargingHistoryRecord(
-                        id = effectiveEndTs,
-                        recordTime = recordTime,
-                        startTimestamp = currentSummary.startTimestamp,
+                    val record = createHistoryRecordFromSummary(
+                        summary = currentSummary,
                         endTimestamp = effectiveEndTs,
                         durationMs = orphanDuration,
-                        startLevel = currentSummary.startLevel,
                         endLevel = candidateEnd,
                         levelGain = orphanLevelGain,
                         chargedEnergyWh = currentSummary.chargedEnergyWh,
                         avgPowerWatts = currentSummary.avgPowerWatts,
-                        maxPowerWatts = currentSummary.maxPowerWatts,
-                        maxTemperature = currentSummary.maxTemperature,
-                        chargeType = currentSummary.chargeType,
-                        screenOffDurationMs = currentSummary.screenOffDurationMs,
-                        screenOffLevelGain = currentSummary.screenOffLevelGain,
-                        screenOffEnergyWh = currentSummary.screenOffEnergyWh,
-                        samplePointsJson = pointsJson
+                        pointsJson = pointsJson
                     )
                     ChargingHistoryDbHelper.getInstance(context).insertRecord(record)
                     BatteryCapacityManager.getInstance(context).onChargingSessionArchived(record)
@@ -452,7 +425,10 @@ class ChargingStatsManager private constructor(private val context: Context) {
             val rawCurrent = bm?.getIntProperty(BatteryManager.BATTERY_PROPERTY_CURRENT_NOW) ?: 0
             val currentMa = if (rawCurrent != 0 && rawCurrent != Int.MIN_VALUE) {
                 val curMa = com.battery.analysis.util.BatteryUnitNormalizer.normalizeCurrentMa(rawCurrent.toLong(), charging)
-                val isNetDischarging = rawCurrent < 0 || status == BatteryManager.BATTERY_STATUS_DISCHARGING || status == BatteryManager.BATTERY_STATUS_NOT_CHARGING
+                var isNetDischarging = rawCurrent < 0 || status == BatteryManager.BATTERY_STATUS_DISCHARGING || status == BatteryManager.BATTERY_STATUS_NOT_CHARGING
+                if (CurrentCalibrationManager.isEffectiveInvertPolarity(context)) {
+                    isNetDischarging = !isNetDischarging
+                }
                 if (isNetDischarging) -curMa else curMa
             } else null
 
@@ -507,8 +483,8 @@ class ChargingStatsManager private constructor(private val context: Context) {
         val hasOngoingSession = currentSummary.isCharging && currentSummary.startTimestamp > 0L
 
         // 幂等防重守卫 1：若底层系统当前确在充电，且当前内存中已有进行中的有效充电会话，
-        // 且未被归档、距离上次采样在 180 秒内且电量未跌落，判定为同一充电周期的重复通知或生命周期重入事件，严禁清空采样点与重置会话！
-        val isRecentActive = (now - currentSummary.endTimestamp).coerceAtLeast(0L) < 180_000L &&
+        // 且未被归档、距离上次采样在连续窗口内且电量未跌落，判定为同一充电周期的重复通知或生命周期重入事件，严禁清空采样点与重置会话！
+        val isRecentActive = (now - currentSummary.endTimestamp).coerceAtLeast(0L) < ACTIVE_CHARGING_STALE_TIMEOUT_MS &&
                 !hasPersistedCurrentSession &&
                 (currentSummary.startTimestamp == 0L || currentSummary.startTimestamp != lastPersistedStartTimestamp) &&
                 (initialLevel <= 0 || initialLevel >= (currentSummary.currentLevel - 2))
@@ -532,7 +508,7 @@ class ChargingStatsManager private constructor(private val context: Context) {
         val isRecentSession = currentSummary.startTimestamp > 0L &&
                 !hasPersistedCurrentSession &&
                 (currentSummary.startTimestamp == 0L || currentSummary.startTimestamp != lastPersistedStartTimestamp) &&
-                (now - currentSummary.endTimestamp).coerceAtLeast(0L) < 180_000L &&
+                (now - currentSummary.endTimestamp).coerceAtLeast(0L) < MICRO_DISCONNECT_RECONNECT_MS &&
                 (initialLevel <= 0 || initialLevel >= (currentSummary.currentLevel - 2))
         if (hasPoints && isRecentSession) {
             isCurrentlyCharging = true
@@ -571,6 +547,8 @@ class ChargingStatsManager private constructor(private val context: Context) {
         lastSampleTimestamp = now
         lastSampleLevel = initialLevel
         lastSamplePower = currentPower
+        lastSampleCurrentMa = max(0f, currentMa)
+        val startCounterMah = readCurrentChargeCounterMah(initialLevel)
 
         synchronized(samplePoints) {
             samplePoints.clear()
@@ -606,7 +584,11 @@ class ChargingStatsManager private constructor(private val context: Context) {
             isCharging = true,
             screenOffDurationMs = 0L,
             screenOffLevelGain = 0,
-            screenOffEnergyWh = 0f
+            screenOffEnergyWh = 0f,
+            chargedMah = 0f,
+            screenOffChargedMah = 0f,
+            chargeCounterStartMah = startCounterMah,
+            chargeCounterDeltaMah = 0f
         )
 
         saveChargingSessionToPrefs()
@@ -669,7 +651,7 @@ class ChargingStatsManager private constructor(private val context: Context) {
                 currentSummary.startTimestamp > 0L &&
                 !hasPersistedCurrentSession &&
                 (currentSummary.startTimestamp != lastPersistedStartTimestamp) &&
-                (now - currentSummary.endTimestamp).coerceAtLeast(0L) <= 180_000L &&
+                (now - currentSummary.endTimestamp).coerceAtLeast(0L) <= ACTIVE_CHARGING_STALE_TIMEOUT_MS &&
                 (level <= 0 || level >= (currentSummary.currentLevel - 2))
 
         if (!hasActiveOngoingSession) {
@@ -677,14 +659,21 @@ class ChargingStatsManager private constructor(private val context: Context) {
             return synchronized(samplePoints) { samplePoints.lastOrNull() } ?: point
         }
 
-        // 梯形数值积分微元：计算本采样周期的能量增量 dE
+        // 梯形数值积分微元：同步计算全分辨率能量增量 dE (Wh) 与净电荷增量 dQ (mAh)
         var deltaEnergyWh = 0f
+        var deltaChargeMah = 0f
         if (lastSampleTimestamp > 0L && now > lastSampleTimestamp) {
             val dtMs = (now - lastSampleTimestamp).coerceAtLeast(0L)
-            if (dtMs in 100L..1800000L) { // 0.1秒到30分钟内的有效采样切片
+            if (dtMs in 100L..ACTIVE_CHARGING_STALE_TIMEOUT_MS) {
                 val avgSlicePower = (lastSamplePower.coerceAtLeast(0f) + power.coerceAtLeast(0f)) / 2f
                 val dtHours = dtMs / 3600000.0
                 val powerEnergy = (avgSlicePower * dtHours).toFloat()
+
+                val avgSliceCurrentMa = (lastSampleCurrentMa.coerceAtLeast(0f) + curMa.coerceAtLeast(0f)) / 2f
+                val integratedMah = (avgSliceCurrentMa * dtHours).toFloat()
+                if (integratedMah.isFinite() && integratedMah > 0f) {
+                    deltaChargeMah = integratedMah
+                }
 
                 val designCapMah = NormalApiProvider.getDesignCapacity(context) ?: 0f
                 val deltaLevel = (level - lastSampleLevel).coerceAtLeast(0)
@@ -703,16 +692,18 @@ class ChargingStatsManager private constructor(private val context: Context) {
             }
         }
 
-        // 息屏采样与增量累计逻辑
+        // 息屏采样与增量累计逻辑（允许长达 30 分钟的慢充广播间距同步累计，不再错误截断在 120s）
         var deltaScreenOffMs = 0L
         var deltaScreenOffEnergy = 0f
+        var deltaScreenOffChargeMah = 0f
         var deltaScreenOffGain = 0
 
         if (!isInteractive && charging) {
             if (lastSampleTimestamp > 0L) {
-                val dt = (now - lastSampleTimestamp).coerceIn(0L, 120000L)
+                val dt = (now - lastSampleTimestamp).coerceIn(0L, ACTIVE_CHARGING_STALE_TIMEOUT_MS)
                 deltaScreenOffMs = dt
                 deltaScreenOffEnergy = deltaEnergyWh
+                deltaScreenOffChargeMah = deltaChargeMah
             }
             if (lastSampleLevel in 0..100 && level > lastSampleLevel) {
                 deltaScreenOffGain = level - lastSampleLevel
@@ -721,6 +712,8 @@ class ChargingStatsManager private constructor(private val context: Context) {
         lastSampleTimestamp = now
         lastSampleLevel = level
         lastSamplePower = power
+        lastSampleCurrentMa = max(0f, curMa)
+        val latestCounterMah = readCurrentChargeCounterMah(level)
 
         synchronized(samplePoints) {
             // 若长时间跨度或列表为空，初始化首点
@@ -733,22 +726,27 @@ class ChargingStatsManager private constructor(private val context: Context) {
                 )
             }
             samplePoints.add(point)
-            // 优化：上限从 5000 降至 2000，同时改为原地逆向删除奇数索引点，
-            // 彻底消除创建等大临时 List 导致的双倍内存峰值
+            // 采用按时间跨度保间距抽稀替代按下标删奇数点，防止长时息屏慢充区间被误抽稀成大断层
             if (samplePoints.size > 2000) {
-                val lastIdx = samplePoints.size - 1
-                var i = lastIdx - 1
-                while (i >= 1) {
-                    if (i % 2 == 1) {
-                        samplePoints.removeAt(i)
-                    }
-                    i--
-                }
+                val compacted = ChargingHistoryRecord.downsamplePreservingGaps(samplePoints, maxPoints = 1500)
+                samplePoints.clear()
+                samplePoints.addAll(compacted)
             }
         }
 
         // 重新计算并汇总指标
-        updateSummaryMetrics(point, type, charging, deltaEnergyWh, deltaScreenOffMs, deltaScreenOffGain, deltaScreenOffEnergy)
+        updateSummaryMetrics(
+            latestPoint = point,
+            chargeType = type,
+            isCharging = charging,
+            deltaEnergyWh = deltaEnergyWh,
+            deltaChargeMah = deltaChargeMah,
+            deltaScreenOffMs = deltaScreenOffMs,
+            deltaScreenOffGain = deltaScreenOffGain,
+            deltaScreenOffEnergy = deltaScreenOffEnergy,
+            deltaScreenOffChargeMah = deltaScreenOffChargeMah,
+            latestCounterMah = latestCounterMah
+        )
 
         // 极致低功耗设计：日常采样纯内存追加，每积累 60 个点（约 1~2 分钟）或超过 2 分钟才异步落盘一次，
         // 彻底消除每秒为 500 个点频繁全量创建 JSONObject 与 SharedPreferences 频繁写盘开销
@@ -773,29 +771,97 @@ class ChargingStatsManager private constructor(private val context: Context) {
     }
 
     /**
-     * 根据新加入的采样点动态更新内存中的会话摘要指标，并累加息屏统计数据。
-     * 采用标准的梯形微元时间积分持续累加充入能量与时间加权平均功率，避免重新遍历局部抽稀列表导致的能量丢失；
-     * 当硬件电流传感器受限导致瞬时功率为 0 但电量实际增长时，基于电量增量与电池有效容量进行物理守恒核算。
+     * 读取系统当前底层硬件库仑计（BATTERY_PROPERTY_CHARGE_COUNTER）并换算为标准 mAh。
      *
-     * 优化：将原先的 O(n) 全量遍历改为 O(1) 增量更新，仅对新采样点与当前 summary 中的最大值
-     * 直接比较更新，无需每次重新遍历数千个历史采样点，显著降低 CPU 占用与 GC 压力。
+     * @param levelHint 可选的当前电量百分比（0..100），用于辅助区分驱动量纲
+     * @return 当前剩余物理电荷量（mAh），无效或硬件不支持时返回 0f
+     */
+    private fun readCurrentChargeCounterMah(levelHint: Int? = null): Float {
+        return try {
+            val bm = context.getSystemService(Context.BATTERY_SERVICE) as? BatteryManager ?: return 0f
+            val raw = bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CHARGE_COUNTER).toLong()
+            com.battery.analysis.util.BatteryUnitNormalizer.normalizeChargeCounterToMah(raw, levelHint)
+        } catch (_: Throwable) {
+            0f
+        }
+    }
+
+    /**
+     * 从会话统计摘要与快照采样点列表构建待持久化的 [ChargingHistoryRecord] 归档实体。
+     * 统一收敛四处归档构建路径，保证全分辨率安时积分账本与硬件库仑计差值字段一致落库。
+     *
+     * @param summary 当前充电统计摘要实体
+     * @param endTimestamp 会话结束时间戳（毫秒）
+     * @param durationMs 会话总持续时长（毫秒）
+     * @param endLevel 会话结束时电量百分比
+     * @param levelGain 净充入电量百分比
+     * @param chargedEnergyWh 最终累计充入能量（Wh）
+     * @param avgPowerWatts 最终平均充电功率（W）
+     * @param pointsJson 已按时间分层保间距抽稀后的采样点 JSON 串
+     * @param chargeCounterDeltaOverride 可选的最新硬件库仑计净变化量（mAh）
+     * @return 构建完成的 [ChargingHistoryRecord] 历史记录
+     */
+    private fun createHistoryRecordFromSummary(
+        summary: ChargingSessionSummary,
+        endTimestamp: Long,
+        durationMs: Long,
+        endLevel: Int,
+        levelGain: Int,
+        chargedEnergyWh: Float,
+        avgPowerWatts: Float,
+        pointsJson: String,
+        chargeCounterDeltaOverride: Float? = null
+    ): ChargingHistoryRecord {
+        val recordTime = dateFormatter.get()!!.format(Date(endTimestamp))
+        return ChargingHistoryRecord(
+            id = endTimestamp,
+            recordTime = recordTime,
+            startTimestamp = summary.startTimestamp,
+            endTimestamp = endTimestamp,
+            durationMs = durationMs,
+            startLevel = summary.startLevel,
+            endLevel = endLevel,
+            levelGain = levelGain,
+            chargedEnergyWh = chargedEnergyWh,
+            avgPowerWatts = avgPowerWatts,
+            maxPowerWatts = summary.maxPowerWatts,
+            maxTemperature = summary.maxTemperature,
+            chargeType = summary.chargeType,
+            screenOffDurationMs = summary.screenOffDurationMs,
+            screenOffLevelGain = summary.screenOffLevelGain,
+            screenOffEnergyWh = summary.screenOffEnergyWh,
+            samplePointsJson = pointsJson,
+            chargedMah = summary.chargedMah,
+            screenOffChargedMah = summary.screenOffChargedMah,
+            chargeCounterDeltaMah = chargeCounterDeltaOverride ?: summary.chargeCounterDeltaMah
+        )
+    }
+
+    /**
+     * 根据新加入的采样点动态更新内存中的会话摘要指标，并累加息屏统计数据与全分辨率安时积分主账本。
      *
      * @param latestPoint 最新采样的物理数据点
      * @param chargeType 当前充电类型
      * @param isCharging 是否正在充电
      * @param deltaEnergyWh 本周期新增充入能量（Wh）
+     * @param deltaChargeMah 本周期基于瞬时电池电流积分得到的净充入电荷量（mAh）
      * @param deltaScreenOffMs 本周期新增息屏时长（毫秒）
-     * @param deltaScreenOffGain 本周期新增息屏充入电量百分比
+     * @param deltaScreenOffGain 本周期新增息屏充入电量百分比增量
      * @param deltaScreenOffEnergy 本周期新增息屏充入能量（Wh）
+     * @param deltaScreenOffChargeMah 本周期息屏充电净充入电荷量（mAh）
+     * @param latestCounterMah 最新读取的硬件库仑计剩余电荷量（mAh，<=0 表示无效）
      */
     private fun updateSummaryMetrics(
         latestPoint: ChargingSamplePoint,
         chargeType: String,
         isCharging: Boolean,
         deltaEnergyWh: Float,
+        deltaChargeMah: Float = 0f,
         deltaScreenOffMs: Long = 0L,
         deltaScreenOffGain: Int = 0,
-        deltaScreenOffEnergy: Float = 0f
+        deltaScreenOffEnergy: Float = 0f,
+        deltaScreenOffChargeMah: Float = 0f,
+        latestCounterMah: Float = 0f
     ) {
         // O(1) 增量更新：仅与当前最大值比较，无需遍历全部历史点
         val newMaxP = if (latestPoint.powerWatts > 0f && latestPoint.powerWatts > currentSummary.maxPowerWatts) {
@@ -809,8 +875,21 @@ class ChargingStatsManager private constructor(private val context: Context) {
             currentSummary.maxTemperature
         }
 
-        // 采用时序微元持续累加充入能量 Wh，保证单调递增，绝不因前端或内存抽稀而丢失已累计能量
+        // 采用时序微元持续累加充入能量 Wh 与全分辨率电荷 mAh，保证单调递增，绝不因后续抽稀丢失已累计积分
         val accumulatedEnergyWh = (currentSummary.chargedEnergyWh + deltaEnergyWh).coerceAtLeast(0f)
+        val accumulatedChargeMah = (currentSummary.chargedMah + deltaChargeMah.coerceAtLeast(0f)).coerceAtLeast(0f)
+        val accumulatedOffChargeMah = (currentSummary.screenOffChargedMah + deltaScreenOffChargeMah.coerceAtLeast(0f)).coerceAtLeast(0f)
+
+        val effectiveStartCounter = if (currentSummary.chargeCounterStartMah > 0f) {
+            currentSummary.chargeCounterStartMah
+        } else {
+            latestCounterMah.takeIf { it > 0f } ?: 0f
+        }
+        val effectiveCounterDelta = if (effectiveStartCounter > 0f && latestCounterMah > effectiveStartCounter) {
+            latestCounterMah - effectiveStartCounter
+        } else {
+            currentSummary.chargeCounterDeltaMah
+        }
 
         val levelGain = (latestPoint.batteryLevel - currentSummary.startLevel).coerceAtLeast(0)
         val durationHours = ((latestPoint.timestamp - currentSummary.startTimestamp).coerceAtLeast(0L)) / 3600000.0f
@@ -859,7 +938,11 @@ class ChargingStatsManager private constructor(private val context: Context) {
             isCharging = isCharging,
             screenOffDurationMs = currentSummary.screenOffDurationMs + deltaScreenOffMs,
             screenOffLevelGain = currentSummary.screenOffLevelGain + deltaScreenOffGain,
-            screenOffEnergyWh = currentSummary.screenOffEnergyWh + deltaScreenOffEnergy
+            screenOffEnergyWh = currentSummary.screenOffEnergyWh + deltaScreenOffEnergy,
+            chargedMah = accumulatedChargeMah,
+            screenOffChargedMah = accumulatedOffChargeMah,
+            chargeCounterStartMah = effectiveStartCounter,
+            chargeCounterDeltaMah = effectiveCounterDelta
         )
     }
 
@@ -937,20 +1020,27 @@ class ChargingStatsManager private constructor(private val context: Context) {
             currentSummary.avgPowerWatts
         }
 
-        // 关键修正 4：断电收尾采样点补齐，确保时序走势图首尾时间轴连续完整
+        // 关键修正 4：断电收尾采样点补齐，确保时序走势图首尾连续的同时不以 0f 拖垮最后一个梯形积分切片
         val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
         val isInteractive = pm?.isInteractive ?: true
+        val latestCounterMah = readCurrentChargeCounterMah(realEndLevel)
+        val finalCounterDelta = if (currentSummary.chargeCounterStartMah > 0f && latestCounterMah > currentSummary.chargeCounterStartMah) {
+            latestCounterMah - currentSummary.chargeCounterStartMah
+        } else {
+            currentSummary.chargeCounterDeltaMah
+        }
+
         synchronized(samplePoints) {
             val lastPoint = samplePoints.lastOrNull()
-            if (lastPoint == null || (now - lastPoint.timestamp) >= 5000L || lastPoint.batteryLevel != realEndLevel) {
+            if (lastPoint != null && (now - lastPoint.timestamp) in 100L..15_000L && lastPoint.batteryLevel != realEndLevel) {
                 samplePoints.add(
                     ChargingSamplePoint(
                         timestamp = now,
                         powerWatts = 0f,
                         batteryLevel = realEndLevel,
-                        temperature = sysStatus.temperatureCelsius ?: (lastPoint?.temperature ?: 0f),
+                        temperature = sysStatus.temperatureCelsius ?: lastPoint.temperature,
                         voltageVolts = volt,
-                        currentMa = 0f,
+                        currentMa = lastPoint.currentMa,
                         isScreenOn = isInteractive
                     )
                 )
@@ -962,35 +1052,26 @@ class ChargingStatsManager private constructor(private val context: Context) {
             currentLevel = realEndLevel,
             isCharging = false,
             chargedEnergyWh = finalEnergy,
-            avgPowerWatts = finalAvgPower
+            avgPowerWatts = finalAvgPower,
+            chargeCounterDeltaMah = finalCounterDelta
         )
         saveChargingSessionToPrefs()
 
         // 3. 充电持续时长超过 10 秒或充入能量大于 0.005Wh 或有电量增量时，自动持久化至充电历史数据库
         if (duration >= 10000L || finalEnergy > 0.005f || levelGain > 0) {
             try {
-                val recordTime = dateFormatter.get()!!.format(Date(now))
                 val snapshotPoints = synchronized(samplePoints) { samplePoints.toList() }
                 val pointsJson = ChargingHistoryRecord.pointsToJson(snapshotPoints)
-
-                val record = ChargingHistoryRecord(
-                    id = now,
-                    recordTime = recordTime,
-                    startTimestamp = currentSummary.startTimestamp,
+                val record = createHistoryRecordFromSummary(
+                    summary = currentSummary,
                     endTimestamp = now,
                     durationMs = duration,
-                    startLevel = currentSummary.startLevel,
                     endLevel = realEndLevel,
                     levelGain = levelGain,
                     chargedEnergyWh = finalEnergy,
                     avgPowerWatts = finalAvgPower,
-                    maxPowerWatts = currentSummary.maxPowerWatts,
-                    maxTemperature = currentSummary.maxTemperature,
-                    chargeType = currentSummary.chargeType,
-                    screenOffDurationMs = currentSummary.screenOffDurationMs,
-                    screenOffLevelGain = currentSummary.screenOffLevelGain,
-                    screenOffEnergyWh = currentSummary.screenOffEnergyWh,
-                    samplePointsJson = pointsJson
+                    pointsJson = pointsJson,
+                    chargeCounterDeltaOverride = finalCounterDelta
                 )
                 ChargingHistoryDbHelper.getInstance(context).insertRecord(record)
                 BatteryCapacityManager.getInstance(context).onChargingSessionArchived(record)
@@ -1047,6 +1128,7 @@ class ChargingStatsManager private constructor(private val context: Context) {
         lastSampleTimestamp = 0L
         lastSampleLevel = -1
         lastSamplePower = 0f
+        lastSampleCurrentMa = 0f
         hasPersistedCurrentSession = false
         lastPersistedStartTimestamp = 0L
         prefs.edit().clear().apply()
@@ -1073,22 +1155,16 @@ class ChargingStatsManager private constructor(private val context: Context) {
                 put("screenOffDurationMs", currentSummary.screenOffDurationMs)
                 put("screenOffLevelGain", currentSummary.screenOffLevelGain)
                 put("screenOffEnergyWh", currentSummary.screenOffEnergyWh.toDouble())
+                put("chargedMah", currentSummary.chargedMah.toDouble())
+                put("screenOffChargedMah", currentSummary.screenOffChargedMah.toDouble())
+                put("chargeCounterStartMah", currentSummary.chargeCounterStartMah.toDouble())
+                put("chargeCounterDeltaMah", currentSummary.chargeCounterDeltaMah.toDouble())
             }
 
-            // 全局等距均匀抽样保留至多 300 个点，跨越完整起止时间轴
+            // 采用按时间分层保间距抽稀保留至多 300 个点，避免长时慢充被挤占断层
             val pointsArray = JSONArray()
             val pointsToSave = synchronized(samplePoints) {
-                if (samplePoints.size > 300) {
-                    val sampled = mutableListOf<ChargingSamplePoint>()
-                    val step = (samplePoints.size - 1).toFloat() / 299f
-                    for (i in 0 until 300) {
-                        val index = (i * step).toInt().coerceIn(0, samplePoints.size - 1)
-                        sampled.add(samplePoints[index])
-                    }
-                    sampled
-                } else {
-                    samplePoints.toList()
-                }
+                ChargingHistoryRecord.downsamplePreservingGaps(samplePoints, maxPoints = 300)
             }
 
             for (p in pointsToSave) {
@@ -1141,7 +1217,11 @@ class ChargingStatsManager private constructor(private val context: Context) {
                     isCharging = json.optBoolean("isCharging", false),
                     screenOffDurationMs = json.optLong("screenOffDurationMs", 0L),
                     screenOffLevelGain = json.optInt("screenOffLevelGain", 0),
-                    screenOffEnergyWh = json.optDouble("screenOffEnergyWh", 0.0).toFloat()
+                    screenOffEnergyWh = json.optDouble("screenOffEnergyWh", 0.0).toFloat(),
+                    chargedMah = json.optDouble("chargedMah", 0.0).toFloat(),
+                    screenOffChargedMah = json.optDouble("screenOffChargedMah", 0.0).toFloat(),
+                    chargeCounterStartMah = json.optDouble("chargeCounterStartMah", 0.0).toFloat(),
+                    chargeCounterDeltaMah = json.optDouble("chargeCounterDeltaMah", 0.0).toFloat()
                 )
                 if (currentSummary.isCharging) {
                     isCurrentlyCharging = true
@@ -1172,9 +1252,9 @@ class ChargingStatsManager private constructor(private val context: Context) {
 
             lastSampleTimestamp = currentSummary.endTimestamp
             lastSampleLevel = currentSummary.currentLevel
-            lastSamplePower = synchronized(samplePoints) {
-                samplePoints.lastOrNull()?.powerWatts ?: currentSummary.avgPowerWatts
-            }
+            val lastSavedPoint = synchronized(samplePoints) { samplePoints.lastOrNull() }
+            lastSamplePower = lastSavedPoint?.powerWatts ?: currentSummary.avgPowerWatts
+            lastSampleCurrentMa = (lastSavedPoint?.currentMa ?: 0f).coerceAtLeast(0f)
         } catch (e: Exception) {
             e.printStackTrace()
         }

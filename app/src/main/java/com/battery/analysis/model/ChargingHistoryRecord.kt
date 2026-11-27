@@ -29,6 +29,9 @@ import org.json.JSONObject
  * @property screenOffLevelGain 息屏充电充入电量百分比
  * @property screenOffEnergyWh 息屏充电充入能量（单位：Wh）
  * @property samplePointsJson 充电全过程采样物理点序列化 JSON 字符串（包含功率、电量、温度等）
+ * @property chargedMah 会话期间全分辨率实时梯形安时积分累计的净充入电荷量（单位：mAh；旧历史记录为 0f）
+ * @property screenOffChargedMah 息屏阶段全分辨率实时累计净充入电荷量（单位：mAh；旧历史记录为 0f）
+ * @property chargeCounterDeltaMah 硬件库仑计 CHARGE_COUNTER 净变化量（单位：mAh；无硬件支持或旧记录为 0f）
  */
 data class ChargingHistoryRecord(
     val id: Long = System.currentTimeMillis(),
@@ -47,7 +50,10 @@ data class ChargingHistoryRecord(
     val screenOffDurationMs: Long = 0L,
     val screenOffLevelGain: Int = 0,
     val screenOffEnergyWh: Float = 0f,
-    val samplePointsJson: String = ""
+    val samplePointsJson: String = "",
+    val chargedMah: Float = 0f,
+    val screenOffChargedMah: Float = 0f,
+    val chargeCounterDeltaMah: Float = 0f
 ) {
     /**
      * 格式化输出本次充电总持续时长的友好文本（如 "15m20s" 或 "1h20m15s"）。
@@ -272,27 +278,130 @@ data class ChargingHistoryRecord(
     }
 
     /**
-     * 基于本次充电全量真实物理采样点执行高精度梯形安时微积分，计算流入电芯的真实物理净电荷量（单位：mAh）。
-     * 遵循严格电荷守恒原理与库仑计规范，计算口径与容量自学习诊断系统完全一致，绝不经过电压转换。
-     * 若未持久化有效采样点序列或有效点不足 2 个，如实返回 null，绝不合成或虚构替补数据。
+     * 充电物理连续性与样本完整性审计指标实体。
      *
-     * @param screenOffOnly 是否仅统计息屏充电期间的净电荷量，默认为 false（统计全过程）
-     * @return 真实梯形安时微积分计算得出的净充入电荷量（单位：mAh），数据缺失或点不足时返回 null
+     * @property integratedMah 经主账本或采样点梯形安时积分核算的净充入电荷量（mAh），无效时为 null
+     * @property timeCoverageRatio 有效连续积分时长占总充电时长的比例（0.0 ~ 1.0）
+     * @property socCoverageRatio 有效连续积分区段内电池电量（SOC）变化占比（0.0 ~ 1.0）
+     * @property maxGapMs 相邻物理采样点之间的最大时间空窗间隔（毫秒）
+     * @property hasAuthoritativeLedger 是否持有采样期全分辨率实时累计账本（[chargedMah] 或硬件库仑计差值）
      */
-    fun getNetChargeMah(screenOffOnly: Boolean = false): Float? {
-        val points = getSamplePoints()
-        if (points.size < 2) return null
-        val targetPoints = if (screenOffOnly) points.filter { !it.isScreenOn } else points
-        if (targetPoints.size < 2) return null
+    data class ChargeContinuityStats(
+        val integratedMah: Float?,
+        val timeCoverageRatio: Double,
+        val socCoverageRatio: Double,
+        val maxGapMs: Long,
+        val hasAuthoritativeLedger: Boolean
+    )
 
-        val integrablePoints = targetPoints.map { pt ->
-            object : IntegrablePoint {
-                override val elapsedRealtimeMs: Long = pt.timestamp
-                override val netCurrentMa: Float = pt.currentMa
+    /**
+     * 审计并核算本次充电记录的真实物理净充入电荷量与时间/电量连续覆盖率。
+     * 优先级遵循物理真实性顺序：
+     * 1. 全过程统计时若拥有采样期全分辨率实时累计的 [chargedMah] 或硬件库仑计差分 [chargeCounterDeltaMah]，优先作为电荷主账本；
+     * 2. 否则降级为基于采样点序列执行带连续充电物理校验的梯形安时积分（单切片放宽至 30 分钟内的低功率连续慢充，要求电量无回退且电流为正）。
+     *
+     * @param screenOffOnly 是否仅统计息屏阶段，默认为 false（统计全过程）
+     * @return 物理连续性审计与净电荷统计结果 [ChargeContinuityStats]
+     */
+    fun getChargeContinuityStats(screenOffOnly: Boolean = false): ChargeContinuityStats {
+        val points = getSamplePoints().sortedBy { it.timestamp }
+        var integratedFromPointsMah = 0.0
+        var coveredDurationMs = 0L
+        var coveredSocGain = 0.0
+        var maxGapMs = 0L
+
+        if (points.size >= 2) {
+            for (i in 1 until points.size) {
+                val p0 = points[i - 1]
+                val p1 = points[i]
+                val dt = p1.timestamp - p0.timestamp
+                if (dt <= 0L) continue
+                if (screenOffOnly && (p0.isScreenOn || p1.isScreenOn)) continue
+                if (dt > maxGapMs) maxGapMs = dt
+
+                val isSocMonotonic = p1.batteryLevel <= 0 || p0.batteryLevel <= 0 || p1.batteryLevel >= p0.batteryLevel - 1
+                // 低功率慢充期间（如 4-5W），每 1% 广播或低频连续采样间距可长达数分钟；
+                // 在未发生电量回退且前后电流均为正向有效读数的前提下，允许最大 30 分钟连续切片积分。
+                if (dt in 1L..CONTINUOUS_CHARGE_MAX_GAP_MS &&
+                    p0.currentMa > 0f &&
+                    p1.currentMa > 0f &&
+                    isSocMonotonic
+                ) {
+                    val avgCurrentMa = (p0.currentMa.toDouble() + p1.currentMa.toDouble()) / 2.0
+                    val dtHours = dt.toDouble() / 3_600_000.0
+                    integratedFromPointsMah += avgCurrentMa * dtHours
+                    coveredDurationMs += dt
+                    if (p0.batteryLevel in 0..100 && p1.batteryLevel in 0..100 && p1.batteryLevel > p0.batteryLevel) {
+                        coveredSocGain += (p1.batteryLevel - p0.batteryLevel).toDouble()
+                    }
+                }
             }
         }
-        val mah = BatteryChargeIntegrator.integrateChargeMah(integrablePoints)
-        return if (mah > 0.0) mah.toFloat() else null
+
+        val totalSpanMs = if (screenOffOnly) {
+            screenOffDurationMs.coerceAtLeast(coveredDurationMs)
+        } else {
+            val pointSpan = if (points.size >= 2) (points.last().timestamp - points.first().timestamp).coerceAtLeast(0L) else 0L
+            maxOf(durationMs, pointSpan)
+        }
+        val totalSocSpan = if (screenOffOnly) {
+            screenOffLevelGain.coerceAtLeast(0).toDouble()
+        } else {
+            getEffectiveLevelGain().coerceAtLeast(0).toDouble()
+        }
+
+        val ledgerMah: Float? = if (screenOffOnly) {
+            screenOffChargedMah.takeIf { it > 0f }
+        } else {
+            chargedMah.takeIf { it > 0f } ?: chargeCounterDeltaMah.takeIf { it > 0f }
+        }
+        val hasLedger = ledgerMah != null
+        val pointMah = integratedFromPointsMah.takeIf { it > 0.0 }?.toFloat()
+        val resolvedMah = ledgerMah ?: pointMah
+
+        val pointTimeRatio = if (totalSpanMs > 0L && points.size >= 2) {
+            (coveredDurationMs.toDouble() / totalSpanMs.toDouble()).coerceIn(0.0, 1.0)
+        } else {
+            0.0
+        }
+        val pointSocRatio = if (totalSocSpan > 0.0 && points.size >= 2) {
+            (coveredSocGain / totalSocSpan).coerceIn(0.0, 1.0)
+        } else {
+            pointTimeRatio
+        }
+
+        val effectiveTimeRatio = if (hasLedger) {
+            // 具备全分辨率实时积分账本：若点集跨度完整则直接以连续跨度与账本交叉核验；若无点集缺口即视为完整覆盖
+            if (points.size >= 2) maxOf(pointTimeRatio, 0.95) else 1.0
+        } else {
+            pointTimeRatio
+        }
+        val effectiveSocRatio = if (hasLedger) {
+            if (points.size >= 2) maxOf(pointSocRatio, 0.95) else 1.0
+        } else {
+            pointSocRatio
+        }
+
+        return ChargeContinuityStats(
+            integratedMah = resolvedMah,
+            timeCoverageRatio = effectiveTimeRatio,
+            socCoverageRatio = effectiveSocRatio,
+            maxGapMs = maxGapMs,
+            hasAuthoritativeLedger = hasLedger
+        )
+    }
+
+    /**
+     * 计算流入电芯的真实物理净电荷量（单位：mAh）。
+     * 优先使用全分辨率实时积分主账本（[chargedMah] / [screenOffChargedMah]）与硬件库仑计差分；
+     * 若历史记录未携带主账本字段，则基于采样物理点执行连续性检验与梯形安时数值积分。
+     * 若均缺失且样本不足 2 个，如实返回 null，绝不捏造或伪造数据。
+     *
+     * @param screenOffOnly 是否仅统计息屏充电期间的净电荷量，默认为 false（统计全过程）
+     * @return 真实物理净充入电荷量（单位：mAh），数据缺失或不足时返回 null
+     */
+    fun getNetChargeMah(screenOffOnly: Boolean = false): Float? {
+        return getChargeContinuityStats(screenOffOnly).integratedMah
     }
 
     /**
@@ -306,6 +415,110 @@ data class ChargingHistoryRecord(
     }
 
     companion object {
+        /** 连续慢充状态下允许跨过低频广播间隔进行梯形安时积分的最大连续切片时长（30 分钟） */
+        private const val CONTINUOUS_CHARGE_MAX_GAP_MS = 1_800_000L
+
+        /** 序列化持久化的充电采样点上限（兼顾长时低功率慢充时序密度与数据库体积） */
+        private const val DEFAULT_PERSISTED_POINTS_LIMIT = 360
+
+        /**
+         * 按时间跨度分层防断层抽稀算法：
+         * 与传统“按数组下标等步长抽点”不同，本算法按真实时间戳维度分配采样配额，并强制锚定屏幕状态切换与稀疏间隔节点，
+         * 确保短暂亮屏爆发的高频秒级点不会挤占数小时息屏慢充的抽样名额，从而杜绝慢充息屏区段被抽成数十分钟断层。
+         *
+         * @param points 原始采样物理点列表
+         * @param maxPoints 目标保留最大点数（不少于 2）
+         * @param preferredMaxGapMs 期望最大采样时间间隔（毫秒），默认值 90 秒
+         * @return 保持原始时间顺序且不丢失稀疏关键锚点的抽稀结果列表
+         */
+        @JvmStatic
+        fun downsamplePreservingGaps(
+            points: List<ChargingSamplePoint>,
+            maxPoints: Int = DEFAULT_PERSISTED_POINTS_LIMIT,
+            preferredMaxGapMs: Long = 90_000L
+        ): List<ChargingSamplePoint> {
+            if (points.size <= maxPoints || maxPoints < 2) return points
+            val n = points.size
+            val startTs = points.first().timestamp
+            val endTs = points.last().timestamp
+            val totalSpanMs = (endTs - startTs).coerceAtLeast(0L)
+            if (totalSpanMs <= 0L) {
+                val sampled = ArrayList<ChargingSamplePoint>(maxPoints)
+                val step = (n - 1).toFloat() / (maxPoints - 1).toFloat()
+                for (i in 0 until maxPoints) {
+                    sampled.add(points[(i * step).toInt().coerceIn(0, n - 1)])
+                }
+                return sampled
+            }
+
+            // 自适应步长门槛：确保在整段充电周期内稀疏区段尽量留足代表性节点
+            val minTimeSlotMs = totalSpanMs / (maxPoints - 1).coerceAtLeast(1)
+            val anchorGapMs = maxOf(preferredMaxGapMs.coerceAtLeast(minTimeSlotMs), minTimeSlotMs)
+
+            val selected = BooleanArray(n)
+            selected[0] = true
+            selected[n - 1] = true
+            var selectedCount = 2
+            var lastAnchorTs = startTs
+
+            // 第一阶段：固定所有稀疏间隔锚点与亮灭屏切换点
+            for (i in 1 until n - 1) {
+                val curr = points[i]
+                val prev = points[i - 1]
+                val next = points[i + 1]
+                val gapToCurr = curr.timestamp - lastAnchorTs
+                val gapSkippingCurr = next.timestamp - lastAnchorTs
+                val screenChanged = curr.isScreenOn != prev.isScreenOn
+                if (gapToCurr >= anchorGapMs || gapSkippingCurr > anchorGapMs || screenChanged) {
+                    if (!selected[i]) {
+                        selected[i] = true
+                        selectedCount++
+                    }
+                    lastAnchorTs = curr.timestamp
+                }
+            }
+
+            // 第二阶段：若锚点尚未用完名额，按等时间分桶补齐高频区细粒度走势
+            if (selectedCount < maxPoints) {
+                var searchIdx = 1
+                val slotsNeeded = maxPoints
+                for (slot in 1 until slotsNeeded - 1) {
+                    if (selectedCount >= maxPoints) break
+                    val targetTs = startTs + (totalSpanMs * slot.toLong()) / (slotsNeeded - 1).toLong()
+                    while (searchIdx < n - 2 && points[searchIdx + 1].timestamp <= targetTs) {
+                        searchIdx++
+                    }
+                    val pickIdx = if (searchIdx + 1 < n - 1 &&
+                        kotlin.math.abs(points[searchIdx + 1].timestamp - targetTs) < kotlin.math.abs(points[searchIdx].timestamp - targetTs)
+                    ) {
+                        searchIdx + 1
+                    } else {
+                        searchIdx
+                    }
+                    if (!selected[pickIdx]) {
+                        selected[pickIdx] = true
+                        selectedCount++
+                    }
+                }
+            }
+
+            val candidates = ArrayList<ChargingSamplePoint>(selectedCount)
+            for (i in 0 until n) {
+                if (selected[i]) candidates.add(points[i])
+            }
+            if (candidates.size <= maxPoints) {
+                return candidates
+            }
+
+            // 若极端高频切换导致锚点数仍超出预算，按最大时间间距均匀裁剪至上限，保留首尾
+            val finalSampled = ArrayList<ChargingSamplePoint>(maxPoints)
+            val step = (candidates.size - 1).toFloat() / (maxPoints - 1).toFloat()
+            for (i in 0 until maxPoints) {
+                finalSampled.add(candidates[(i * step).toInt().coerceIn(0, candidates.size - 1)])
+            }
+            return finalSampled
+        }
+
         /**
          * 将原始充电连接类型描述转化为符合当前语言环境的本地化显示文本。
          *
@@ -343,7 +556,7 @@ data class ChargingHistoryRecord(
 
         /**
          * 将内存中的充电采样物理点列表序列化压缩为 JSON 字符串以持久化存储。
-         * 若采样点数量较多，将进行均匀等距抽样（最多保留 200 个最具代表性节点），兼顾存储能耗与折线精细度。
+         * 若采样点数量较多，将采用按时间分层保间距抽稀（最多保留 360 个代表性节点），兼顾息屏慢充连续性与存储体积。
          *
          * @param points 待序列化的采样点原始集合
          * @return 序列化生成的 JSON Array 字符串
@@ -352,17 +565,7 @@ data class ChargingHistoryRecord(
             if (points.isEmpty()) return ""
             return try {
                 val array = JSONArray()
-                val targetPoints = if (points.size > 200) {
-                    val sampled = mutableListOf<ChargingSamplePoint>()
-                    val step = (points.size - 1).toFloat() / 199f
-                    for (i in 0 until 200) {
-                        val index = (i * step).toInt().coerceIn(0, points.size - 1)
-                        sampled.add(points[index])
-                    }
-                    sampled
-                } else {
-                    points
-                }
+                val targetPoints = downsamplePreservingGaps(points, maxPoints = DEFAULT_PERSISTED_POINTS_LIMIT)
 
                 for (p in targetPoints) {
                     val obj = JSONObject().apply {

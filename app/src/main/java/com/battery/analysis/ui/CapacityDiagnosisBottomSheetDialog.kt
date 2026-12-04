@@ -291,7 +291,7 @@ class CapacityDiagnosisBottomSheetDialog : BottomSheetDialogFragment() {
             tvMaturityBadge?.text = getString(R.string.capacity_maturity_pending)
             tvMaturityBadge?.setTextColor(pendingColor)
             tvMaturityBadge?.let { setRoundedBadgeBackground(it, pendingColor, 6f) }
-            val zeroText = getString(R.string.capacity_diag_counts_charge_only, 0)
+            val zeroText = getString(R.string.capacity_diag_counts_format, 0, 0)
             tvSessionCounts?.text = formatSessionCountsWithColor(zeroText, pendingColor)
             tvSocSpan?.text = "0%"
             tvDispersion?.text = "--"
@@ -321,7 +321,7 @@ class CapacityDiagnosisBottomSheetDialog : BottomSheetDialogFragment() {
         tvMaturityBadge?.text = result.maturityLevel.getDisplayName(requireContext())
         tvMaturityBadge?.setTextColor(badgeColor)
         tvMaturityBadge?.let { setRoundedBadgeBackground(it, badgeColor, 6f) }
-        val countsText = getString(R.string.capacity_diag_counts_charge_only, result.chargeSessionCount)
+        val countsText = getString(R.string.capacity_diag_counts_format, result.chargeSessionCount, result.dischargeSessionCount)
         tvSessionCounts?.text = formatSessionCountsWithColor(countsText, badgeColor)
         tvSocSpan?.text = "${result.totalSocSpanCovered}%"
         tvDispersion?.text = result.dispersionCoefficientPercent?.let {

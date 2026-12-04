@@ -105,7 +105,7 @@ object ChargeDischargeFusionEngine {
     /**
      * 充放电双向全流程仲裁与融合决策函数。
      *
-     * 遵循 P2 核心准则：发生分歧或充电未标定时冻结融合，保持 DISAGREEMENT，主输出绝不冒充将放电通道当作绝对真值（保留上次确认可信值，无历史则为 null）。
+     * 遵循充放独立校验与分歧冻结仲裁准则：发生显著物理分歧或充电未标定时冻结双通道加权融合；若无历史已确认一致基准，回退输出有效的放电主通道估计值并显式标记分歧告警，避免主容量陷入空白。
      *
      * @param candidates 充放电候选样本列表
      * @param energyLearner 20 段 SOC 能量曲线自学习器
@@ -166,19 +166,19 @@ object ChargeDischargeFusionEngine {
 
                 if (isSignificantDivergence) {
                     // 发生严重物理分歧（例如相对差异 > 10% 且超出 2-sigma）：
-                    // 双方差异超出各自测量不确定度解释范围，放电通道本身亦不可作为绝对真值
+                    // 冻结自动加权融合；若无历史已确认一致值，回退输出当前有效放电主通道估计并显著标记分歧告警，
+                    // 防止可用容量显示空白。
                     isDisagreement = true
                     isFusionFrozen = true
                     freezeReason = String.format(
                         Locale.US,
-                        "充放电两通道相对差异%.2f%%超过10%%容差门限，判定为DISAGREEMENT分歧，已冻结自动融合。保留上次确认可信值，放电与充电候选值独立展示",
+                        "充放电两通道相对差异%.2f%%超过10%%容差门限，判定为DISAGREEMENT分歧，已冻结自动融合。已回退采用有效放电主通道（若有历史已确认值则优先保留），放电与充电候选值仍独立展示",
                         cPercent
                     )
-                    // 绝不冒充将放电通道当作绝对真值：保留上次确认可信值，无历史则为 null
                     if (effectiveHistoryFcc != null && effectiveHistoryFcc > 0.0) {
                         Pair(effectiveHistoryFcc, effectiveHistoryUncertainty)
                     } else {
-                        Pair(null, null)
+                        Pair(disFcc, disUncertainty)
                     }
                 } else if (!isChargeCalibrated) {
                     // 充电通道未完成标定，暂停双通道融合加权，以放电物理主通道为准
@@ -237,7 +237,7 @@ object ChargeDischargeFusionEngine {
         // 能量通道独立评估快照
         val energyResult = energyLearner.getEnergyCapacityResult()
         val minCoverageRatio = (energyCoverageThresholdPercent / 100.0).coerceIn(0.1, 1.0)
-        val (fullEWh, uncertaintyEWh) = energyLearner.estimateFullEnergyWh(fusedFcc, minCoverageRatio)
+        val (fullEWh, uncertaintyEWh) = energyLearner.estimateFullEnergyWh(minCoverageRatio)
         val energyCoverage = energyLearner.getCoverageRatio()
 
         // SOH_Q 计算（以系统可用边界 SYSTEM_USABLE 输出）
@@ -297,11 +297,11 @@ object ChargeDischargeFusionEngine {
             designEnergyWh = designEnergyWh,
             dischargeChannel = dischargeEstimate,
             chargeChannel = chargeEstimate,
-            energyBins = energyLearner.getEnergyBins(fusedFcc),
+            energyBins = energyLearner.getEnergyBins(),
             energyCurveCoverage = energyCoverage,
             channelConflictPercent = conflictPercent,
             isSameGaugeSource = true,
-            algorithmVersion = "FCC-v1.2",
+            algorithmVersion = "FCC-v2.1",
             updatedTimestampMs = System.currentTimeMillis(),
             energyCapacityResult = energyResult,
             isFusionFrozen = isFusionFrozen,

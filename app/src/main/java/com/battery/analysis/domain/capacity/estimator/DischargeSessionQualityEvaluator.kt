@@ -66,7 +66,7 @@ data class SessionQualityResult(
  */
 object DischargeSessionQualityEvaluator {
 
-    /** 允许梯形连续微积分的最大时间间隔缺口（秒） */
+    /** 允许梯形连续微积分的最大时间间隔缺口（秒，严格设为 60s 以切断息屏唤醒长间隔脉冲污染） */
     const val MAX_INTEGRATION_GAP_SEC: Double = 60.0
 
     /** 物理实测电流最低点占比门限（80%） */

@@ -493,7 +493,8 @@ object SysfsBatterySampler {
                         rawCurrentUa = rawUa,
                         currentSource = com.battery.analysis.model.CurrentSource.SYSFS_BATTERY,
                         currentPolarity = resolved.polarity,
-                        isNetDischarging = resolved.isNetDischarging
+                        isNetDischarging = resolved.isNetDischarging,
+                        chargeCounterUah = readValidChargeCounterUah(context)
                     )
                 }
             } catch (_: Throwable) {}
@@ -531,7 +532,8 @@ object SysfsBatterySampler {
                 rawCurrentUa = rawUa,
                 currentSource = com.battery.analysis.model.CurrentSource.SYSFS_BATTERY,
                 currentPolarity = resolved.polarity,
-                isNetDischarging = resolved.isNetDischarging
+                isNetDischarging = resolved.isNetDischarging,
+                chargeCounterUah = readValidChargeCounterUah(context)
             )
         }
 
@@ -609,6 +611,23 @@ object SysfsBatterySampler {
             return false
         }
         return true
+    }
+
+    /**
+     * 读取 Android Health HAL 原生硬件库仑计剩余电荷量（单位：微安时 uAh）。
+     * 过滤不支持或无效哨兵值，若不可用则如实返回 null。
+     *
+     * @param context 应用程序上下文
+     * @return 有效的剩余电荷量（uAh），无法获取时返回 null
+     */
+    fun readValidChargeCounterUah(context: Context): Long? {
+        return try {
+            val bm = context.getSystemService(Context.BATTERY_SERVICE) as? BatteryManager ?: return null
+            val raw = bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CHARGE_COUNTER)
+            if (raw != Int.MIN_VALUE && raw > 0) raw.toLong() else null
+        } catch (_: Throwable) {
+            null
+        }
     }
 
     /**
@@ -1338,7 +1357,8 @@ object SysfsBatterySampler {
                             rawCurrentUa = if (rawCur.toInt() != Int.MIN_VALUE) rawCur.toInt() else null,
                             currentSource = com.battery.analysis.model.CurrentSource.SYSFS_BATTERY,
                             currentPolarity = resolved.polarity,
-                            isNetDischarging = resolved.isNetDischarging
+                            isNetDischarging = resolved.isNetDischarging,
+                            chargeCounterUah = if (context != null) readValidChargeCounterUah(context) else null
                         )
                         lastShizukuSampleTime = now
                         cachedShizukuSample = sample

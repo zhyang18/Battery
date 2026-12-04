@@ -139,6 +139,14 @@ class FccCapacityLearningBottomSheetDialog : BottomSheetDialogFragment() {
             dismissWithSlideDownAnimation()
         }
 
+        // 点击充/放电通道卡片可直接下钻查看样本明细并修改筛选条件
+        val openSessionListListener = View.OnClickListener {
+            val listDialog = CapacitySessionListBottomSheetDialog()
+            listDialog.show(parentFragmentManager, "CapacitySessionListBottomSheetDialog")
+        }
+        view.findViewById<View>(R.id.card_fcc_discharge_channel)?.setOnClickListener(openSessionListListener)
+        view.findViewById<View>(R.id.card_fcc_charge_channel)?.setOnClickListener(openSessionListListener)
+
         // 立即渲染当前已有状态并触发一次数据刷新
         val manager = BatteryCapacityManager.getInstance(requireContext())
         bindUnifiedEstimate(view, manager.unifiedCapacityState.value, manager)
@@ -287,6 +295,7 @@ class FccCapacityLearningBottomSheetDialog : BottomSheetDialogFragment() {
         // ======================== 板块二：放电学习主通道 ========================
         val tvDischargeFccVal = root.findViewById<TextView>(R.id.tv_discharge_fcc_val)
         val tvDischargeSamplesSpan = root.findViewById<TextView>(R.id.tv_discharge_samples_span)
+        val tvDischargeEvidenceVal = root.findViewById<TextView>(R.id.tv_discharge_evidence_val)
         val tvDischargeTempVal = root.findViewById<TextView>(R.id.tv_discharge_temp_val)
 
         val disEst = estimate?.dischargeChannel
@@ -297,10 +306,11 @@ class FccCapacityLearningBottomSheetDialog : BottomSheetDialogFragment() {
             tvDischargeFccVal?.text = String.format(Locale.US, "%,.0f mAh%s", disEst.fccQMah, unc)
             tvDischargeSamplesSpan?.text = String.format(
                 Locale.US,
-                "%d 条样本 / %.0f%% 跨度",
+                "%d 条样本 / %.0f%% 跨度 ▸",
                 disEst.sampleCount,
                 disEst.totalSocSpan * 100.0
             )
+            tvDischargeEvidenceVal?.text = disEst.details.ifBlank { "物理安时微积分" }
             val avgTemp = disEst.avgTemperatureC
             tvDischargeTempVal?.text = if (avgTemp != null && avgTemp > 0) {
                 String.format(Locale.US, "%.1f °C", avgTemp)
@@ -309,7 +319,8 @@ class FccCapacityLearningBottomSheetDialog : BottomSheetDialogFragment() {
             }
         } else {
             tvDischargeFccVal?.text = "-- mAh (样本采集中)"
-            tvDischargeSamplesSpan?.text = "0 条样本 / 0% 跨度"
+            tvDischargeSamplesSpan?.text = "0 条样本 / 0% 跨度 ▸"
+            tvDischargeEvidenceVal?.text = "等待合格样本"
             tvDischargeTempVal?.text = "-- °C"
         }
 
@@ -324,7 +335,7 @@ class FccCapacityLearningBottomSheetDialog : BottomSheetDialogFragment() {
             tvChargeFccVal?.text = String.format(Locale.US, "%,.0f mAh %s", chgEst.fccQMah, calTag)
             tvChargeSamplesSpan?.text = String.format(
                 Locale.US,
-                "%d 条样本 / %.0f%% 跨度",
+                "%d 条样本 / %.0f%% 跨度 ▸",
                 chgEst.sampleCount,
                 chgEst.totalSocSpan * 100.0
             )
@@ -354,7 +365,7 @@ class FccCapacityLearningBottomSheetDialog : BottomSheetDialogFragment() {
             tvChannelDiffVal?.text = String.format(Locale.US, "%.2f%% (%s)", diffPercent, statusTag)
             if (isDisagreement) {
                 tvChannelDiffVal?.setTextColor(Color.parseColor("#ef4444"))
-                tvChannelConflictMsg?.text = "⚠️ 检测到充放电通道分歧（差异率 > 2σ），已降级仅采信放电主通道"
+                tvChannelConflictMsg?.text = "⚠️ 检测到充放电通道显著分歧（>10% 且 >2σ），已冻结双通道加权融合并回退显示有效放电主通道"
                 tvChannelConflictMsg?.setTextColor(Color.parseColor("#ef4444"))
             } else {
                 tvChannelDiffVal?.setTextColor(Color.parseColor("#10b981"))

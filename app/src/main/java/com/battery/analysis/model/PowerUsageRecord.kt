@@ -666,7 +666,9 @@ data class PowerUsageRecord(
                 val prov = DischargeDataProvenance.values().firstOrNull { it.name == provStr } ?:
                     if (rawCurMa != null && rawCurMa > 0.0) DischargeDataProvenance.MEASURED_BATTERY_CURRENT else DischargeDataProvenance.LEGACY_ESTIMATED_POWER
                 val isMeasured = obj.optBoolean("meas", prov == DischargeDataProvenance.MEASURED_BATTERY_CURRENT)
-                val rawCounter = if (obj.has("cc")) obj.optLong("cc") else null
+                val rawCounter = if (obj.has("cc") && !obj.isNull("cc")) {
+                    obj.optLong("cc", 0L).takeIf { it > 0L }
+                } else null
 
                 list.add(
                     PowerDischargePoint(
@@ -894,12 +896,11 @@ data class PowerUsageRecord(
             }
 
             // 序列化放电折线点（高精度物理测量与来源标签同步归档）
-            // 针对历史快照存储，当点数超过 1200 点时，统一采用高保真均匀保留算法，
-            // 严格锁定起止点、工况跳变点、全局与局部波峰波谷，点集 100% 为底层真实物理采样，
-            // 同时将序列化体积严格约束在 300KB 以内，杜绝触发 Android CursorWindow 2MB 硬限制
+            // 针对历史快照存储，当点数超过 1200 点时，采用积分守恒型存储抽稀算法（均值桶 + 关键物理边界锁定），
+            // 严格避免旧“波峰优先”抽稀引发的后续电流与能量积分偏高失真，并控制 JSON 体积远离 CursorWindow 上限
             val rawPoints = fullPackage.trendPoints
             val targetPoints = if (rawPoints.size > 1200) {
-                com.battery.analysis.manager.PowerUsageManager.downsampleDischargeSamplesUniformly(rawPoints, targetCount = 1200)
+                com.battery.analysis.manager.PowerUsageManager.downsampleDischargeSamplesForStorage(rawPoints, targetCount = 1200)
             } else {
                 rawPoints
             }

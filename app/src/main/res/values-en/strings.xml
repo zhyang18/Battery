@@ -867,8 +867,8 @@
 
     <!-- Threshold Options Subtitles -->
     <string name="capacity_thresh_desc_10">Fast · Low span</string>
-    <string name="capacity_thresh_desc_15">Daily balanced</string>
-    <string name="capacity_thresh_desc_20">Recommended · Best balance</string>
+    <string name="capacity_thresh_desc_15">Recommended · Balanced capture &amp; precision</string>
+    <string name="capacity_thresh_desc_20">Balanced · Precision &amp; convergence</string>
     <string name="capacity_thresh_desc_25">Standard span</string>
     <string name="capacity_thresh_desc_30">High precision</string>
     <string name="capacity_thresh_desc_40">Deep learning</string>
@@ -891,9 +891,9 @@
 
     <!-- Start Discharge Policy & Data Purity Pickers -->
     <string name="start_discharge_policy_picker_title">Start Discharge Policy</string>
-    <string name="start_discharge_policy_picker_hint">Set initial SOC policy for discharge learning, full start recommended</string>
+    <string name="start_discharge_policy_picker_hint">Set initial SOC policy for discharge learning; any-SOC start recommended</string>
     <string name="start_discharge_policy_opt_95">Full Start (≥95%)</string>
-    <string name="start_discharge_policy_desc_95">Recommended · Cuts shallow-drain noise</string>
+    <string name="start_discharge_policy_desc_95">Strict full start · Cuts shallow-drain variance</string>
     <string name="start_discharge_policy_opt_90">Full Start (≥90%)</string>
     <string name="start_discharge_policy_desc_90">Relaxed · Allows ≥90% unplugging</string>
     <string name="start_discharge_policy_opt_85">High SOC Start (≥85%)</string>
@@ -902,8 +902,8 @@
     <string name="start_discharge_policy_desc_50">Mid start · Allows ≥50% discharge</string>
     <string name="start_discharge_policy_opt_30">Low SOC Start (≥30%)</string>
     <string name="start_discharge_policy_desc_30">Low threshold · Allows ≥30% start</string>
-    <string name="start_discharge_policy_opt_any">Any SOC Start</string>
-    <string name="start_discharge_policy_desc_any">Unrestricted · All start SOCs allowed</string>
+    <string name="start_discharge_policy_opt_any">Any SOC Start (Recommended)</string>
+    <string name="start_discharge_policy_desc_any">Recommended · All start SOCs allowed</string>
     <string name="toast_start_discharge_policy_updated">Updated start discharge policy to: %s</string>
 
     <string name="data_purity_picker_title">Data Purity Threshold</string>

@@ -231,10 +231,14 @@
 
             <!-- 【板块二：放电学习主通道 (Discharge Channel)】 -->
             <LinearLayout
+                android:id="@+id/card_fcc_discharge_channel"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="10dp"
                 android:background="@drawable/bg_diag_sub_card"
+                android:clickable="true"
+                android:focusable="true"
+                android:foreground="?attr/selectableItemBackground"
                 android:orientation="vertical"
                 android:padding="13dp">
 
@@ -319,7 +323,39 @@
                         android:ellipsize="end"
                         android:textColor="?android:attr/textColorPrimary"
                         android:textSize="11sp"
-                        tools:text="5 条样本 / 240% 跨度" />
+                        tools:text="5 条样本 / 240% 跨度 ▸" />
+                </LinearLayout>
+
+                <!-- 物理证据来源 行 -->
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="5dp"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal">
+
+                    <TextView
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:singleLine="true"
+                        android:text="物理证据来源"
+                        android:textColor="?android:attr/textColorSecondary"
+                        android:textSize="11sp" />
+
+                    <View
+                        android:layout_width="0dp"
+                        android:layout_height="1dp"
+                        android:layout_weight="1" />
+
+                    <TextView
+                        android:id="@+id/tv_discharge_evidence_val"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:singleLine="true"
+                        android:ellipsize="end"
+                        android:textColor="#10b981"
+                        android:textSize="11sp"
+                        tools:text="硬件库仑计差分" />
                 </LinearLayout>
 
                 <!-- 平均温度 行 -->
@@ -357,10 +393,14 @@
 
             <!-- 【板块三：充电学习辅助通道 (Charge Channel)】 -->
             <LinearLayout
+                android:id="@+id/card_fcc_charge_channel"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="10dp"
                 android:background="@drawable/bg_diag_sub_card"
+                android:clickable="true"
+                android:focusable="true"
+                android:foreground="?attr/selectableItemBackground"
                 android:orientation="vertical"
                 android:padding="13dp">
 

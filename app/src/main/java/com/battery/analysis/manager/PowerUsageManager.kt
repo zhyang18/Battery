@@ -1866,6 +1866,176 @@ class PowerUsageManager private constructor(private val context: Context) {
             }
             return finalSamples
         }
+
+        /**
+         * 面向数据库持久化与容量/能量物理微积分的“积分守恒型”放电采样点抽稀算法。
+         *
+         * 与图表展示专用的波峰锁定抽稀 [downsampleDischargeSamplesUniformly] 严格隔离：
+         * 1. 无损保留首尾点、亮灭屏切换沿、SOC 跳变沿、`dt > 30s` 断层端点以及首尾有效 `chargeCounterUah` 硬件库仑计锚点；
+         * 2. 对高密度连续区间按等数量/时间桶合并为“时间加权均值代表点”（精确均值电流、均值电压与均值功率），
+         *    彻底消除波峰抽稀造成的 +40%~+60% 电流与能量积分虚高偏倚。
+         *
+         * @param samples 原始放电采样点列表
+         * @param targetCount 抽稀后的目标最大点数（默认 1200）
+         * @return 保持物理积分守恒与关键状态边界的抽稀结果列表 [List<PowerDischargePoint>]
+         */
+        fun downsampleDischargeSamplesForStorage(
+            samples: List<PowerDischargePoint>,
+            targetCount: Int = 1200
+        ): List<PowerDischargePoint> {
+            if (samples.size <= targetCount || targetCount < 2) {
+                return samples
+            }
+            val n = samples.size
+            val anchorSet = java.util.TreeSet<Int>()
+            anchorSet.add(0)
+            anchorSet.add(n - 1)
+
+            // 保留首个与最后一个有效硬件库仑计读数所在锚点
+            val firstCounterIdx = samples.indexOfFirst { (it.chargeCounterUah ?: 0L) > 0L }
+            val lastCounterIdx = samples.indexOfLast { (it.chargeCounterUah ?: 0L) > 0L }
+            if (firstCounterIdx >= 0) anchorSet.add(firstCounterIdx)
+            if (lastCounterIdx >= 0) anchorSet.add(lastCounterIdx)
+
+            // 标记关键状态切换、SOC 整数跳变、来源切换及长间隔断层两端
+            for (i in 0 until n - 1) {
+                val curr = samples[i]
+                val next = samples[i + 1]
+                val gapMs = next.timestamp - curr.timestamp
+                if (curr.isScreenOn != next.isScreenOn ||
+                    curr.batteryLevel != next.batteryLevel ||
+                    curr.provenance != next.provenance ||
+                    gapMs > 30_000L
+                ) {
+                    anchorSet.add(i)
+                    anchorSet.add(i + 1)
+                }
+            }
+
+            // 若关键锚点本身已超出目标数量上限，优先保亮灭屏切换点与头尾后等距抽选
+            if (anchorSet.size >= targetCount) {
+                val anchors = anchorSet.toList()
+                val step = (anchors.size - 1).toDouble() / (targetCount - 1).toDouble()
+                val out = ArrayList<PowerDischargePoint>(targetCount)
+                var lastAddedIdx = -1
+                for (k in 0 until targetCount) {
+                    val idx = anchors[(k * step).toInt().coerceIn(0, anchors.size - 1)]
+                    if (idx != lastAddedIdx) {
+                        out.add(samples[idx])
+                        lastAddedIdx = idx
+                    }
+                }
+                return out
+            }
+
+            val anchors = anchorSet.toList()
+            val remainingBudget = (targetCount - anchors.size).coerceAtLeast(0)
+
+            // 统计各锚点间隙的内部点数，按比例分配合并桶数量
+            var totalInteriorPoints = 0
+            for (k in 0 until anchors.size - 1) {
+                val spanCount = anchors[k + 1] - anchors[k] - 1
+                if (spanCount > 0) totalInteriorPoints += spanCount
+            }
+            if (totalInteriorPoints <= 0 || remainingBudget == 0) {
+                return anchors.map { samples[it] }
+            }
+
+            val result = ArrayList<PowerDischargePoint>(targetCount)
+            for (k in 0 until anchors.size) {
+                val anchorIdx = anchors[k]
+                result.add(samples[anchorIdx])
+                if (k == anchors.size - 1) break
+
+                val nextAnchorIdx = anchors[k + 1]
+                val startInner = anchorIdx + 1
+                val endInner = nextAnchorIdx - 1
+                if (startInner > endInner) continue
+
+                val innerCount = endInner - startInner + 1
+                val allocatedBuckets = ((remainingBudget.toDouble() * innerCount) / totalInteriorPoints.toDouble())
+                    .toInt()
+                    .coerceIn(0, innerCount)
+                if (allocatedBuckets <= 0) continue
+
+                for (b in 0 until allocatedBuckets) {
+                    val bStart = startInner + ((b.toLong() * innerCount) / allocatedBuckets).toInt()
+                    val bEnd = (startInner + (((b + 1).toLong() * innerCount) / allocatedBuckets).toInt() - 1)
+                        .coerceIn(bStart, endInner)
+                    result.add(buildAverageBucketPoint(samples, bStart, bEnd))
+                }
+            }
+            return result
+        }
+
+        /**
+         * 将连续同质子桶 `[startIdx .. endIdx]` 内的采样点合成为一个时间加权均值代表点，
+         * 保证电荷与能量梯形积分在抽稀前后严格无偏守恒。
+         *
+         * @param samples 原始采样点序列
+         * @param startIdx 桶起始索引（含）
+         * @param endIdx 桶结束索引（含）
+         * @return 积分守恒型代表点 [PowerDischargePoint]
+         */
+        private fun buildAverageBucketPoint(
+            samples: List<PowerDischargePoint>,
+            startIdx: Int,
+            endIdx: Int
+        ): PowerDischargePoint {
+            if (startIdx >= endIdx) return samples[startIdx]
+            val midIdx = (startIdx + endIdx) / 2
+            val template = samples[midIdx]
+
+            var weightSum = 0.0
+            var curMaWeighted = 0.0
+            var curMaWeightSum = 0.0
+            var voltWeighted = 0.0
+            var tempWeighted = 0.0
+            var powerWeighted = 0.0
+
+            for (i in startIdx..endIdx) {
+                val s = samples[i]
+                val leftDt = if (i > 0) (s.timestamp - samples[i - 1].timestamp).coerceIn(1L, 60_000L) else 0L
+                val rightDt = if (i < samples.size - 1) (samples[i + 1].timestamp - s.timestamp).coerceIn(1L, 60_000L) else 0L
+                val w = when {
+                    leftDt > 0L && rightDt > 0L -> (leftDt + rightDt) / 2.0
+                    leftDt > 0L -> leftDt.toDouble()
+                    rightDt > 0L -> rightDt.toDouble()
+                    else -> 1.0
+                }
+
+                weightSum += w
+                voltWeighted += s.voltageVolts * w
+                tempWeighted += s.temperature * w
+                powerWeighted += s.powerWatts * w
+                val ma = s.dischargeCurrentMa
+                if (ma != null && ma.isFinite() && ma > 0.0) {
+                    curMaWeighted += ma * w
+                    curMaWeightSum += w
+                }
+            }
+
+            val meanVolt = if (weightSum > 0.0) (voltWeighted / weightSum).toFloat() else template.voltageVolts
+            val meanTemp = if (weightSum > 0.0) (tempWeighted / weightSum).toFloat() else template.temperature
+            val meanPower = if (weightSum > 0.0) (powerWeighted / weightSum).toFloat() else template.powerWatts
+            val meanCurMa = if (curMaWeightSum > 0.0 && curMaWeightSum >= weightSum * 0.5) {
+                curMaWeighted / curMaWeightSum
+            } else {
+                template.dischargeCurrentMa
+            }
+            val meanCurUa = meanCurMa?.let { ma ->
+                val rawSign = if ((template.batteryCurrentUa ?: -1) < 0) -1 else 1
+                (ma * 1000.0 * rawSign).toInt()
+            } ?: template.batteryCurrentUa
+
+            return template.copy(
+                voltageVolts = meanVolt,
+                temperature = meanTemp,
+                powerWatts = meanPower,
+                dischargeCurrentMa = meanCurMa,
+                batteryCurrentUa = meanCurUa
+            )
+        }
     }
 
     private val prefs = context.getSharedPreferences("power_stats_prefs", Context.MODE_PRIVATE)
@@ -3231,6 +3401,7 @@ class PowerUsageManager private constructor(private val context: Context) {
      * @param initialTemp 起始温度（摄氏度 ℃）
      * @param initialPower 起始放电功耗（瓦特 W）
      * @param isScreenOn 起始屏幕状态
+     * @param initialHwSample 可选的拔电瞬间底层硬件采样快照（用于锚定初始电流、极性与硬件库仑计读数）
      */
     @Synchronized
     fun resetDischargeRealtimeSamples(
@@ -3239,7 +3410,8 @@ class PowerUsageManager private constructor(private val context: Context) {
         initialVoltage: Float,
         initialTemp: Float,
         initialPower: Float = 0f,
-        isScreenOn: Boolean = true
+        isScreenOn: Boolean = true,
+        initialHwSample: SysfsBatterySampler.HardwareSample? = null
     ) {
         isDischargeSamplesLoaded = true
         dischargeRealtimeSamples.clear()
@@ -3276,6 +3448,9 @@ class PowerUsageManager private constructor(private val context: Context) {
         lastKernelSleepDrainMah = 0f
         lastKernelAwakeDrainMah = 0f
 
+        val hwCurMa = initialHwSample?.currentMa?.takeIf { it > 0f }?.toDouble()
+        val hasMeasuredCur = hwCurMa != null && hwCurMa > 0.0
+        val initCounterUah = initialHwSample?.chargeCounterUah ?: SysfsBatterySampler.readValidChargeCounterUah(context)
         val firstPoint = PowerDischargePoint(
             timestamp = timestamp,
             elapsedHours = 0f,
@@ -3285,7 +3460,15 @@ class PowerUsageManager private constructor(private val context: Context) {
             powerWatts = initialPower.coerceAtLeast(0f),
             activeAppIcons = emptyList(),
             isScreenOn = isScreenOn,
-            activeAppNames = emptyList()
+            activeAppNames = emptyList(),
+            batteryCurrentUa = initialHwSample?.rawCurrentUa,
+            currentAvgUa = initialHwSample?.rawCurrentAvgUa,
+            currentSource = initialHwSample?.currentSource ?: CurrentSource.UNKNOWN,
+            currentPolarity = initialHwSample?.currentPolarity ?: CurrentPolarity.UNKNOWN,
+            dischargeCurrentMa = hwCurMa,
+            currentMeasured = hasMeasuredCur,
+            provenance = if (hasMeasuredCur) DischargeDataProvenance.MEASURED_BATTERY_CURRENT else DischargeDataProvenance.UNKNOWN,
+            chargeCounterUah = initCounterUah
         )
         dischargeRealtimeSamples.add(firstPoint)
         saveDischargeSamplesToPrefsAsync()
@@ -3334,6 +3517,7 @@ class PowerUsageManager private constructor(private val context: Context) {
                 if (p.currentPolarity != CurrentPolarity.UNKNOWN) sb.append(",\"pol\":\"").append(p.currentPolarity.name).append("\"")
                 if (p.currentMeasured) sb.append(",\"meas\":true")
                 if (p.provenance != DischargeDataProvenance.UNKNOWN) sb.append(",\"prov\":\"").append(p.provenance.name).append("\"")
+                if (p.chargeCounterUah != null && p.chargeCounterUah > 0L) sb.append(",\"cc\":").append(p.chargeCounterUah)
                 if (!p.packageName.isNullOrEmpty()) {
                     sb.append(",\"pkg\":\"").append(p.packageName.replace("\\", "\\\\").replace("\"", "\\\"")).append("\"")
                 }
@@ -3494,6 +3678,9 @@ class PowerUsageManager private constructor(private val context: Context) {
                     val prov = DischargeDataProvenance.values().firstOrNull { it.name == provStr } ?:
                         if (rawCurMa != null && rawCurMa > 0.0) DischargeDataProvenance.MEASURED_BATTERY_CURRENT else DischargeDataProvenance.LEGACY_ESTIMATED_POWER
                     val isMeasured = obj.optBoolean("meas", prov == DischargeDataProvenance.MEASURED_BATTERY_CURRENT)
+                    val rawCounter = if (obj.has("cc") && !obj.isNull("cc")) {
+                        obj.optLong("cc", 0L).takeIf { it > 0L }
+                    } else null
 
                     dischargeRealtimeSamples.add(
                         PowerDischargePoint(
@@ -3511,7 +3698,8 @@ class PowerUsageManager private constructor(private val context: Context) {
                             currentPolarity = pol,
                             dischargeCurrentMa = rawCurMa?.takeIf { it.isFinite() && it > 0.0 },
                             currentMeasured = isMeasured,
-                            provenance = prov
+                            provenance = prov,
+                            chargeCounterUah = rawCounter
                         )
                     )
                 }
@@ -3580,27 +3768,9 @@ class PowerUsageManager private constructor(private val context: Context) {
                     val powerDbHelper = PowerUsageDbHelper.getInstance(context)
                     val runningRecord = powerDbHelper.getRunningDischargeRecord()
                     if (runningRecord != null) {
-                        // 1. 若采样点为空，从数据库草稿中保存的 trendPointsJson 恢复
+                        // 1. 若采样点为空，从数据库草稿中保存的 trendPointsJson 完整恢复（保留电流与库仑计字段）
                         if (dischargeRealtimeSamples.isEmpty() && !runningRecord.trendPointsJson.isNullOrEmpty()) {
-                            try {
-                                val jsonArray = org.json.JSONArray(runningRecord.trendPointsJson)
-                                for (i in 0 until jsonArray.length()) {
-                                    val obj = jsonArray.getJSONObject(i)
-                                    val pkgName = obj.optString("pkg").takeIf { it.isNotEmpty() }
-                                    dischargeRealtimeSamples.add(
-                                        PowerDischargePoint(
-                                            timestamp = obj.optLong("ts", 0L),
-                                            elapsedHours = obj.optDouble("elapsed", 0.0).toFloat(),
-                                            batteryLevel = obj.optInt("lvl", runningRecord.levelPercent),
-                                            voltageVolts = obj.optDouble("volt", runningRecord.voltageVolts.toDouble()).toFloat(),
-                                            temperature = obj.optDouble("temp", runningRecord.temperature.toDouble()).toFloat(),
-                                            powerWatts = obj.optDouble("pwr", runningRecord.avgPowerWatts.toDouble()).toFloat(),
-                                            isScreenOn = obj.optBoolean("screenOn", false),
-                                            packageName = pkgName
-                                        )
-                                    )
-                                }
-                            } catch (_: Exception) {}
+                            dischargeRealtimeSamples.addAll(runningRecord.parseTrendPointsList())
                         }
                         // 2. 若累加器为 0，从草稿的已统计能量和时长无缝恢复累加器与基准值
                         val recOffMs = runningRecord.screenOffAwakeDurationMs + runningRecord.screenOffDeepSleepDurationMs
@@ -3739,7 +3909,7 @@ class PowerUsageManager private constructor(private val context: Context) {
         resetDischargeTempPoints(now, status.temperature)
         val initHwSample = SysfsBatterySampler.sampleHardwareDischarge(context, status.voltageVolts, status.temperature)
         val initPower = initHwSample?.powerWatts ?: 0f
-        resetDischargeRealtimeSamples(now, unplugLevel, status.voltageVolts, status.temperature, initPower, true)
+        resetDischargeRealtimeSamples(now, unplugLevel, status.voltageVolts, status.temperature, initPower, true, initHwSample)
         localScreenOffAwakeDurationMs = 0L
         localScreenOffDeepSleepDurationMs = 0L
         localScreenOffAwakeCount = 0
@@ -3936,11 +4106,34 @@ class PowerUsageManager private constructor(private val context: Context) {
      */
     @Synchronized
     fun onPowerConnected(timestamp: Long = System.currentTimeMillis()): PowerUsageRecord? {
+        // 0. 闭合补齐插电边界瞬时快照（含硬件库仑计电荷读数，防止长时息屏后插电缺口丢失终点 Counter）
+        ensureDischargeSamplesLoaded()
+        val lastSample = dischargeRealtimeSamples.lastOrNull()
+        val endCounterUah = SysfsBatterySampler.readValidChargeCounterUah(context)
+        if (lastSample != null && ((timestamp - lastSample.timestamp) > 2_000L || lastSample.chargeCounterUah == null) && endCounterUah != null) {
+            val endStatus = getCurrentBatteryStatus()
+            val startTs = dischargeRealtimeSamples.firstOrNull()?.timestamp ?: timestamp
+            dischargeRealtimeSamples.add(
+                PowerDischargePoint(
+                    timestamp = maxOf(timestamp, lastSample.timestamp + 1L),
+                    elapsedHours = ((maxOf(timestamp, lastSample.timestamp + 1L) - startTs).coerceAtLeast(0L)) / 3600000f,
+                    batteryLevel = endStatus.levelPercent,
+                    voltageVolts = endStatus.voltageVolts,
+                    temperature = endStatus.temperature,
+                    powerWatts = 0f,
+                    isScreenOn = false,
+                    provenance = DischargeDataProvenance.UNKNOWN,
+                    chargeCounterUah = endCounterUah
+                )
+            )
+        }
+        val rawSamplesSnapshot = dischargeRealtimeSamples.toList()
+
         // 1. 归档上一个放电周期的耗电账本快照（若满足非充电真实放电条件则完结归档）
         val record = archiveDischargeSession(timestamp)
         if (record != null) {
             try {
-                BatteryCapacityManager.getInstance(context).onDischargeSessionArchived(record)
+                BatteryCapacityManager.getInstance(context).onDischargeSessionArchived(record, rawSamplesSnapshot)
             } catch (e: Exception) {
                 e.printStackTrace()
             }
@@ -7278,7 +7471,8 @@ class PowerUsageManager private constructor(private val context: Context) {
                         currentPolarity = s.currentPolarity,
                         dischargeCurrentMa = s.dischargeCurrentMa,
                         currentMeasured = s.currentMeasured,
-                        provenance = s.provenance
+                        provenance = s.provenance,
+                        chargeCounterUah = s.chargeCounterUah
                     )
                 )
             }
@@ -7316,7 +7510,8 @@ class PowerUsageManager private constructor(private val context: Context) {
                         activeAppIcons = endIcons,
                         isScreenOn = isInteractive,
                         activeAppNames = endNames,
-                        packageName = endPkg
+                        packageName = endPkg,
+                        chargeCounterUah = SysfsBatterySampler.readValidChargeCounterUah(context)
                     )
                 )
             }
@@ -7529,7 +7724,7 @@ class PowerUsageManager private constructor(private val context: Context) {
             resetDischargeTempPoints(now, curStatus.temperature)
             val initHwSample = SysfsBatterySampler.sampleHardwareDischarge(context, curStatus.voltageVolts, curStatus.temperature)
             val initPower = initHwSample?.powerWatts ?: 0f
-            resetDischargeRealtimeSamples(now, curStatus.levelPercent, curStatus.voltageVolts, curStatus.temperature, initPower, true)
+            resetDischargeRealtimeSamples(now, curStatus.levelPercent, curStatus.voltageVolts, curStatus.temperature, initPower, true, initHwSample)
 
             editor.putLong(PREF_KEY_LAST_UNPLUG_TIME, now)
                 .putInt(PREF_KEY_LAST_UNPLUG_LEVEL, curStatus.levelPercent.coerceIn(0, 100))

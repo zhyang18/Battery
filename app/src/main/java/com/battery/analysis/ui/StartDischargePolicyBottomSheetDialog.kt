@@ -24,7 +24,7 @@ import com.google.android.material.button.MaterialButton
 /**
  * 放电样本起始 SOC 政策选择底部抽屉弹窗（StartDischargePolicyBottomSheetDialog）。
  * 遵循技术评审铁律：起始电量政策与门限必须严格显式化与可配置，
- * 默认要求满电起步（≥95%）以大幅抑制浅放电分母放大与测量噪声。
+ * 默认支持任意电量起步（ANY_SOC），兼顾日常碎片化放电学习捕获率与物理精度。
  */
 class StartDischargePolicyBottomSheetDialog : BottomSheetDialogFragment() {
 
@@ -154,12 +154,12 @@ class StartDischargePolicyBottomSheetDialog : BottomSheetDialogFragment() {
     )
 
     private val policyOptions = listOf(
+        PolicyOptionItem(StartDischargePolicy.ANY_SOC, 0, R.string.start_discharge_policy_opt_any, R.string.start_discharge_policy_desc_any),
         PolicyOptionItem(StartDischargePolicy.START_FROM_100_FULL, 95, R.string.start_discharge_policy_opt_95, R.string.start_discharge_policy_desc_95),
         PolicyOptionItem(StartDischargePolicy.START_FROM_100_FULL, 90, R.string.start_discharge_policy_opt_90, R.string.start_discharge_policy_desc_90),
         PolicyOptionItem(StartDischargePolicy.START_FROM_100_FULL, 85, R.string.start_discharge_policy_opt_85, R.string.start_discharge_policy_desc_85),
         PolicyOptionItem(StartDischargePolicy.START_FROM_100_FULL, 50, R.string.start_discharge_policy_opt_50, R.string.start_discharge_policy_desc_50),
-        PolicyOptionItem(StartDischargePolicy.START_FROM_100_FULL, 30, R.string.start_discharge_policy_opt_30, R.string.start_discharge_policy_desc_30),
-        PolicyOptionItem(StartDischargePolicy.ANY_SOC, 0, R.string.start_discharge_policy_opt_any, R.string.start_discharge_policy_desc_any)
+        PolicyOptionItem(StartDischargePolicy.START_FROM_100_FULL, 30, R.string.start_discharge_policy_opt_30, R.string.start_discharge_policy_desc_30)
     )
 
     private class PolicyOptionAdapter(

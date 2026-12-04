@@ -18,6 +18,7 @@ import androidx.viewpager2.widget.ViewPager2
 import com.battery.analysis.R
 import com.battery.analysis.db.CapacityCandidateDbHelper
 import com.battery.analysis.domain.capacity.model.DataPurityCondition
+import com.battery.analysis.domain.capacity.model.DischargeEvidenceSource
 import com.battery.analysis.domain.capacity.model.StartDischargeCondition
 import com.battery.analysis.domain.capacity.model.StartDischargePolicy
 import com.battery.analysis.manager.BatteryCapacityManager
@@ -335,20 +336,25 @@ class CapacitySessionListBottomSheetDialog : BottomSheetDialogFragment() {
     private fun isCandidateEligible(candidate: CapacityCandidate): Boolean {
         if (candidate.isExcluded || candidate.fccObservedMah <= 0.0) return false
         if (candidate.socSpanPercent < currentThreshold) return false
-        if (candidate.sessionType == CandidateSessionType.DISCHARGE) {
-            if (!currentStartCondition.isSatisfied(candidate.startSoc)) return false
-            val coveragePercent = candidate.qualityScore * 100.0
-            if (coveragePercent < currentPurityCondition.minMeasuredCoveragePercent) return false
+        val coveragePercent = candidate.qualityScore * 100.0
+        if (coveragePercent < currentPurityCondition.minMeasuredCoveragePercent) return false
+        if (candidate.sessionType == CandidateSessionType.DISCHARGE && !currentStartCondition.isSatisfied(candidate.startSoc)) {
+            return false
         }
         return true
     }
 
     /**
      * 将候选样本数据按分类（全部、充电、放电）及当前门限过滤状态分发至 ViewPager2 的各个子页面，并同步更新副标题统计和 Tab 数量。
+     * 分通道独立执行最近 N 条窗口截取，与 [BatteryCapacityManager] 估算逻辑严格保持一致。
      */
     private fun applyDataToPages() {
         val eligibleCandidates = allCandidates.filter { isCandidateEligible(it) }
-        val includedIds = (if (currentCountLimit > 0) eligibleCandidates.take(currentCountLimit) else eligibleCandidates).map { it.id }.toSet()
+        val eligibleCharge = eligibleCandidates.filter { it.sessionType == CandidateSessionType.CHARGE }
+        val eligibleDischarge = eligibleCandidates.filter { it.sessionType == CandidateSessionType.DISCHARGE }
+        val selectedCharge = if (currentCountLimit > 0) eligibleCharge.take(currentCountLimit) else eligibleCharge
+        val selectedDischarge = if (currentCountLimit > 0) eligibleDischarge.take(currentCountLimit) else eligibleDischarge
+        val includedIds = (selectedCharge + selectedDischarge).map { it.id }.toSet()
 
         val filteredCandidates = if (isOnlyMeetsThreshold) {
             allCandidates.filter { isCandidateEligible(it) }
@@ -378,7 +384,9 @@ class CapacitySessionListBottomSheetDialog : BottomSheetDialogFragment() {
             StartDischargePolicy.ANY_SOC -> "任意起步"
         }
         val purityDesc = "纯度≥${currentPurityCondition.minMeasuredCoveragePercent.toInt()}%"
-        val limitDesc = if (currentCountLimit > 0 && validCount > currentCountLimit) "纳入最新 ${currentCountLimit} 条 · " else ""
+        val limitDesc = if (currentCountLimit > 0 && (eligibleCharge.size > currentCountLimit || eligibleDischarge.size > currentCountLimit)) {
+            "分通道最新 ${currentCountLimit} 条 · "
+        } else ""
         subtitle?.text = "共 $totalCount 次 · $validCount 次达标 (${limitDesc}跨度>${currentThreshold}% · $startPolicyDesc · $purityDesc) ⚙️"
 
         val tabAll = view?.findViewById<TextView>(R.id.tab_session_all)
@@ -386,14 +394,8 @@ class CapacitySessionListBottomSheetDialog : BottomSheetDialogFragment() {
         val tabDischarge = view?.findViewById<TextView>(R.id.tab_session_discharge)
         val layoutTabs = view?.findViewById<View>(R.id.layout_session_tabs)
 
-        if (dischargeList.isEmpty()) {
-            layoutTabs?.visibility = View.GONE
-            viewPager?.isUserInputEnabled = false
-            viewPager?.setCurrentItem(0, false)
-        } else {
-            layoutTabs?.visibility = View.VISIBLE
-            viewPager?.isUserInputEnabled = true
-        }
+        layoutTabs?.visibility = View.VISIBLE
+        viewPager?.isUserInputEnabled = true
 
         tabAll?.text = getString(R.string.capacity_session_tab_all_format, filteredCandidates.size)
         tabCharge?.text = getString(R.string.capacity_session_tab_charge_format, chargeList.size)
@@ -842,7 +844,7 @@ class CapacitySessionListBottomSheetDialog : BottomSheetDialogFragment() {
             // 3. 状态标签与排除说明
             val meetsThreshold = item.socSpanPercent >= threshold
             val meetsStartPolicy = item.sessionType != CandidateSessionType.DISCHARGE || startCondition.isSatisfied(item.startSoc)
-            val meetsPurity = item.sessionType != CandidateSessionType.DISCHARGE || (item.qualityScore * 100.0 >= purityCondition.minMeasuredCoveragePercent)
+            val meetsPurity = item.qualityScore * 100.0 >= purityCondition.minMeasuredCoveragePercent
             val isWithinWindow = includedCandidateIds.contains(item.id)
             when {
                 item.isExcluded -> {
@@ -896,9 +898,17 @@ class CapacitySessionListBottomSheetDialog : BottomSheetDialogFragment() {
                 holder.tvFcc.text = fccStr
             }
 
-            // 6. 测定净电量
+            // 6. 测定净电量及物理证据来源标识
             val netPrefix = if (isCharge) holder.itemView.context.getString(R.string.capacity_session_net_charge) else holder.itemView.context.getString(R.string.capacity_session_net_discharge)
-            holder.tvNetCharge.text = "$netPrefix: ${String.format(Locale.getDefault(), "%.0f mAh", item.netBatteryChargeMah)}"
+            val evidenceTag = if (!isCharge && item.dischargeEvidenceSource.isNotEmpty()) {
+                when (item.dischargeEvidenceSource) {
+                    DischargeEvidenceSource.HARDWARE_COUNTER.name -> " · 硬件库仑计"
+                    DischargeEvidenceSource.FULL_CONTINUOUS_INTEGRAL.name -> " · 连续积分"
+                    DischargeEvidenceSource.SCREEN_ON_SUBSEGMENTS.name -> " · 亮屏子段"
+                    else -> ""
+                }
+            } else ""
+            holder.tvNetCharge.text = "$netPrefix: ${String.format(Locale.getDefault(), "%.0f mAh", item.netBatteryChargeMah)}$evidenceTag"
 
             // 7. 时长
             val durMin = (item.durationMs / 60000L).coerceAtLeast(1L)

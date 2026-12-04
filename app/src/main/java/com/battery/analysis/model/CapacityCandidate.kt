@@ -30,6 +30,10 @@ enum class CandidateSessionType {
  * @property qualityScore 本次样本的综合质检评分（0.0 至 1.0）
  * @property isExcluded 是否被质检过滤器或离群点算法排除
  * @property exclusionReason 被排除的具体原因说明（若有效则为空）
+ * @property counterConsistency 硬件库仑计一致性状态标识
+ * @property algorithmVersion 生成该样本的算法版本号
+ * @property dataSchemaVersion 持久化数据结构版本号
+ * @property dischargeEvidenceSource 放电样本物理证据来源标识（如 HARDWARE_COUNTER / FULL_CONTINUOUS_INTEGRAL / SCREEN_ON_SUBSEGMENTS）
  */
 data class CapacityCandidate(
     val id: Long,
@@ -60,7 +64,8 @@ data class CapacityCandidate(
     val effectiveEndTimestamp: Long = 0L,
     val counterConsistency: String = "UNAVAILABLE",
     val algorithmVersion: String = "FCC-v1.2",
-    val dataSchemaVersion: Int = 3
+    val dataSchemaVersion: Int = 3,
+    val dischargeEvidenceSource: String = ""
 ) {
     /**
      * 获取归一化电量变化跨度比例 Δz（0.0 至 1.0）。

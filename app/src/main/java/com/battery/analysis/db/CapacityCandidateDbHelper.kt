@@ -18,7 +18,7 @@ class CapacityCandidateDbHelper private constructor(context: Context) :
 
     companion object {
         private const val DATABASE_NAME = "battery_capacity_candidates.db"
-        private const val DATABASE_VERSION = 3
+        private const val DATABASE_VERSION = 4
         private const val TABLE_NAME = "capacity_candidates"
 
         private const val COL_ID = "id"
@@ -49,7 +49,8 @@ class CapacityCandidateDbHelper private constructor(context: Context) :
         private const val COL_EFFECTIVE_END_TIME = "effective_end_time"
         private const val COL_COUNTER_CONSISTENCY = "counter_consistency"
         private const val COL_ALGORITHM_VERSION = "algorithm_version"
-        private const val COL_DATA_SCHEMA_VERSION = "data_schema_version" 
+        private const val COL_DATA_SCHEMA_VERSION = "data_schema_version"
+        private const val COL_DISCHARGE_EVIDENCE_SOURCE = "discharge_evidence_source"
 
         @Volatile
         private var instance: CapacityCandidateDbHelper? = null
@@ -103,7 +104,8 @@ class CapacityCandidateDbHelper private constructor(context: Context) :
                 $COL_EFFECTIVE_END_TIME INTEGER NOT NULL DEFAULT 0,
                 $COL_COUNTER_CONSISTENCY TEXT NOT NULL DEFAULT 'UNAVAILABLE',
                 $COL_ALGORITHM_VERSION TEXT NOT NULL DEFAULT 'FCC-v1.2',
-                $COL_DATA_SCHEMA_VERSION INTEGER NOT NULL DEFAULT 3
+                $COL_DATA_SCHEMA_VERSION INTEGER NOT NULL DEFAULT 3,
+                $COL_DISCHARGE_EVIDENCE_SOURCE TEXT NOT NULL DEFAULT ''
             )
         """.trimIndent()
         db.execSQL(createSql)
@@ -139,6 +141,13 @@ class CapacityCandidateDbHelper private constructor(context: Context) :
                 db.execSQL("ALTER TABLE $TABLE_NAME ADD COLUMN $COL_COUNTER_CONSISTENCY TEXT NOT NULL DEFAULT 'UNAVAILABLE'")
                 db.execSQL("ALTER TABLE $TABLE_NAME ADD COLUMN $COL_ALGORITHM_VERSION TEXT NOT NULL DEFAULT 'FCC-v1.2'")
                 db.execSQL("ALTER TABLE $TABLE_NAME ADD COLUMN $COL_DATA_SCHEMA_VERSION INTEGER NOT NULL DEFAULT 3")
+            } catch (e: Exception) {
+                e.printStackTrace()
+            }
+        }
+        if (oldVersion < 4) {
+            try {
+                db.execSQL("ALTER TABLE $TABLE_NAME ADD COLUMN $COL_DISCHARGE_EVIDENCE_SOURCE TEXT NOT NULL DEFAULT ''")
             } catch (e: Exception) {
                 e.printStackTrace()
             }
@@ -185,6 +194,7 @@ class CapacityCandidateDbHelper private constructor(context: Context) :
                 put(COL_COUNTER_CONSISTENCY, candidate.counterConsistency)
                 put(COL_ALGORITHM_VERSION, candidate.algorithmVersion)
                 put(COL_DATA_SCHEMA_VERSION, candidate.dataSchemaVersion)
+                put(COL_DISCHARGE_EVIDENCE_SOURCE, candidate.dischargeEvidenceSource)
             }
             db.insertWithOnConflict(TABLE_NAME, null, values, SQLiteDatabase.CONFLICT_REPLACE)
         } catch (e: Exception) {
@@ -242,6 +252,7 @@ class CapacityCandidateDbHelper private constructor(context: Context) :
                 val idxConsistency = c.getColumnIndex(COL_COUNTER_CONSISTENCY)
                 val idxAlgVer = c.getColumnIndex(COL_ALGORITHM_VERSION)
                 val idxSchemaVer = c.getColumnIndex(COL_DATA_SCHEMA_VERSION)
+                val idxEvidenceSrc = c.getColumnIndex(COL_DISCHARGE_EVIDENCE_SOURCE)
 
                 while (c.moveToNext()) {
                     val typeStr = c.getString(idxType)
@@ -264,6 +275,7 @@ class CapacityCandidateDbHelper private constructor(context: Context) :
                     val consistencyStr = if (idxConsistency >= 0 && !c.isNull(idxConsistency)) c.getString(idxConsistency) else "UNAVAILABLE"
                     val algVer = if (idxAlgVer >= 0 && !c.isNull(idxAlgVer)) c.getString(idxAlgVer) else "FCC-v1.2"
                     val schemaVer = if (idxSchemaVer >= 0 && !c.isNull(idxSchemaVer)) c.getInt(idxSchemaVer) else 3
+                    val evidenceSrc = if (idxEvidenceSrc >= 0 && !c.isNull(idxEvidenceSrc)) c.getString(idxEvidenceSrc) else ""
 
                     list.add(
                         CapacityCandidate(
@@ -295,7 +307,8 @@ class CapacityCandidateDbHelper private constructor(context: Context) :
                             effectiveEndTimestamp = effEndT,
                             counterConsistency = consistencyStr,
                             algorithmVersion = algVer,
-                            dataSchemaVersion = schemaVer
+                            dataSchemaVersion = schemaVer,
+                            dischargeEvidenceSource = evidenceSrc
                         )
                     )
                 }

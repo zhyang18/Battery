@@ -36,6 +36,7 @@ import com.battery.analysis.domain.capacity.model.CounterConsistency
 import com.battery.analysis.domain.capacity.model.CounterQuality
 import com.battery.analysis.domain.capacity.model.DischargeConditionSample
 import com.battery.analysis.domain.capacity.model.DischargeCutoffPolicy
+import com.battery.analysis.domain.capacity.model.DischargeEvidenceSource
 import com.battery.analysis.domain.capacity.model.DischargeLoadBand
 import com.battery.analysis.domain.capacity.model.DischargeOperatingCondition
 import com.battery.analysis.domain.capacity.model.DischargeQuality
@@ -173,47 +174,38 @@ class CapacityDomainTest {
     }
 
     /**
-     * 验证放电容量估计器的主账本权威物理能量锚定机制。
-     * 当采样点序列因长待机休眠唤醒电流过大导致裸梯形积分虚假膨胀（如积分出 8017 mAh）时，
-     * 传入主账本权威核算的真实物理放电量（5533.2 mAh，对应能量 21.30 Wh），
-     * 候选样本的净放电量必须准确锚定为权威真值，推算满充容量 FCC 严谨收敛至 6014 mAh，彻底消除 8714 mAh 虚高。
+     * 验证放电容量估计器在全周期无断层物理采样下执行纯物理库仑微积分（轨道 B1），彻底脱离软件账本缩放。
      */
     @Test
-    fun testDischargeCapacityEstimator_authoritativeLedgerAnchoring_eliminatesInflation() {
+    fun testDischargeCapacityEstimator_fullContinuousIntegral_withoutSoftwareLedgerCoupling() {
         val samples = mutableListOf<CapacitySample>()
-        // 构造 100% -> 8% (ΔSOC = 0.92) 的放电采样序列
-        // 模拟息屏待机长间隙唤醒采样失真：裸采样点电流偏高，导致未校准积分量异常偏大
+        // 构造 95% -> 45% (ΔSOC = 0.50) 的连续物理放电采样序列：1.5A * 2h = 3000 mAh -> FCC = 6000 mAh
         for (sec in 0..7200 step 60) {
             val progress = sec / 7200.0
             samples.add(
                 CapacitySample(
                     timestampMs = sec * 1000L,
-                    socFraction = 1.0 - progress * 0.92,
-                    currentAmp = 1.5, // 偏高电流导致裸积分大幅膨胀
+                    socFraction = 0.95 - progress * 0.50,
+                    currentAmp = 1.5,
                     voltageVolt = 3.85,
-                    temperatureC = 25.0
+                    temperatureC = 25.0,
+                    isScreenOn = true
                 )
             )
         }
 
-        val authDischargedMah = 5533.2
-        val authEnergyWh = 21.30
-
         val candidate = DischargeCapacityEstimator.buildCandidate(
             sessionId = "session_honor500pro",
             samples = samples,
-            startSoc = 1.0,
-            endSoc = 0.08,
-            isDualCell = false,
-            authoritativeDischargedMah = authDischargedMah,
-            authoritativeEnergyWh = authEnergyWh
+            startSoc = 0.95,
+            endSoc = 0.45,
+            isDualCell = false
         )
 
         assertFalse("合格放电会话不应被拒绝: ${candidate.exclusionReason}", candidate.isExcluded)
-        // 验证净放电量严格受主账本权威核算量（5533.2 mAh）锚定守护，绝不膨胀至 8017 mAh
-        assertEquals(5533.2, candidate.chargeMah, 50.0)
-        // 验证推算容量 FCC 严谨收敛至真实物理容量约 6014 mAh (5533.2 / 0.92)，绝不虚高至 8714 mAh
-        assertEquals(6014.0, candidate.fccObservedMah, 60.0)
+        assertEquals(DischargeEvidenceSource.FULL_CONTINUOUS_INTEGRAL, candidate.evidenceSource)
+        assertEquals(3000.0, candidate.chargeMah, 20.0)
+        assertEquals(6000.0, candidate.fccObservedMah, 40.0)
         assertTrue("推算容量方差必须有效", candidate.varianceMah2 > 0.0)
     }
 
@@ -379,107 +371,116 @@ class CapacityDomainTest {
     }
 
     /**
-     * 测试 20 段 SOC 能量曲线在传入权威主账本真实能量时的去噪对齐能力。
-     * 模拟原始采样因待机长间隔唤醒存在 1.8x 虚高积分（如原始积分 37 Wh），
-     * 传入权威真实能量 20.79 Wh 时，分箱应自动按比例对齐，消除待机漂移并恢复物理真实。
+     * 测试 20 段 SOC 能量曲线在亮息屏混合序列中严格剔除息屏间隔、且不依赖外部软件缩放的纯物理独立性。
      */
     @Test
-    fun testSocEnergyCurveLearner_authoritativeEnergyAnchoring() {
+    fun testSocEnergyCurveLearner_screenOffIntervalsExcludedWithoutSoftwareScaling() {
         val learner = SocEnergyCurveLearner()
+        val samples = mutableListOf<CapacitySample>()
 
-        // 模拟放电覆盖 5%~95% (共 18 个完整分箱实测，覆盖率 90%)
-        // 原始电流采样虚高：9.72A 导致 1 小时内原始积分为 37.42 Wh
-        val inflatedSamples = mutableListOf<CapacitySample>()
-        for (i in 0..180) {
-            val soc = 0.95 - (i / 180.0) * 0.90
-            inflatedSamples.add(
+        // 1. 亮屏区间 1：80% -> 75% (20s * 30 = 600s = 1/6h，1.8A * 4.0V => Q = 300 mAh, E = 1.20 Wh)
+        for (i in 0..30) {
+            samples.add(
                 CapacitySample(
                     timestampMs = i * 20_000L,
-                    socFraction = soc,
-                    currentAmp = 9.72,
-                    voltageVolt = 3.85,
-                    temperatureC = 25.0
+                    socFraction = 0.80 - (i / 30.0) * 0.05,
+                    currentAmp = 1.8,
+                    voltageVolt = 4.0,
+                    temperatureC = 26.0,
+                    isScreenOn = true
                 )
             )
         }
 
-        // 传入权威真实能量 20.79 Wh（对应 6000mAh 电池 90% 消耗）
-        learner.absorbDischargeSession(
-            samples = inflatedSamples,
-            authoritativeEnergyWh = 20.79,
-            authoritativeChargeMah = 5400.0
-        )
+        // 2. 息屏待机区间：75% -> 65%，模拟息屏唤醒出现极高虚假尖峰电流 9.0A（必须被跳过！）
+        for (i in 1..20) {
+            samples.add(
+                CapacitySample(
+                    timestampMs = 600_000L + i * 30_000L,
+                    socFraction = 0.75 - (i / 20.0) * 0.10,
+                    currentAmp = 9.0,
+                    voltageVolt = 3.9,
+                    temperatureC = 24.0,
+                    isScreenOn = false
+                )
+            )
+        }
 
-        // 验证全局总观测能量守恒（严格对齐 20.79 Wh，消除 37.42 Wh 虚高膨胀）
-        assertEquals(20.79, learner.getEnergyCapacityResult().totalObservedEnergyWh, 0.5)
+        // 3. 亮屏区间 2：65% -> 60% (600s, 1.8A * 3.8V => Q = 300 mAh, E = 1.14 Wh)
+        val baseTs = 1_200_000L
+        for (i in 0..30) {
+            samples.add(
+                CapacitySample(
+                    timestampMs = baseTs + i * 20_000L,
+                    socFraction = 0.65 - (i / 30.0) * 0.05,
+                    currentAmp = 1.8,
+                    voltageVolt = 3.8,
+                    temperatureC = 26.0,
+                    isScreenOn = true
+                )
+            )
+        }
 
-        // 验证 18 个实测分箱归一化做功总和严格对齐到 ~20.79 Wh
-        val measuredBins = learner.getEnergyBins().filter { it.status == BinLearningStatus.MEASURED }
-        assertEquals(18, measuredBins.size)
-        val normalizedMeasuredSum = measuredBins.sumOf { it.measuredEnergyWh }
-        assertEquals(20.79, normalizedMeasuredSum, 0.5)
+        learner.absorbDischargeSession(samples)
 
-        // 外推满电能量应为 20.79 / 0.90 = 23.1 Wh（杜绝未对齐前的 41.5 Wh 异常大值）
-        val (fullE, _) = learner.estimateFullEnergyWh(minCoverageRatio = 0.80)
-        assertNotNull(fullE)
-        assertEquals(23.1, fullE!!, 0.6)
+        val bins = learner.getEnergyBins()
+        // 仅亮屏分箱 75%~80% (idx 15) 与 60%~65% (idx 12) 应学满实测，息屏跨越的 idx 13/14 保持未学习
+        assertEquals(BinLearningStatus.MEASURED, bins[15].status)
+        assertEquals(BinLearningStatus.MEASURED, bins[12].status)
+        assertEquals(BinLearningStatus.UNLEARNED, bins[13].status)
+        assertEquals(BinLearningStatus.UNLEARNED, bins[14].status)
+
+        assertEquals(1.20, bins[15].energyWh, 0.05)
+        assertEquals(1.14, bins[12].energyWh, 0.05)
+        assertEquals(2.34, learner.getEnergyCapacityResult().totalObservedEnergyWh, 0.08)
     }
 
     /**
-     * 测试 20 段 SOC 能量曲线基于放电主容量 FCC_Q 真实物理真值锚定与抗膨胀闭环。
-     * 模拟用户手机实测工况（FCC_Q = 5941 mAh，SOH_Q = 74.3%，设计 8000 mAh · 30.8 Wh）：
-     * 18 个实测分箱（覆盖率 90%）在实测端电压（3.33V ~ 4.34V）驱动下，
-     * 每个分箱物理做功应严格处于 0.98 ~ 1.29 Wh，全域外推满电能量应为 ~22.9 Wh（SOH_E ≈ 74.4%），
-     * 坚决根除未锚定时虚高的 32 Wh 多或 41.14 Wh。
+     * 测试 20 段 SOC 能量曲线完全脱离 FCC_Q 独立核算真实物理分箱做功与全域覆盖外推。
+     * 模拟 18 个实测分箱（5%~95%，覆盖率 90%），基于实测电流 (1.5A) × 端电压 (4.34V -> 3.33V)
+     * 真实物理积分总计 5400 mAh（对应 ~20.71 Wh），验证推算满电能量 FCC_E 严谨自洽且绝不被外部参数覆写。
      */
     @Test
-    fun testSocEnergyCurveLearner_fccQGroundTruthAnchoringAndExtrapolation() {
+    fun testSocEnergyCurveLearner_energyCurveIndependentFromFccQ() {
         val learner = SocEnergyCurveLearner()
 
-        // 模拟 18 个分箱（5%~95%），放电端电压从 4.34V 递减至 3.33V
+        // 模拟 18 个分箱（5%~95%），1.5A 持续 3.6 小时 (12960s, 每 20s 一点) -> 5400 mAh / 90% = 6000 mAh
         val samples = mutableListOf<CapacitySample>()
-        for (i in 0..180) {
-            val progress = i / 180.0
+        val totalSteps = 648
+        for (i in 0..totalSteps) {
+            val progress = i / totalSteps.toDouble()
             val soc = 0.95 - progress * 0.90
-            // 真实物理电压：高段 4.34V 跌落至低段 3.33V
             val volt = 4.34 - progress * (4.34 - 3.33)
             samples.add(
                 CapacitySample(
                     timestampMs = i * 20_000L,
                     socFraction = soc,
-                    currentAmp = 5.0, // 假设存在长待机唤醒电流毛刺
+                    currentAmp = 1.5,
                     voltageVolt = volt,
-                    temperatureC = 28.0
+                    temperatureC = 28.0,
+                    isScreenOn = true
                 )
             )
         }
 
-        // 吸收会话
         learner.absorbDischargeSession(samples)
 
-        val fccQ = 5941.0 // 用户手机当前收敛的放电主容量真值
-        val bins = learner.getEnergyBins(fccQ).filter { it.status == BinLearningStatus.MEASURED }
+        val bins = learner.getEnergyBins().filter { it.status == BinLearningStatus.MEASURED }
         assertEquals(18, bins.size)
 
-        // 验证每个分箱做功均处于合理的物理区间 (0.95 Wh ~ 1.35 Wh)，绝无 2.4Wh ~ 3.0Wh 膨胀
+        // 验证每个分箱由物理 I×V 积分出的真实能量均在 0.98 ~ 1.35 Wh 区间
         for (b in bins) {
-            assertTrue("分箱 ${b.binIndex} 做功 ${b.energyWh} 应 >= 0.90 Wh", b.energyWh >= 0.90)
+            assertTrue("分箱 ${b.binIndex} 做功 ${b.energyWh} 应 >= 0.95 Wh", b.energyWh >= 0.95)
             assertTrue("分箱 ${b.binIndex} 做功 ${b.energyWh} 应 <= 1.35 Wh", b.energyWh <= 1.35)
         }
 
-        // 验证基于 FCC_Q 锚定后的满充能量推算值（门限 80%）
-        val (fullEWh, _) = learner.estimateFullEnergyWh(fccQMah = fccQ, minCoverageRatio = 0.80)
+        // 外推满电能量应严格处于 22.5 Wh ~ 23.6 Wh 之间（5.4Ah * 3.835V / 0.90 ≈ 23.01 Wh）
+        val (fullEWh, _) = learner.estimateFullEnergyWh(minCoverageRatio = 0.80)
         assertNotNull(fullEWh)
-        // 满充能量应严格在 22.5 Wh ~ 23.3 Wh 之间（对齐 30.8 Wh 设计规格下的 74.3% SOH）
-        assertTrue("推算满电能量 $fullEWh 应在 22.5~23.3 Wh 之间，杜绝 32Wh+", fullEWh!! in 22.5..23.3)
-
-        val designWh = 30.8
-        val sohE = (fullEWh / designWh) * 100.0
-        // 能量健康度 SOH_E 应在 73.0% ~ 75.5% 之间，与 SOH_Q (74.3%) 完美吻合
-        assertTrue("SOH_E $sohE% 应与 SOH_Q 74.3% 自洽对齐", sohE in 73.0..75.5)
+        assertTrue("推算满电能量 $fullEWh 应在 22.5~23.6 Wh 之间", fullEWh!! in 22.5..23.6)
 
         // 当门限设为 100%（实际覆盖 90% 未达门限）时，必须如实返回 null，绝不虚构
-        val (fullE100, _) = learner.estimateFullEnergyWh(fccQMah = fccQ, minCoverageRatio = 1.00)
+        val (fullE100, _) = learner.estimateFullEnergyWh(minCoverageRatio = 1.00)
         assertNull("覆盖率 90% 未达到 100% 门限时必须如实返回 null", fullE100)
     }
 
@@ -2178,8 +2179,8 @@ class CapacityDomainTest {
         assertNotNull(unified.channelConflictPercent)
         assertTrue("分歧度应超过 20%", unified.channelConflictPercent!! > 20.0)
 
-        // 遵循最新仲裁准则：无历史确认值时主输出为 null，绝不让 8165 mAh 冒充真值
-        assertNull("严重分歧且无历史确认值时主容量必须为 null", unified.fccQMah)
+        // 冻结双通道加权融合，且无历史基准时回退输出有效放电主通道估计（绝不陷入空白），同时保留分歧告警
+        assertEquals(8165.0, unified.fccQMah ?: 0.0, 0.1)
         assertEquals(8165.0, unified.dischargeChannel?.fccQMah ?: 0.0, 0.1)
         assertEquals(6277.0, unified.chargeChannel?.fccQMah ?: 0.0, 0.1)
     }
@@ -2375,10 +2376,10 @@ class CapacityDomainTest {
     }
 
     /**
-     * P2 核心测试 6：无历史确认值且两通道分歧时，系统绝不把放电通道当成绝对真值，主输出如实为 null。
+     * P2 核心测试 6：无历史确认值且两通道分歧时，冻结双通道加权融合并回退展示有效放电主通道估计，防止可用容量空白。
      */
     @Test
-    fun testP2_disagreementDoesNotPromoteDischargeAsGroundTruth() {
+    fun testP2_disagreementOutputsValidDischargeChannelWhenNoHistory() {
         val energyLearner = SocEnergyCurveLearner()
 
         val candidates = listOf(
@@ -2396,9 +2397,8 @@ class CapacityDomainTest {
 
         assertEquals(LearningMaturity.DISAGREEMENT, unified.maturity)
         assertTrue(unified.isFusionFrozen)
-        // 核心规范：绝不拿 8165.0 当作绝对真值冒充主输出，必须为 null
-        assertNull("无历史且分歧时，主输出 fccQMah 必须为 null", unified.fccQMah)
-        assertNull("主输出不确定度必须为 null", unified.fccQUncertaintyMah)
+        assertEquals("无历史基线且发生分歧时，应冻结加权并回退显示有效放电主通道", 8165.0, unified.fccQMah ?: 0.0, 0.1)
+        assertNotNull("分歧回退主通道时不确定度不得为 null", unified.fccQUncertaintyMah)
     }
 
     /**
@@ -5834,5 +5834,280 @@ class CapacityDomainTest {
         // 若按旧绝对方差 (1/Q^2) 融合，2500 会因 (6377/2500)^2 = 6.5x 权重把均值拉低至 ~3018 mAh；
         // 修复为无量纲相对精度 WLS 后，相同 SOC 跨度权重均等，融合值约 4438.5 mAh（绝不向低值倾斜）。
         assertEquals(4438.5, fused.estimatedFccMah!!, 5.0)
+    }
+
+    /**
+     * 回归测试（FCC-v2.0 轨道 A）：验证包含 8 小时息屏休眠断层、无连续亮屏电流但具备单调硬件库仑计读数时，
+     * 放电估计器通过硬件 CHARGE_COUNTER 全周期差分准确学习，不再误报 0 条样本。
+     */
+    @Test
+    fun testDischargeCapacityEstimator_trackA_hardwareCounterRescuesLongSleepSession() {
+        val t0 = 1_700_000_000_000L
+        val samples = listOf(
+            CapacitySample(
+                timestampMs = t0,
+                socFraction = 0.90,
+                currentAmp = null,
+                voltageVolt = 4.10,
+                temperatureC = 26.0,
+                isScreenOn = true,
+                chargeCounterUah = 7_200_000L
+            ),
+            // 中间经过 8 小时息屏休眠断层（无物理电流采样点，仅硬件 Counter 持续递减）
+            CapacitySample(
+                timestampMs = t0 + 8 * 3600_000L,
+                socFraction = 0.65,
+                currentAmp = null,
+                voltageVolt = 3.85,
+                temperatureC = 24.0,
+                isScreenOn = false,
+                chargeCounterUah = 5_700_000L
+            ),
+            CapacitySample(
+                timestampMs = t0 + 9 * 3600_000L,
+                socFraction = 0.40,
+                currentAmp = null,
+                voltageVolt = 3.65,
+                temperatureC = 25.0,
+                isScreenOn = true,
+                chargeCounterUah = 4_200_000L
+            )
+        )
+
+        val candidate = DischargeCapacityEstimator.buildCandidate(
+            sessionId = "track_a_sleep_session",
+            samples = samples,
+            startSoc = 0.90,
+            endSoc = 0.40
+        )
+
+        assertFalse("轨道 A 硬件库仑计完整周期不应被排除: ${candidate.exclusionReason}", candidate.isExcluded)
+        assertEquals(DischargeEvidenceSource.HARDWARE_COUNTER, candidate.evidenceSource)
+        assertEquals(CounterConsistency.HARDWARE_ONLY, candidate.counterConsistency)
+        assertEquals(3000.0, candidate.chargeMah, 1.0)
+        assertEquals(6000.0, candidate.fccObservedMah, 5.0)
+        assertEquals(1.0, candidate.coverageRatio, 1e-6)
+    }
+
+    /**
+     * 回归测试（FCC-v2.0 轨道 B2）：验证硬件库仑计不可用且存在息屏长断层时，
+     * 仅提取连续亮屏子段并严格扣除息屏掉电比例（只以亮屏子段 SOC 变化之和作为分母）。
+     */
+    @Test
+    fun testDischargeCapacityEstimator_trackB2_screenOnSubSegmentsExcludesScreenOffDeltaSoc() {
+        val samples = mutableListOf<CapacitySample>()
+        var ts = 1_700_100_000_000L
+
+        // 亮屏子段 1：90% -> 80%（10% 跨度，600s，3.6A -> 600 mAh -> 真值 6000 mAh）
+        for (i in 0..20) {
+            samples.add(
+                CapacitySample(
+                    timestampMs = ts,
+                    socFraction = 0.90 - (i / 20.0) * 0.10,
+                    currentAmp = 3.6,
+                    voltageVolt = 4.05,
+                    temperatureC = 27.0,
+                    isScreenOn = true
+                )
+            )
+            ts += 30_000L
+        }
+
+        // 中间息屏断层 3 小时，掉了 20% 电量（80% -> 60%），电流缺失
+        ts += 3 * 3600_000L
+        samples.add(
+            CapacitySample(
+                timestampMs = ts,
+                socFraction = 0.70,
+                currentAmp = null,
+                voltageVolt = 3.90,
+                temperatureC = 23.0,
+                isScreenOn = false
+            )
+        )
+        ts += 1800_000L
+
+        // 亮屏子段 2：60% -> 50%（10% 跨度，600s，3.6A -> 600 mAh）
+        for (i in 0..20) {
+            samples.add(
+                CapacitySample(
+                    timestampMs = ts,
+                    socFraction = 0.60 - (i / 20.0) * 0.10,
+                    currentAmp = 3.6,
+                    voltageVolt = 3.75,
+                    temperatureC = 28.0,
+                    isScreenOn = true
+                )
+            )
+            ts += 30_000L
+        }
+
+        val candidate = DischargeCapacityEstimator.buildCandidate(
+            sessionId = "track_b2_subsegments",
+            samples = samples,
+            startSoc = 0.90,
+            endSoc = 0.50
+        )
+
+        assertFalse("轨道 B2 合格亮屏子段累计跨度 20% 不应被排除: ${candidate.exclusionReason}", candidate.isExcluded)
+        assertEquals(DischargeEvidenceSource.SCREEN_ON_SUBSEGMENTS, candidate.evidenceSource)
+        // 分子严格为 600 + 600 = 1200 mAh，分母严格仅为 0.10 + 0.10 = 0.20（绝不混入息屏掉的 20% SOC！）
+        assertEquals(0.20, candidate.deltaSoc, 0.005)
+        assertEquals(1200.0, candidate.chargeMah, 10.0)
+        assertEquals(6000.0, candidate.fccObservedMah, 50.0)
+    }
+
+    /**
+     * 回归测试（FCC-v2.1）：验证 SOC 能量曲线严格隔离无掉电短亮屏（73%->73%）、前后悬停功耗，
+     * 且正确把 65%->64% 整点步进归入 [60%, 65%) 分箱，杜绝分母缺失导致 FCC_E 虚高至 52.70 Wh (171%)。
+     */
+    @Test
+    fun testSocEnergyCurveLearner_flatSocNoDropAndBoundariesEliminateInflation() {
+        val learner = SocEnergyCurveLearner()
+        val samples = mutableListOf<CapacitySample>()
+        var ts = 1_700_200_000_000L
+
+        // 1. 模拟三次无掉电短亮屏碎片（停留在 73%，每次 60 mAh，不触及 400 mAh 停滞门限）
+        for (visit in 0 until 3) {
+            for (s in 0..60) {
+                samples.add(
+                    CapacitySample(
+                        timestampMs = ts + s * 1000L,
+                        socFraction = 0.73,
+                        currentAmp = 3.6, // 60 mAh / visit
+                        voltageVolt = 3.90,
+                        temperatureC = 28.0,
+                        isScreenOn = true
+                    )
+                )
+            }
+            ts += 60_000L
+            // 中间插入息屏断点
+            samples.add(CapacitySample(timestampMs = ts + 5_000L, socFraction = 0.73, currentAmp = 0.05, voltageVolt = 3.95, temperatureC = 25.0, isScreenOn = false))
+            ts += 180_000L
+        }
+
+        // 2. 模拟真机连续亮屏放电经过 [60%, 65%) 分箱（真实电池 6600 mAh @ 3.85V => 每 1% 需 66 mAh，1.98A 耗时 120s）
+        // 包含进入段前在 65% 的 120s 前导悬停 + 连续经过 65->64->63->62->61->60 + 60% 后的 120s 尾部悬停
+        for (s in 0 until 120) {
+            samples.add(CapacitySample(ts + s * 1000L, 0.65, 1.98, 3.85, 29.0, isScreenOn = true))
+        }
+        ts += 120_000L
+        for (lvl in 64 downTo 60) {
+            // 到达整点 SOC 跳变点
+            samples.add(CapacitySample(ts, lvl / 100.0, 1.98, 3.85, 29.0, isScreenOn = true))
+            for (s in 1 until 120) {
+                samples.add(CapacitySample(ts + s * 1000L, lvl / 100.0, 1.98, 3.85, 29.0, isScreenOn = true))
+            }
+            ts += 120_000L
+        }
+
+        learner.absorbDischargeSession(samples)
+        val bins = learner.getEnergyBins()
+
+        // 验证三次无掉电 73%->73% 短亮屏绝不污染 Bin 14 (70%~75%)
+        assertEquals(BinLearningStatus.UNLEARNED, bins[14].status)
+        assertEquals(0.0, bins[14].measuredEnergyWh, 1e-6)
+
+        // 验证 Bin 12 (60%~65%) 准确学满（64->63->62->61->60 共 4% 实测跨度），无 171% 虚高，单箱能量严格等于 6.6Ah * 0.05 * 3.85V = 1.2705 Wh
+        val bin12 = bins[12]
+        assertEquals(BinLearningStatus.MEASURED, bin12.status)
+        assertEquals(4.0, bin12.measuredSpanPercent, 0.01)
+        assertEquals(1.2705, bin12.energyWh, 0.05)
+    }
+
+    /**
+     * 回归测试（FCC-v2.1）：验证轨道 B1 严格拒收混入息屏 75s 唤醒尖峰的混合周期并移交轨道 B2，
+     * 且轨道 B2 精准裁剪连续亮屏子段首尾的平稳悬停采样点，防止真实 6600mAh 被虚高到 10000+ mAh。
+     */
+    @Test
+    fun testDischargeCapacityEstimator_trackB1_rejectsScreenOffWakeSpikesAndRoutesToB2() {
+        val samples = mutableListOf<CapacitySample>()
+        var ts = 1_700_300_000_000L
+
+        // 亮屏子段 1：包含 180s 前导 91% 悬停 + 90% -> 80% 真实 6600mAh 放电 (1.98A * 120s per 1%) + 180s 尾部 80% 悬停
+        for (s in 0 until 180) {
+            samples.add(CapacitySample(ts + s * 1000L, 0.91, 1.98, 4.05, 29.0, isScreenOn = true))
+        }
+        ts += 180_000L
+        for (lvl in 90 downTo 80) {
+            for (s in 0 until 120) {
+                samples.add(CapacitySample(ts + s * 1000L, lvl / 100.0, 1.98, 4.05, 29.0, isScreenOn = true))
+            }
+            ts += 120_000L
+        }
+        for (s in 0 until 180) {
+            samples.add(CapacitySample(ts + s * 1000L, 0.80, 1.98, 4.00, 29.0, isScreenOn = true))
+        }
+        ts += 180_000L
+
+        // 息屏 0L 广播唤醒尖峰期：每 75 秒唤醒上报 1 个 950mA 脉冲点，从 80% 掉至 61%
+        for (lvl in 79 downTo 61) {
+            ts += 75_000L
+            samples.add(CapacitySample(ts, lvl / 100.0, 0.95, 3.88, 25.0, isScreenOn = false))
+        }
+        ts += 75_000L
+
+        // 亮屏子段 2：61% 前导悬停 + 60% -> 50% 真实 6600mAh 放电 + 50% 尾部悬停
+        for (s in 0 until 180) {
+            samples.add(CapacitySample(ts + s * 1000L, 0.61, 1.98, 3.78, 29.0, isScreenOn = true))
+        }
+        ts += 180_000L
+        for (lvl in 60 downTo 50) {
+            for (s in 0 until 120) {
+                samples.add(CapacitySample(ts + s * 1000L, lvl / 100.0, 1.98, 3.78, 29.0, isScreenOn = true))
+            }
+            ts += 120_000L
+        }
+        for (s in 0 until 180) {
+            samples.add(CapacitySample(ts + s * 1000L, 0.50, 1.98, 3.75, 29.0, isScreenOn = true))
+        }
+
+        val candidate = DischargeCapacityEstimator.buildCandidate(
+            sessionId = "reject_wake_spikes_route_b2",
+            samples = samples,
+            startSoc = 0.91,
+            endSoc = 0.50
+        )
+
+        assertFalse("混合息屏唤醒周期应通过纯亮屏子段成功构建而非报错排除: ${candidate.exclusionReason}", candidate.isExcluded)
+        assertEquals(DischargeEvidenceSource.SCREEN_ON_SUBSEGMENTS, candidate.evidenceSource)
+        // 验证轨道 B2 裁剪掉前后悬停与息屏脉冲后，估算容量无偏收敛至真实 6600 mAh 附近（误差 < 2%）
+        assertEquals(6600.0, candidate.fccObservedMah, 150.0)
+    }
+
+    /**
+     * 回归测试（FCC-v2.1）：验证历史“波峰优先”抽稀失真审计机制对偏高 20% 以上的样本准确拦截隔离。
+     */
+    @Test
+    fun testBatteryCapacityManager_detectsHistoricalPeakDownsampledDistortion() {
+        val baseTs = 1_700_400_000_000L
+        // 构建 1100 点抽稀轨迹，每次隔 10s，电流处于高尖峰 1.5A @ 4.0V => 积分约 18.3 Wh
+        val peakSamples = (0 until 1100).map { i ->
+            CapacitySample(
+                timestampMs = baseTs + i * 10_000L,
+                socFraction = 0.80 - (i / 1100.0) * 0.40,
+                currentAmp = 1.5,
+                voltageVolt = 4.0,
+                temperatureC = 28.0,
+                isScreenOn = true
+            )
+        }
+        // 未抽稀前 1Hz 累加器真实能耗只有 11.0 Wh -> 抽稀后积分超出 > 1.20x，判定失真
+        assertTrue(
+            com.battery.analysis.manager.BatteryCapacityManager.isPeakDownsampledDistorted(
+                recordScreenOnEnergyWh = 11.0f,
+                pointsCount = peakSamples.size,
+                samples = peakSamples
+            )
+        )
+        // 若未抽稀前 1Hz 能耗与抽稀后积分一致 (18.0 Wh vs 18.3 Wh)，不得误判隔离
+        assertFalse(
+            com.battery.analysis.manager.BatteryCapacityManager.isPeakDownsampledDistorted(
+                recordScreenOnEnergyWh = 18.0f,
+                pointsCount = peakSamples.size,
+                samples = peakSamples
+            )
+        )
     }
 }

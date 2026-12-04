@@ -1,6 +1,5 @@
 package com.battery.analysis.domain.capacity.estimator
 
-import com.battery.analysis.domain.capacity.integration.CoulombIntegrator
 import com.battery.analysis.domain.capacity.model.BinLearningStatus
 import com.battery.analysis.domain.capacity.model.CapacitySample
 import com.battery.analysis.domain.capacity.model.EnergyAllocationQuality
@@ -76,17 +75,14 @@ class SocEnergyCurveLearner {
         val endSoc: Double get() = (binIndex + 1) * BIN_WIDTH_PERCENT
 
         /**
-         * 转换为外部只读不可变的 [SocEnergyBinInfo] 实体。
+         * 将分箱可变状态转换为对外只读不可变实体 [SocEnergyBinInfo]。
          *
-         * @return 转换后的分箱只读不可变实体 [SocEnergyBinInfo]
-         */
-        /**
-         * 将分箱可变状态转换为对外只读实体 [SocEnergyBinInfo]。
+         * 严格基于当前分箱内部实际累计积分（真实 I×V 梯形积分）计算电荷与能量，
+         * 彻底独立于主充/放安时容量估计值 FCC_Q，确保 FCC_E 与 FCC_Q 物理双通道真正相互独立校验。
          *
-         * @param fccQMah 可选的当前全局放电收敛总电荷容量（单位：mAh），用于电化学第一性原理物理约束
          * @return 不可变的分箱物理度量信息实体 [SocEnergyBinInfo]
          */
-        fun toImmutable(fccQMah: Double? = null): SocEnergyBinInfo {
+        fun toImmutable(): SocEnergyBinInfo {
             val status = when {
                 measuredSpanPercent >= MIN_MEASURED_SPAN_PERCENT && measuredEnergyWh > 0.0 -> BinLearningStatus.MEASURED
                 measuredSpanPercent >= MIN_PARTIAL_SPAN_PERCENT && measuredEnergyWh > 0.0 -> BinLearningStatus.PARTIAL
@@ -96,12 +92,12 @@ class SocEnergyCurveLearner {
 
             val isLearned = (status == BinLearningStatus.MEASURED)
 
-            // 标准化归一到完整 5% SOC 分箱做功与电荷容量
-            val rawNormMeasuredWh = if (measuredSpanPercent > 0.0) {
+            // 标准化归一到完整 5% SOC 分箱做功与电荷容量（纯物理实测独立核算）
+            val normMeasuredWh = if (measuredSpanPercent > 0.0) {
                 (measuredEnergyWh / measuredSpanPercent) * BIN_WIDTH_PERCENT
             } else 0.0
 
-            val rawNormMeasuredMah = if (measuredSpanPercent > 0.0) {
+            val normMeasuredMah = if (measuredSpanPercent > 0.0) {
                 (measuredChargeMah / measuredSpanPercent) * BIN_WIDTH_PERCENT
             } else 0.0
 
@@ -123,18 +119,6 @@ class SocEnergyCurveLearner {
             val avgVolt = if (totalChargeForVolt > 0.0 && totalEnergyForVolt > 0.0) {
                 totalEnergyForVolt / (totalChargeForVolt / 1000.0)
             } else null
-
-            // 电化学物理锚定与抗采样漂移膨胀：
-            // 当主通道已高精度收敛并提供了电池真实物理容量 fccQMah（如 5941 mAh），
-            // 且本分箱已实测出端电压 avgVolt 时，5% 分箱的物理电荷量严格锚定到电池电荷份额 (fccQMah * 0.05)，做功严格对齐至 q_bin * avgVolt，
-            // 坚决杜绝息屏长间隔采样漂移和整机高功耗将分箱能量虚高膨胀至 2.4Wh ~ 3.0Wh
-            val (normMeasuredMah, normMeasuredWh) = if (fccQMah != null && fccQMah > 0.0 && avgVolt != null && avgVolt > 0.0 && isLearned) {
-                val qBin = (fccQMah / BIN_COUNT.toDouble())
-                val eBin = (qBin * avgVolt) / 1000.0
-                Pair(qBin, eBin)
-            } else {
-                Pair(rawNormMeasuredMah, rawNormMeasuredWh)
-            }
 
             // 综合显示值：纯实测优先，若无实测则呈现模型估算
             val displayEnergyWh = when (status) {
@@ -210,22 +194,15 @@ class SocEnergyCurveLearner {
     /**
      * 吸收一次完整放电会话的采样点序列，更新 20 段 SOC 能量曲线各分箱做功。
      *
-     * 遵循主账本权威真值锚定与无假数据铁律：
+     * 遵循物理独立学习与无假数据铁律：
      * 1. 若序列以 100% 满电平台启动，先进行 100% 平台与 99% 边界过渡段的物理隔离解耦；
-     * 2. 若传入了经双锚点微积分去噪核算的会话权威真实物理能量 [authoritativeEnergyWh]，
-     *    则扣除平台与过渡能量后，对有效放电区间的各分箱积分结果进行真实物理对齐缩放，
-     *    彻底消除息屏长间隔采样漂移和未经校准的电流毛刺对分箱实测能量的虚高膨胀（Standby Current Inflation）。
+     * 2. 严格基于连续高采样区间内的物理电流×电压梯形积分累积各 SOC 分箱能量，
+     *    不接受任何外部软件估算账本缩放，保证 FCC_E 独立性。
      *
      * @param samples 放电采样点序列
-     * @param authoritativeEnergyWh 会话主账本权威核算的真实物理总能耗（单位：Wh，可选）
-     * @param authoritativeChargeMah 会话主账本权威核算的真实物理总电荷（单位：mAh，可选）
      */
     @Synchronized
-    fun absorbDischargeSession(
-        samples: List<CapacitySample>,
-        authoritativeEnergyWh: Double? = null,
-        authoritativeChargeMah: Double? = null
-    ) {
+    fun absorbDischargeSession(samples: List<CapacitySample>) {
         if (samples.size < 2) return
 
         // 1. 若序列以 100% 满电平台启动，先进行解耦分离
@@ -260,73 +237,42 @@ class SocEnergyCurveLearner {
 
         if (effectiveSamples.size < 2) return
 
-        // 2. 核算有效放电区间的原始微积分做功与电荷
-        val rawEffectiveIntegrated = CoulombIntegrator.integrate(effectiveSamples)
-        val rawEffectiveWh = rawEffectiveIntegrated.energyWh
-        val rawEffectiveMah = rawEffectiveIntegrated.chargeMah
+        // 2. 累加 100% 满电平台与边界过渡区间的独立物理积分度量
+        topPlateauMah += plateauMah
+        topPlateauWh += plateauWh
+        this.transitionMah += transitionMah
+        this.transitionWh += transitionWh
 
-        val rawTotalSessionWh = plateauWh + transitionWh + rawEffectiveWh
-        val rawTotalSessionMah = plateauMah + transitionMah + rawEffectiveMah
+        // 计入全局已观测物理总账本（平台 + 过渡段）
+        totalObservedEnergyWh += (plateauWh + transitionWh)
+        totalObservedChargeMah += (plateauMah + transitionMah)
 
-        // 3. 计算全局统一的主账本物理能量对齐缩放因子（消除长待机息屏采样漂移导致的电流膨胀虚高）
-        val sessionEnergyScale = if (authoritativeEnergyWh != null && authoritativeEnergyWh > 0.0 && rawTotalSessionWh > 0.0) {
-            authoritativeEnergyWh / rawTotalSessionWh
-        } else 1.0
-
-        val sessionChargeScale = if (authoritativeChargeMah != null && authoritativeChargeMah > 0.0 && rawTotalSessionMah > 0.0) {
-            authoritativeChargeMah / rawTotalSessionMah
-        } else sessionEnergyScale
-
-        // 4. 对 100% 满电平台与边界过渡区间应用相同的权威真值尺度，彻底消除未对齐时的虚高膨胀
-        val scaledPlateauWh = plateauWh * sessionEnergyScale
-        val scaledPlateauMah = plateauMah * sessionChargeScale
-        val scaledTransitionWh = transitionWh * sessionEnergyScale
-        val scaledTransitionMah = transitionMah * sessionChargeScale
-
-        topPlateauMah += scaledPlateauMah
-        topPlateauWh += scaledPlateauWh
-        this.transitionMah += scaledTransitionMah
-        this.transitionWh += scaledTransitionWh
-
-        // 计入全局已观测物理总账本（平台 + 过渡段严格守恒）
-        totalObservedEnergyWh += (scaledPlateauWh + scaledTransitionWh)
-        totalObservedChargeMah += (scaledPlateauMah + scaledTransitionMah)
-
-        // 5. 计算供给有效分箱区间的权威对齐物理能量与电荷
-        val effectiveAuthWh = if (authoritativeEnergyWh != null && authoritativeEnergyWh > 0.0) {
-            rawEffectiveWh * sessionEnergyScale
-        } else null
-
-        val effectiveAuthMah = if (authoritativeChargeMah != null && authoritativeChargeMah > 0.0) {
-            rawEffectiveMah * sessionChargeScale
-        } else null
-
-        // 6. 针对有效放电区间执行证据隔离分配并进行权威对齐
+        // 3. 针对有效放电区间执行证据隔离分配
         absorbEffectiveDischargeSamples(
             samples = effectiveSamples,
-            stallThresholdMah = DEFAULT_STALL_CHARGE_THRESHOLD_MAH,
-            authoritativeEnergyWh = effectiveAuthWh,
-            authoritativeChargeMah = effectiveAuthMah
+            stallThresholdMah = DEFAULT_STALL_CHARGE_THRESHOLD_MAH
         )
     }
 
     /**
      * 对有效放电区间的采样点执行细粒度物理证据切分与分配。
      *
+     * 若序列中存在亮屏标识（混合亮息屏序列），自动跳过包含息屏采样点的区间，
+     * 确保能量曲线仅吸收连续亮屏高频采样的真实物理积分。
+     *
      * @param samples 有效放电采样序列（建议时间戳升序，放电电流 I > 0）
      * @param stallThresholdMah SOC 停滞异常电荷保护门限（单位：mAh，默认 400.0）
-     * @param authoritativeEnergyWh 有效放电区间权威核算能量（单位：Wh，可选）
-     * @param authoritativeChargeMah 有效放电区间权威核算电荷（单位：mAh，可选）
      * @return 跨区间分配质量评级 [EnergyAllocationQuality]
      */
     @Synchronized
     fun absorbEffectiveDischargeSamples(
         samples: List<CapacitySample>,
-        stallThresholdMah: Double = DEFAULT_STALL_CHARGE_THRESHOLD_MAH,
-        authoritativeEnergyWh: Double? = null,
-        authoritativeChargeMah: Double? = null
+        stallThresholdMah: Double = DEFAULT_STALL_CHARGE_THRESHOLD_MAH
     ): EnergyAllocationQuality {
         if (samples.size < 2) return EnergyAllocationQuality.NORMAL
+
+        // 若序列存在亮屏点，仅吸收双端均为亮屏的高频连续区间，隔离息屏长间隔与休眠漂移
+        val enforceScreenOnOnly = samples.any { it.isScreenOn }
 
         // 单会话局部累加器（路径一：直接实测）
         val sessionDirectCharge = DoubleArray(BIN_COUNT)
@@ -352,17 +298,48 @@ class SocEnergyCurveLearner {
         var currentStallSoc: Double? = null
         var quality = EnergyAllocationQuality.NORMAL
 
+        // 连续运行段内部状态机：仅在实测跨越整数 SOC 掉电跳变时闭合提交平稳区做功，
+        // 彻底根除零掉电短亮屏与首尾悬停时段持续抬高分箱能量分子却不增加跨度分母的膨胀漏洞。
+        var hasDroppedInRun = false
+        var sawLeadingFlatInRun = false
+        var pendingFlatQ = 0.0
+        var pendingFlatE = 0.0
+        var pendingFlatTempSum = 0.0
+        var pendingFlatTempDur = 0.0
+        var stagedStallQ = 0.0
+        var stagedStallE = 0.0
+        var stagedStallLoggedToUnresolved = false
+
+        fun resetRunState() {
+            hasDroppedInRun = false
+            sawLeadingFlatInRun = false
+            pendingFlatQ = 0.0
+            pendingFlatE = 0.0
+            pendingFlatTempSum = 0.0
+            pendingFlatTempDur = 0.0
+        }
+
         for (i in 0 until samples.size - 1) {
             val a = samples[i]
             val b = samples[i + 1]
 
+            if (enforceScreenOnOnly && !(a.isScreenOn && b.isScreenOn)) {
+                resetRunState()
+                continue
+            }
+
             val dt = (b.timestampMs - a.timestampMs) / 1000.0
-            if (dt <= 0.0 || dt > 60.0) continue // 超过 60 秒断层跳过梯形积分
+            if (dt <= 0.0 || dt > 60.0) {
+                resetRunState()
+                continue // 超过 60 秒断层跳过梯形积分并切断平稳累加段
+            }
 
             val currentA = a.currentAmp
             val currentB = b.currentAmp
-            if (currentA == null || currentB == null) continue
-            if (currentA <= 0.0 && currentB <= 0.0) continue
+            if (currentA == null || currentB == null || (currentA <= 0.0 && currentB <= 0.0)) {
+                resetRunState()
+                continue
+            }
 
             val avgI = (max(0.0, currentA) + max(0.0, currentB)) / 2.0
             val dQ = avgI * (dt / 3600.0) * 1000.0
@@ -377,39 +354,70 @@ class SocEnergyCurveLearner {
                 (vB * avgI) * (dt / 3600.0)
             } else 0.0
 
-            // 各分箱初值在此循环内累积，最终会话真实做功与电荷在下方统一缩放并累入总账本
-
-            val socA = a.socFraction?.times(100.0) ?: continue
-            val socB = b.socFraction?.times(100.0) ?: continue
+            val rawSocA = a.socFraction
+            val rawSocB = b.socFraction
+            if (rawSocA == null || rawSocB == null) {
+                resetRunState()
+                continue
+            }
+            val socA = rawSocA * 100.0
+            val socB = rawSocB * 100.0
 
             // 异常倒灌/回弹检查
             if (socB > socA + 0.05) {
                 quality = EnergyAllocationQuality.SOC_REGRESSION
+                resetRunState()
                 continue
             }
 
-            val binA = (socA / BIN_WIDTH_PERCENT).toInt().coerceIn(0, BIN_COUNT - 1)
+            // 修正分箱上限边界索引：如 65.0% -> 64.0% 完整发生在 [60%, 65%) 分箱 (bin = 12) 内
+            val binA = (((socA - 1e-6).coerceAtLeast(0.0)) / BIN_WIDTH_PERCENT).toInt().coerceIn(0, BIN_COUNT - 1)
             val binB = (socB / BIN_WIDTH_PERCENT).toInt().coerceIn(0, BIN_COUNT - 1)
 
             if (socA > socB) {
                 // 清零停滞监视器
                 stallAccumulatedMah = 0.0
                 currentStallSoc = null
+                stagedStallQ = 0.0
+                stagedStallE = 0.0
+                stagedStallLoggedToUnresolved = false
+
+                // 判断段内首个掉电沿之前是否存在未知已消耗分数的平稳悬停
+                if (!hasDroppedInRun) {
+                    hasDroppedInRun = true
+                    if (sawLeadingFlatInRun) {
+                        // 以本次首次掉电到达点作为精确整数起始锚点，丢弃此前未知初始余量期间的悬停电量
+                        pendingFlatQ = 0.0
+                        pendingFlatE = 0.0
+                        pendingFlatTempSum = 0.0
+                        pendingFlatTempDur = 0.0
+                        continue
+                    }
+                }
+
+                val commitQ = pendingFlatQ + dQ
+                val commitE = pendingFlatE + dE
+                val tA = a.temperatureC
+                val tB = b.temperatureC
+                val stepTempSum = if (tA != null && tB != null) ((tA + tB) / 2.0) * dt else 0.0
+                val stepTempDur = if (tA != null && tB != null) dt else 0.0
+                val commitTempSum = pendingFlatTempSum + stepTempSum
+                val commitTempDur = pendingFlatTempDur + stepTempDur
+
+                pendingFlatQ = 0.0
+                pendingFlatE = 0.0
+                pendingFlatTempSum = 0.0
+                pendingFlatTempDur = 0.0
 
                 // 判断是否在同一分箱内部（路径一：直接物理实测分配）
                 if (binA == binB) {
                     val deltaSoc = socA - socB
-                    sessionDirectCharge[binA] += dQ
-                    sessionDirectEnergy[binA] += dE
+                    sessionDirectCharge[binA] += commitQ
+                    sessionDirectEnergy[binA] += commitE
                     sessionDirectSpan[binA] += deltaSoc
                     sessionDirectCovered[binA] = true
-
-                    val tA = a.temperatureC
-                    val tB = b.temperatureC
-                    if (tA != null && tB != null) {
-                        sessionDirectTempSum[binA] += ((tA + tB) / 2.0) * dt
-                        sessionDirectTempDuration[binA] += dt
-                    }
+                    sessionDirectTempSum[binA] += commitTempSum
+                    sessionDirectTempDuration[binA] += commitTempDur
                 } else {
                     // 跨越了分箱边界（路径二：跨分箱切分估算）
                     val deltaSoc = socA - socB
@@ -425,43 +433,55 @@ class SocEnergyCurveLearner {
                         if (overlapHigh > overlapLow) {
                             val overlapSpan = overlapHigh - overlapLow
                             val ratio = overlapSpan / deltaSoc
-                            val allocatedQ = dQ * ratio
-                            val allocatedE = dE * ratio
+                            val allocatedQ = commitQ * ratio
+                            val allocatedE = commitE * ratio
 
                             // 明确记录为模型估算数据，绝不混入直接实测！
                             sessionEstimatedCharge[k] += allocatedQ
                             sessionEstimatedEnergy[k] += allocatedE
                             sessionEstimatedSpan[k] += overlapSpan
                             sessionEstimatedCovered[k] = true
-
-                            val tA = a.temperatureC
-                            val tB = b.temperatureC
-                            if (tA != null && tB != null) {
-                                sessionEstimatedTempSum[k] += ((tA + tB) / 2.0) * dt * ratio
-                                sessionEstimatedTempDuration[k] += dt * ratio
-                            }
+                            sessionEstimatedTempSum[k] += commitTempSum * ratio
+                            sessionEstimatedTempDuration[k] += commitTempDur * ratio
                         }
                     }
                 }
             } else {
                 // 情况：SOC 停滞不动 (socA == socB)
-                val targetBin = binA
+                val targetBin = (socA / BIN_WIDTH_PERCENT).toInt().coerceIn(0, BIN_COUNT - 1)
 
                 // 检查停滞放电电荷量
                 if (currentStallSoc == null || abs(currentStallSoc - socA) > 0.01) {
                     currentStallSoc = socA
                     stallAccumulatedMah = dQ
+                    stagedStallQ = dQ
+                    stagedStallE = dE
+                    stagedStallLoggedToUnresolved = false
                 } else {
                     stallAccumulatedMah += dQ
+                    stagedStallQ += dQ
+                    stagedStallE += dE
                 }
 
                 // 若同一单点 SOC 连续停滞放电超过门限（默认 400 mAh）：触发路径三 UNRESOLVED 保护
                 if (stallAccumulatedMah > stallThresholdMah) {
                     quality = EnergyAllocationQuality.UNRESOLVED_SOC_STALL
 
-                    // 遵循评审意见：保留实际库仑积分与能量积分，保存未决段，暂停分箱实测归档
-                    sessionUnresolvedCharge[targetBin] += dQ
-                    sessionUnresolvedEnergy[targetBin] += dE
+                    val addQ: Double
+                    val addE: Double
+                    if (!stagedStallLoggedToUnresolved) {
+                        // 首次触及停滞门限时将同单点前期暂存电量一并归入未决账户，保证全局观测总账本守恒
+                        addQ = stagedStallQ
+                        addE = stagedStallE
+                        stagedStallLoggedToUnresolved = true
+                    } else {
+                        addQ = dQ
+                        addE = dE
+                    }
+
+                    // 保留实际库仑积分与能量积分到未决段，绝不污染分箱实测分子
+                    sessionUnresolvedCharge[targetBin] += addQ
+                    sessionUnresolvedEnergy[targetBin] += addE
                     unresolvedSegments.add(
                         UnresolvedEnergySegment(
                             measuredEnergyWh = dE,
@@ -473,19 +493,28 @@ class SocEnergyCurveLearner {
                             reason = "SOC长期停滞放电超过门限(${stallThresholdMah}mAh)"
                         )
                     )
+                    // 同时清空可能暂存的平稳等待区
+                    pendingFlatQ = 0.0
+                    pendingFlatE = 0.0
+                    pendingFlatTempSum = 0.0
+                    pendingFlatTempDur = 0.0
                     continue
                 }
 
-                // 正常短时间读数停滞（放电 < 400 mAh）：属于该分箱内的直接做功
-                sessionDirectCharge[targetBin] += dQ
-                sessionDirectEnergy[targetBin] += dE
-                sessionDirectCovered[targetBin] = true
-
-                val tA = a.temperatureC
-                val tB = b.temperatureC
-                if (tA != null && tB != null) {
-                    sessionDirectTempSum[targetBin] += ((tA + tB) / 2.0) * dt
-                    sessionDirectTempDuration[targetBin] += dt
+                // 未触及停滞门限时：
+                // - 若尚未在本连续运行段见过第一次掉电沿，仅记录“存在前导悬停”，等待掉电沿确立真实起点；
+                // - 若已见过掉电沿，则暂存到平稳缓冲中，仅在连续到达下一次 SOC 掉电沿时才闭合提交，杜绝悬空分箱膨胀！
+                if (!hasDroppedInRun) {
+                    sawLeadingFlatInRun = true
+                } else {
+                    pendingFlatQ += dQ
+                    pendingFlatE += dE
+                    val tA = a.temperatureC
+                    val tB = b.temperatureC
+                    if (tA != null && tB != null) {
+                        pendingFlatTempSum += ((tA + tB) / 2.0) * dt
+                        pendingFlatTempDur += dt
+                    }
                 }
             }
         }
@@ -494,34 +523,9 @@ class SocEnergyCurveLearner {
         val rawSessionEnergyWh = sessionDirectEnergy.sum() + sessionEstimatedEnergy.sum() + sessionUnresolvedEnergy.sum()
         val rawSessionChargeMah = sessionDirectCharge.sum() + sessionEstimatedCharge.sum() + sessionUnresolvedCharge.sum()
 
-        // 物理主账本锚定与长待机采样漂移去噪对齐：
-        // 若提供了会话真实物理能耗（已扣减顶部平台与过渡段），则将各分箱积分值按比例对齐到权威真值，
-        // 彻底根除熄屏长间隔采样漂移和未经校准的电流毛刺对分箱实测能量的虚高膨胀（Standby Current Inflation）
-        val energyScale = if (authoritativeEnergyWh != null && authoritativeEnergyWh > 0.0 && rawSessionEnergyWh > 0.0) {
-            authoritativeEnergyWh / rawSessionEnergyWh
-        } else 1.0
-
-        val chargeScale = if (authoritativeChargeMah != null && authoritativeChargeMah > 0.0 && rawSessionChargeMah > 0.0) {
-            authoritativeChargeMah / rawSessionChargeMah
-        } else if (authoritativeEnergyWh != null && authoritativeEnergyWh > 0.0 && rawSessionChargeMah > 0.0) {
-            energyScale
-        } else 1.0
-
-        if (energyScale != 1.0 || chargeScale != 1.0) {
-            for (idx in 0 until BIN_COUNT) {
-                sessionDirectEnergy[idx] *= energyScale
-                sessionEstimatedEnergy[idx] *= energyScale
-                sessionUnresolvedEnergy[idx] *= energyScale
-
-                sessionDirectCharge[idx] *= chargeScale
-                sessionEstimatedCharge[idx] *= chargeScale
-                sessionUnresolvedCharge[idx] *= chargeScale
-            }
-        }
-
-        // 累入全局已观测物理总账本
-        totalObservedEnergyWh += (rawSessionEnergyWh * energyScale)
-        totalObservedChargeMah += (rawSessionChargeMah * chargeScale)
+        // 累入全局已观测物理总账本（纯物理积分累计，不做外部软件缩放）
+        totalObservedEnergyWh += rawSessionEnergyWh
+        totalObservedChargeMah += rawSessionChargeMah
 
         // 将本会话有效吸收的数据汇入全局模型
         for (idx in 0 until BIN_COUNT) {
@@ -558,14 +562,13 @@ class SocEnergyCurveLearner {
     }
 
     /**
-     * 获取当前 20 段 SOC 能量曲线全景快照。
+     * 获取当前 20 段 SOC 能量曲线全景快照（纯物理独立核算，不依赖 FCC_Q）。
      *
-     * @param fccQMah 可选的放电主通道物理总电荷容量（单位：mAh），用于电化学第一性原理电荷守恒约束
      * @return 包含 20 个分箱的只读不可变列表 [List<SocEnergyBinInfo>]
      */
     @Synchronized
-    fun getEnergyBins(fccQMah: Double? = null): List<SocEnergyBinInfo> {
-        return bins.map { it.toImmutable(fccQMah) }
+    fun getEnergyBins(): List<SocEnergyBinInfo> {
+        return bins.map { it.toImmutable() }
     }
 
     /**
@@ -582,25 +585,23 @@ class SocEnergyCurveLearner {
     }
 
     /**
-     * 估算全量滿充可用能量 FCC_E（单位：Wh）。
+     * 估算全量满充可用能量 FCC_E（单位：Wh）。
      *
      * 遵循技术评审规范与无假数据铁律：
-     * 1. 彻底废除 (unlearnedCount * avgWhPerLearnedBin) 等粗暴脑补；
+     * 1. 彻底废除 (unlearnedCount * avgWhPerLearnedBin) 等粗暴脑补，亦不再使用 FCC_Q 反推覆写实测能量；
      * 2. 当实测覆盖率达到设定门限（minCoverageRatio，默认 80%）时，
      *    基于已学满分箱的物理做功累加和与实测覆盖比例进行比例外推（E_full = E_learned / R_cov）；
      * 3. 测量不确定度随未覆盖区间的增大自适应放大（0.03 + (1 - R_cov) * 0.05）；
      * 4. 覆盖比例未达到门限时，如实返回 Pair(null, null)（表示学习中，严禁捏造虚假数据）。
      *
-     * @param fccQMah 可选的当前安时容量参考（用于电化学端电压加权能量核算）
      * @param minCoverageRatio 最小覆盖比例门限（0.0 ~ 1.0，默认 0.80 即 80% 覆盖率）
      * @return Pair(全量能量估算值 Wh, 不确定度 Wh)，未达到门限时返回 Pair(null, null)
      */
     @Synchronized
     fun estimateFullEnergyWh(
-        fccQMah: Double? = null,
         minCoverageRatio: Double = 0.80
     ): Pair<Double?, Double?> {
-        val snapshot = getEnergyBins(fccQMah)
+        val snapshot = getEnergyBins()
         val measuredBins = snapshot.filter { it.status == BinLearningStatus.MEASURED }
         val measuredCount = measuredBins.size
         val actualCoverage = measuredCount.toDouble() / BIN_COUNT.toDouble()

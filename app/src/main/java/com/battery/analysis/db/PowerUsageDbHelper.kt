@@ -1001,6 +1001,26 @@ class PowerUsageDbHelper private constructor(context: Context) :
                 val points = mutableListOf<PowerDischargePoint>()
                 for (i in 0 until len) {
                     val obj = jsonArray.getJSONObject(i)
+                    val rawCurUa = if (obj.has("cur_ua")) obj.optInt("cur_ua") else null
+                    val rawAvgUa = if (obj.has("cur_avg_ua")) obj.optInt("cur_avg_ua") else null
+                    val rawCurMa = if (obj.has("cur_ma")) obj.optDouble("cur_ma") else null
+                    val srcStr = obj.optString("src", "")
+                    val src = com.battery.analysis.model.CurrentSource.values().firstOrNull { it.name == srcStr }
+                        ?: com.battery.analysis.model.CurrentSource.UNKNOWN
+                    val polStr = obj.optString("pol", "")
+                    val pol = com.battery.analysis.model.CurrentPolarity.values().firstOrNull { it.name == polStr }
+                        ?: com.battery.analysis.model.CurrentPolarity.UNKNOWN
+                    val provStr = obj.optString("prov", "")
+                    val prov = com.battery.analysis.model.DischargeDataProvenance.values().firstOrNull { it.name == provStr }
+                        ?: if (rawCurMa != null && rawCurMa > 0.0) {
+                            com.battery.analysis.model.DischargeDataProvenance.MEASURED_BATTERY_CURRENT
+                        } else {
+                            com.battery.analysis.model.DischargeDataProvenance.UNKNOWN
+                        }
+                    val isMeasured = obj.optBoolean("meas", prov == com.battery.analysis.model.DischargeDataProvenance.MEASURED_BATTERY_CURRENT)
+                    val rawCounter = if (obj.has("cc") && !obj.isNull("cc")) {
+                        obj.optLong("cc", 0L).takeIf { it > 0L }
+                    } else null
                     points.add(
                         PowerDischargePoint(
                             timestamp = obj.optLong("ts", 0L),
@@ -1009,11 +1029,19 @@ class PowerUsageDbHelper private constructor(context: Context) :
                             voltageVolts = obj.optDouble("volt", 0.0).toFloat(),
                             temperature = obj.optDouble("temp", 0.0).toFloat(),
                             powerWatts = obj.optDouble("pwr", 0.0).toFloat(),
-                            isScreenOn = obj.optBoolean("screenOn", false)
+                            isScreenOn = obj.optBoolean("screenOn", false),
+                            batteryCurrentUa = rawCurUa,
+                            currentAvgUa = rawAvgUa,
+                            currentSource = src,
+                            currentPolarity = pol,
+                            dischargeCurrentMa = rawCurMa?.takeIf { it.isFinite() && it > 0.0 },
+                            currentMeasured = isMeasured,
+                            provenance = prov,
+                            chargeCounterUah = rawCounter
                         )
                     )
                 }
-                val sampled = PowerUsageManager.downsampleDischargeSamplesUniformly(points, targetCount = 1200)
+                val sampled = PowerUsageManager.downsampleDischargeSamplesForStorage(points, targetCount = 1200)
                 // 工业级严格硬上限保障：若极端工况跳变点极其密集导致保留点数仍超出 1200 点，
                 // 实施等距物理点锁定抽取，保证最终持久化点数绝对不超过 1200 点且首末点严格保留真实数据
                 val finalPoints = if (sampled.size > 1200) {
@@ -1037,6 +1065,14 @@ class PowerUsageDbHelper private constructor(context: Context) :
                         put("temp", pt.temperature.toDouble())
                         put("pwr", pt.powerWatts.toDouble())
                         put("screenOn", pt.isScreenOn)
+                        if (pt.batteryCurrentUa != null) put("cur_ua", pt.batteryCurrentUa)
+                        if (pt.currentAvgUa != null) put("cur_avg_ua", pt.currentAvgUa)
+                        if (pt.dischargeCurrentMa != null && pt.dischargeCurrentMa > 0.0) put("cur_ma", pt.dischargeCurrentMa)
+                        if (pt.currentSource != com.battery.analysis.model.CurrentSource.UNKNOWN) put("src", pt.currentSource.name)
+                        if (pt.currentPolarity != com.battery.analysis.model.CurrentPolarity.UNKNOWN) put("pol", pt.currentPolarity.name)
+                        if (pt.currentMeasured) put("meas", true)
+                        if (pt.provenance != com.battery.analysis.model.DischargeDataProvenance.UNKNOWN) put("prov", pt.provenance.name)
+                        if (pt.chargeCounterUah != null && pt.chargeCounterUah > 0L) put("cc", pt.chargeCounterUah)
                     }
                     outArray.put(obj)
                 }

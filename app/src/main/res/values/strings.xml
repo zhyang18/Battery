@@ -869,8 +869,8 @@
 
     <!-- 门限设置项副标题 -->
     <string name="capacity_thresh_desc_10">极速建模 · 容纳浅充浅放</string>
-    <string name="capacity_thresh_desc_15">日常均衡模式</string>
-    <string name="capacity_thresh_desc_20">推荐 · 精度与收敛最佳平衡</string>
+    <string name="capacity_thresh_desc_15">推荐 · 兼顾日常捕获率与统计收敛精度</string>
+    <string name="capacity_thresh_desc_20">均衡模式 · 精度与收敛平衡</string>
     <string name="capacity_thresh_desc_25">常态充放跨度</string>
     <string name="capacity_thresh_desc_30">高精度 · 减少量化离散</string>
     <string name="capacity_thresh_desc_40">深度自学习</string>
@@ -893,9 +893,9 @@
 
     <!-- 起始放电政策与数据纯度选择器 -->
     <string name="start_discharge_policy_picker_title">设置起始放电政策</string>
-    <string name="start_discharge_policy_picker_hint">设置放电样本准入起始电量政策，默认满电起步以抑制浅放电噪声</string>
+    <string name="start_discharge_policy_picker_hint">设置放电样本准入起始电量政策，默认不限起点（ANY_SOC）以提升真实放电样本捕获率</string>
     <string name="start_discharge_policy_opt_95">满电起步 (≥95%)</string>
-    <string name="start_discharge_policy_desc_95">推荐 · 抑制浅放测量噪声</string>
+    <string name="start_discharge_policy_desc_95">严格满电 · 抑制浅放起点偏差</string>
     <string name="start_discharge_policy_opt_90">满电起步 (≥90%)</string>
     <string name="start_discharge_policy_desc_90">宽松满电 · 包容 90%+ 拔线</string>
     <string name="start_discharge_policy_opt_85">高电量起步 (≥85%)</string>
@@ -904,8 +904,8 @@
     <string name="start_discharge_policy_desc_50">半程起步 · 包容中电量放电</string>
     <string name="start_discharge_policy_opt_30">低电量起步 (≥30%)</string>
     <string name="start_discharge_policy_desc_30">低门槛 · 纳入中低电量起步</string>
-    <string name="start_discharge_policy_opt_any">任意电量起步</string>
-    <string name="start_discharge_policy_desc_any">不限起点 · 全电量均可参与</string>
+    <string name="start_discharge_policy_opt_any">任意电量起步 (推荐)</string>
+    <string name="start_discharge_policy_desc_any">推荐 · 不限起点，全电量放电周期均可参与</string>
     <string name="toast_start_discharge_policy_updated">已更新起始放电政策为: %s</string>
 
     <string name="data_purity_picker_title">设置数据纯度门限</string>

@@ -66,6 +66,20 @@ enum class DischargeQuality {
 }
 
 /**
+ * 放电候选样本底层物理证据来源枚举。
+ */
+enum class DischargeEvidenceSource {
+    /** 全周期连续物理电流安时梯形微积分（无大采样断层） */
+    FULL_CONTINUOUS_INTEGRAL,
+    /** 硬件库仑计 CHARGE_COUNTER 全周期差分（兼容息屏深度休眠） */
+    HARDWARE_COUNTER,
+    /** 纯亮屏连续物理电流安时微积分（自动剥离息屏休眠断层） */
+    SCREEN_ON_SUBSEGMENTS,
+    /** 无有效物理依据或被质检排除 */
+    NONE
+}
+
+/**
  * 电量计硬件 CHARGE_COUNTER 交叉一致性检验结果枚举。
  */
 enum class CounterConsistency {
@@ -73,6 +87,8 @@ enum class CounterConsistency {
     AGREE,
     /** 相对偏差 > 5%，出现明显分歧 */
     DIVERGE,
+    /** 仅硬件库仑计独立度量（无连续积分对等印证） */
+    HARDWARE_ONLY,
     /** 设备硬件不支持或未上报 Counter 读数 */
     UNAVAILABLE,
     /** 会话期间 Counter 发生回绕、清零或数据无效 */
@@ -280,6 +296,11 @@ data class IntegratedSegment(
  * @property isExcluded 是否被质检过滤器或离群点算法排除
  * @property exclusionReason 被排除的具体原因说明
  * @property topPlateau 100% 满电顶部平台指标（若存在，放电通道专用）
+ * @property isEnergyExcluded 能量通道是否被排除
+ * @property energyExclusionReason 能量通道被排除原因
+ * @property fccEQuality 瓦时能量通道质量等级
+ * @property operatingCondition 工况特征剖面
+ * @property evidenceSource 放电物理证据来源 [DischargeEvidenceSource]
  */
 data class FccCandidateSample(
     val sessionId: String,
@@ -309,7 +330,8 @@ data class FccCandidateSample(
     val isEnergyExcluded: Boolean = false,
     val energyExclusionReason: String = "",
     val fccEQuality: DischargeQuality = DischargeQuality.LOW,
-    val operatingCondition: DischargeOperatingCondition? = null
+    val operatingCondition: DischargeOperatingCondition? = null,
+    val evidenceSource: DischargeEvidenceSource = DischargeEvidenceSource.NONE
 )
 
 /**

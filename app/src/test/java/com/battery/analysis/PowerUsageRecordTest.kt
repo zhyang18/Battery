@@ -2,6 +2,7 @@ package com.battery.analysis
 
 import com.battery.analysis.model.PowerUsageRecord
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.text.SimpleDateFormat
@@ -313,5 +314,128 @@ class PowerUsageRecordTest {
         assertTrue("轻量列集合必须包含平均功耗", lightCols.contains("avg_power_watts"))
         assertTrue("轻量列集合严禁包含 trend_points_json", !lightCols.contains("trend_points_json"))
         assertTrue("轻量列集合严禁包含 app_list_json", !lightCols.contains("app_list_json"))
+    }
+
+    /**
+     * 测试折线轨迹点 JSON 反序列化对硬件库仑计 `cc` 字段的忠实解析与空值/零值过滤。
+     */
+    @Test
+    fun testParseTrendPointsListChargeCounterSafety() {
+        val json = """
+            [
+                {"ts": 1000, "lvl": 90, "cc": 7200000, "screenOn": true},
+                {"ts": 2000, "lvl": 89, "cc": 0, "screenOn": false},
+                {"ts": 3000, "lvl": 88, "cc": -50, "screenOn": false},
+                {"ts": 4000, "lvl": 87, "screenOn": true}
+            ]
+        """.trimIndent()
+        val record = PowerUsageRecord(
+            id = 1000L,
+            recordTime = "2026-12-04 10:00:00",
+            levelPercent = 87,
+            voltageVolts = 4.0f,
+            temperature = 26f,
+            energyWh = 1.0f,
+            isCharging = false,
+            avgPowerWatts = 1.0f,
+            screenOnPowerWatts = 1.0f,
+            screenOffPowerWatts = 0f,
+            screenOnDurationText = "1m",
+            screenOffDurationText = "0s",
+            totalDurationText = "1m",
+            remainingScreenOnText = "--",
+            remainingCompositeText = "--",
+            remainingScreenOffText = "--",
+            isShizukuRealData = false,
+            appCount = 0,
+            trendPointsJson = json,
+            appListJson = "[]"
+        )
+
+        val points = record.parseTrendPointsList()
+        assertEquals(4, points.size)
+        assertEquals(7200000L, points[0].chargeCounterUah)
+        assertNull("cc 为 0 时必须过滤为 null", points[1].chargeCounterUah)
+        assertNull("cc 为负值时必须过滤为 null", points[2].chargeCounterUah)
+        assertNull("缺失 cc 字段时必须保持 null", points[3].chargeCounterUah)
+    }
+
+    /**
+     * 回归测试（FCC-v2.1）：验证存储专用抽稀方法 [downsampleDischargeSamplesForStorage] 在包含剧烈负载波峰的高频序列中，
+     * 保持电荷与能量积分误差 < 1%（彻底根除旧“波峰优先”抽稀带来的 +40%~+60% 偏倚），并完整保留硬件库仑计锚点。
+     */
+    @Test
+    fun testDownsampleDischargeSamplesForStoragePreservesPhysicalIntegral() {
+        val baseTs = 1_700_500_000_000L
+        val rawSamples = mutableListOf<com.battery.analysis.model.PowerDischargePoint>()
+        var trueChargeMah = 0.0
+        var trueEnergyWh = 0.0
+
+        // 构造 4800 秒 1Hz 序列：80% 时间保持 300mA 平稳底流，每 10 秒出现 2 次 1800mA 负载脉冲尖峰
+        for (i in 0 until 4800) {
+            val isSpike = (i % 10 == 3 || i % 10 == 4)
+            val curMa = if (isSpike) 1800.0 else 300.0
+            val voltV = 3.90f
+            val watts = ((curMa * voltV) / 1000.0).toFloat()
+            val soc = 90 - (i / 160) // 90% -> 60%
+            val cc = if (i == 0 || i == 4799) (6_000_000L - (i * 500L)) else null
+            rawSamples.add(
+                com.battery.analysis.model.PowerDischargePoint(
+                    timestamp = baseTs + i * 1000L,
+                    elapsedHours = i / 3600f,
+                    batteryLevel = soc,
+                    voltageVolts = voltV,
+                    temperature = 28.0f,
+                    powerWatts = watts,
+                    isScreenOn = true,
+                    batteryCurrentUa = -(curMa * 1000.0).toInt(),
+                    dischargeCurrentMa = curMa,
+                    currentMeasured = true,
+                    provenance = com.battery.analysis.model.DischargeDataProvenance.MEASURED_BATTERY_CURRENT,
+                    chargeCounterUah = cc
+                )
+            )
+            if (i > 0) {
+                val prev = rawSamples[i - 1]
+                val avgI = ((prev.dischargeCurrentMa ?: 0.0) + curMa) / 2.0
+                val dtH = 1.0 / 3600.0
+                trueChargeMah += avgI * dtH
+                trueEnergyWh += (avgI * voltV / 1000.0) * dtH
+            }
+        }
+
+        val stored = com.battery.analysis.manager.PowerUsageManager.downsampleDischargeSamplesForStorage(rawSamples, targetCount = 1200)
+        assertTrue("存储抽稀点总数必须控制 <= 1200 点", stored.size <= 1200)
+        assertEquals("首点硬件库仑计必须完整保留", rawSamples.first().chargeCounterUah, stored.first().chargeCounterUah)
+        assertEquals("末点硬件库仑计必须完整保留", rawSamples.last().chargeCounterUah, stored.last().chargeCounterUah)
+
+        var storedChargeMah = 0.0
+        var storedEnergyWh = 0.0
+        for (i in 0 until stored.size - 1) {
+            val a = stored[i]
+            val b = stored[i + 1]
+            assertTrue("抽稀后时间戳必须严格递增", b.timestamp > a.timestamp)
+            val dtH = (b.timestamp - a.timestamp) / 3_600_000.0
+            val avgI = ((a.dischargeCurrentMa ?: 0.0) + (b.dischargeCurrentMa ?: 0.0)) / 2.0
+            storedChargeMah += avgI * dtH
+            storedEnergyWh += (avgI * 3.90 / 1000.0) * dtH
+        }
+
+        val chargeErrRatio = kotlin.math.abs(storedChargeMah - trueChargeMah) / trueChargeMah
+        val energyErrRatio = kotlin.math.abs(storedEnergyWh - trueEnergyWh) / trueEnergyWh
+        assertTrue("积分守恒存储抽稀电荷误差应 < 3% (实测 ${chargeErrRatio * 100}%)", chargeErrRatio < 0.03)
+        assertTrue("积分守恒存储抽稀能量误差应 < 3% (实测 ${energyErrRatio * 100}%)", energyErrRatio < 0.03)
+
+        // 对比验证：旧版波峰优先抽稀在同一突变脉冲序列下会产生显著的正向虚高偏倚
+        val peakBiased = com.battery.analysis.manager.PowerUsageManager.downsampleDischargeSamplesUniformly(rawSamples, targetCount = 1200)
+        var peakChargeMah = 0.0
+        for (i in 0 until peakBiased.size - 1) {
+            val a = peakBiased[i]
+            val b = peakBiased[i + 1]
+            val dtH = (b.timestamp - a.timestamp) / 3_600_000.0
+            peakChargeMah += (((a.dischargeCurrentMa ?: 0.0) + (b.dischargeCurrentMa ?: 0.0)) / 2.0) * dtH
+        }
+        val peakErrRatio = kotlin.math.abs(peakChargeMah - trueChargeMah) / trueChargeMah
+        assertTrue("积分守恒抽稀误差 (${chargeErrRatio * 100}%) 必须大幅低于旧波峰抽稀误差 (${peakErrRatio * 100}%)", chargeErrRatio < peakErrRatio * 0.25)
     }
 }

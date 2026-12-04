@@ -596,6 +596,7 @@ class RuntimeEstimator(
      * @param totalCapacityWh 电池满充总能量容量（单位：Wh，可选）
      * @param tempCelsius 当前电池温度（单位：℃，可选）
      * @param currentTrendPoints 当前放电周期的细粒度趋势采样点集合（可选，用于激活 Fast 尺度实时跟踪与工况突变敏捷响应）
+     * @param useSmoother 是否接入全局时序连续平滑器（实时首页模式为 true，历史快照静态查看模式应传入 false 以避免污染全局平滑状态）
      * @return 包含亮屏、息屏与全局综合预测结果的聚合实体 [TripleRuntimeResult]
      */
     fun estimateTripleRuntimes(
@@ -605,7 +606,8 @@ class RuntimeEstimator(
         remainingEnergyWh: Float? = null,
         totalCapacityWh: Float? = null,
         tempCelsius: Float? = null,
-        currentTrendPoints: List<com.battery.analysis.model.PowerDischargePoint>? = null
+        currentTrendPoints: List<com.battery.analysis.model.PowerDischargePoint>? = null,
+        useSmoother: Boolean = true
     ): TripleRuntimeResult {
         val effectiveCapacityMah = if (totalCapacityWh != null && totalCapacityWh > 0f) {
             (totalCapacityWh * 1000.0f) / RemainingEnergyEstimator.DEFAULT_NOMINAL_VOLTAGE.toFloat()
@@ -924,17 +926,21 @@ class RuntimeEstimator(
         }
 
         val hasAuthoritativeLongOn = longOnPower != null && longOnPower > 0.0
-        val smoothedOnMs = smoother.smoothRemainingRuntime(
-            dimension = EnduranceRuntimeSmoother.DIMENSION_SCREEN_ON,
-            rawTargetRemainingMs = rawBaseOnMs,
-            currentTimestampMs = nowTs,
-            isRegimeChanging = onEstimator.isRegimeChanging,
-            recoveryDecayRatio = onEstimator.recoveryDecayRatio,
-            batteryLevelPercent = batteryLevelPercent,
-            drainRateMultiplier = onDrainRate,
-            hasAuthoritativeLongTerm = hasAuthoritativeLongOn,
-            activeDurationMs = overview?.screenOnDurationMs?.takeIf { it >= 0L }
-        )
+        val smoothedOnMs = if (useSmoother) {
+            smoother.smoothRemainingRuntime(
+                dimension = EnduranceRuntimeSmoother.DIMENSION_SCREEN_ON,
+                rawTargetRemainingMs = rawBaseOnMs,
+                currentTimestampMs = nowTs,
+                isRegimeChanging = onEstimator.isRegimeChanging,
+                recoveryDecayRatio = onEstimator.recoveryDecayRatio,
+                batteryLevelPercent = batteryLevelPercent,
+                drainRateMultiplier = onDrainRate,
+                hasAuthoritativeLongTerm = hasAuthoritativeLongOn,
+                activeDurationMs = overview?.screenOnDurationMs?.takeIf { it >= 0L }
+            )
+        } else {
+            rawBaseOnMs
+        }
 
         // 息屏待机基准功率与动态流速倍率计算
         val baseOffPower = longOffPower?.takeIf { it > 0.0 } ?: offEstimate.predictedPowerWatts?.takeIf { it > 0.0 }
@@ -959,17 +965,21 @@ class RuntimeEstimator(
         }
 
         val hasAuthoritativeLongOff = longOffPower != null && longOffPower > 0.0
-        val smoothedOffMs = smoother.smoothRemainingRuntime(
-            dimension = EnduranceRuntimeSmoother.DIMENSION_SCREEN_OFF,
-            rawTargetRemainingMs = rawBaseOffMs,
-            currentTimestampMs = nowTs,
-            isRegimeChanging = offEstimator.isRegimeChanging,
-            recoveryDecayRatio = offEstimator.recoveryDecayRatio,
-            batteryLevelPercent = batteryLevelPercent,
-            drainRateMultiplier = offDrainRate,
-            hasAuthoritativeLongTerm = hasAuthoritativeLongOff,
-            activeDurationMs = overview?.screenOffDurationMs?.takeIf { it >= 0L }
-        )
+        val smoothedOffMs = if (useSmoother) {
+            smoother.smoothRemainingRuntime(
+                dimension = EnduranceRuntimeSmoother.DIMENSION_SCREEN_OFF,
+                rawTargetRemainingMs = rawBaseOffMs,
+                currentTimestampMs = nowTs,
+                isRegimeChanging = offEstimator.isRegimeChanging,
+                recoveryDecayRatio = offEstimator.recoveryDecayRatio,
+                batteryLevelPercent = batteryLevelPercent,
+                drainRateMultiplier = offDrainRate,
+                hasAuthoritativeLongTerm = hasAuthoritativeLongOff,
+                activeDurationMs = overview?.screenOffDurationMs?.takeIf { it >= 0L }
+            )
+        } else {
+            rawBaseOffMs
+        }
 
         // 全局综合基准功率与动态流速倍率计算
         // 严格依据当前日均亮息屏占比配比映射各模态的瞬态流速（亮屏期对照亮屏基准，息屏期对照息屏基准），
@@ -1005,17 +1015,21 @@ class RuntimeEstimator(
         }
 
         val hasAuthoritativeLongGlobal = longGlobalPower != null && longGlobalPower > 0.0
-        val smoothedGlobalMs = smoother.smoothRemainingRuntime(
-            dimension = EnduranceRuntimeSmoother.DIMENSION_GLOBAL,
-            rawTargetRemainingMs = rawBaseGlobalMs,
-            currentTimestampMs = nowTs,
-            isRegimeChanging = isGlobalChanging,
-            recoveryDecayRatio = maxGlobalDecay,
-            batteryLevelPercent = batteryLevelPercent,
-            drainRateMultiplier = globalDrainRate,
-            hasAuthoritativeLongTerm = hasAuthoritativeLongGlobal,
-            activeDurationMs = overview?.totalDurationMs?.takeIf { it >= 0L }
-        )
+        val smoothedGlobalMs = if (useSmoother) {
+            smoother.smoothRemainingRuntime(
+                dimension = EnduranceRuntimeSmoother.DIMENSION_GLOBAL,
+                rawTargetRemainingMs = rawBaseGlobalMs,
+                currentTimestampMs = nowTs,
+                isRegimeChanging = isGlobalChanging,
+                recoveryDecayRatio = maxGlobalDecay,
+                batteryLevelPercent = batteryLevelPercent,
+                drainRateMultiplier = globalDrainRate,
+                hasAuthoritativeLongTerm = hasAuthoritativeLongGlobal,
+                activeDurationMs = overview?.totalDurationMs?.takeIf { it >= 0L }
+            )
+        } else {
+            rawBaseGlobalMs
+        }
 
         val effectiveSmoothedOnMs = (smoothedOnMs?.takeIf { it > 0L } ?: onEstimate.remainingMs)?.let {
             if (theoreticalRemainingCapOnMs != null && theoreticalRemainingCapOnMs > 0L) minOf(it, theoreticalRemainingCapOnMs) else it

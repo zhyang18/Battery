@@ -1718,6 +1718,7 @@ object BatteryEnergyCalculator {
      * @param totalCapacityWh 设备满充总能量（单位：Wh）
      * @param tempCelsius 当前电池温度（单位：℃）
      * @param currentTrendPoints 当前放电周期的细粒度趋势采样点集合（可选，用于激活 Fast 尺度实时跟踪与工况突变敏捷响应）
+     * @param useSmoother 是否接入全局时序连续平滑器（实时首页模式为 true，历史快照静态查看模式应传入 false）
      * @return 包含三维度剩余续航预测结果的数据聚合实体 [com.battery.analysis.domain.estimator.TripleRuntimeResult]
      */
     fun estimateTripleRuntimes(
@@ -1727,7 +1728,8 @@ object BatteryEnergyCalculator {
         remainingEnergyWh: Float? = null,
         totalCapacityWh: Float? = null,
         tempCelsius: Float? = null,
-        currentTrendPoints: List<com.battery.analysis.model.PowerDischargePoint>? = null
+        currentTrendPoints: List<com.battery.analysis.model.PowerDischargePoint>? = null,
+        useSmoother: Boolean = true
     ): com.battery.analysis.domain.estimator.TripleRuntimeResult {
         return runtimeEstimator.estimateTripleRuntimes(
             overview = overview,
@@ -1736,7 +1738,8 @@ object BatteryEnergyCalculator {
             remainingEnergyWh = remainingEnergyWh,
             totalCapacityWh = totalCapacityWh,
             tempCelsius = tempCelsius,
-            currentTrendPoints = currentTrendPoints
+            currentTrendPoints = currentTrendPoints,
+            useSmoother = useSmoother
         )
     }
 

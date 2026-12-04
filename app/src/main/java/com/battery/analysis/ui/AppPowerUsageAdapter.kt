@@ -891,6 +891,7 @@ class AppPowerUsageAdapter : RecyclerView.Adapter<RecyclerView.ViewHolder>() {
             currentTrendPoints = cachedTrendPoints,
             precalculatedRuntimeResult = precalculated,
             animateProgress = animateProgress,
+            useSmoother = !showSnapshotBanner,
             onCardClick = { anchorView, rowType ->
                 onMetricModuleClickedListener?.invoke(anchorView, rowType)
             }
@@ -1525,6 +1526,10 @@ class AppPowerUsageAdapter : RecyclerView.Adapter<RecyclerView.ViewHolder>() {
      * @param hint 提示文字
      */
     fun setSnapshotBanner(visible: Boolean, hint: String = "") {
+        if (showSnapshotBanner != visible) {
+            cachedTripleRuntimeResult = null
+            lastTripleRuntimeCalculationTimestamp = 0L
+        }
         showSnapshotBanner = visible
         snapshotHintText = hint
         rebuildItems()

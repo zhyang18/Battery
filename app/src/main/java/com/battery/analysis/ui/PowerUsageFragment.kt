@@ -1537,7 +1537,8 @@ class PowerUsageFragment : Fragment() {
             remainingEnergyWh = remainingEnergyWh,
             totalCapacityWh = effectiveTotalWh,
             tempCelsius = pkg?.batterySnapshot?.temperature,
-            currentTrendPoints = pkg?.trendPoints
+            currentTrendPoints = pkg?.trendPoints,
+            useSmoother = !isViewingSnapshot
         )
 
         val remEstimate = when (rowType) {

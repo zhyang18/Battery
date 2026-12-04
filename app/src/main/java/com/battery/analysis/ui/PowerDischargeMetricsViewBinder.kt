@@ -113,6 +113,7 @@ object PowerDischargeMetricsViewBinder {
      * @param currentTrendPoints 当前周期的细粒度趋势采样点集合（可选，用于激活 Fast 尺度实时跟踪与工况突变敏捷响应）
      * @param precalculatedRuntimeResult 外部预先估算并缓存的三维度剩余续航结果实体（可选，非空时直接复用，杜绝重复计算）
      * @param animateProgress 是否对剩余续航进度条启用平滑缓慢过渡动画（仅在主动数据刷新时为 true，列表滚动复用时为 false）
+     * @param useSmoother 是否接入全局时序连续平滑器（实时模式为 true，历史快照静态查看模式传 false 防止污染实时平滑状态）
      * @param onCardClick 卡片点击事件监听回调，参数依次为被点击卡片视图与行分类标识（[BatteryEnergyCalculator.ROW_SCREEN_ON] 等）
      * @return 实际用于渲染绑定的三维度剩余续航结果实体 [com.battery.analysis.domain.estimator.TripleRuntimeResult]
      */
@@ -127,6 +128,7 @@ object PowerDischargeMetricsViewBinder {
         currentTrendPoints: List<PowerDischargePoint>? = null,
         precalculatedRuntimeResult: com.battery.analysis.domain.estimator.TripleRuntimeResult? = null,
         animateProgress: Boolean = false,
+        useSmoother: Boolean = true,
         onCardClick: ((anchorView: View, rowType: Int) -> Unit)? = null
     ): com.battery.analysis.domain.estimator.TripleRuntimeResult {
         with(binding) {
@@ -154,7 +156,8 @@ object PowerDischargeMetricsViewBinder {
                 remainingEnergyWh = calibratedRemainingWh,
                 totalCapacityWh = totalCapacityWh,
                 tempCelsius = tempCelsius,
-                currentTrendPoints = currentTrendPoints
+                currentTrendPoints = currentTrendPoints,
+                useSmoother = useSmoother
             )
 
             // --- 1. 第一行：预测基准放电速度百分比速率（与第二行剩余续航口径严格对齐，彻底消除数值打架） ---

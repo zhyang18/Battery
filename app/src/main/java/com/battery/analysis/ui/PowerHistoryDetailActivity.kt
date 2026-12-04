@@ -962,6 +962,7 @@ class PowerHistoryDetailActivity : AppCompatActivity() {
             remainingEnergyWh = remainingEnergyWh,
             tempCelsius = tempCelsius,
             currentTrendPoints = trendPoints,
+            useSmoother = false,
             onCardClick = { anchorView, rowType ->
                 showDischargeSpeedDetailBubble(anchorView, rowType)
             }
@@ -1037,7 +1038,8 @@ class PowerHistoryDetailActivity : AppCompatActivity() {
             remainingEnergyWh = remainingEnergyWh,
             totalCapacityWh = totalCapacityWh,
             tempCelsius = currentRecord?.temperature,
-            currentTrendPoints = trendPoints
+            currentTrendPoints = trendPoints,
+            useSmoother = false
         )
 
         val remEstimate = when (rowType) {

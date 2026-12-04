@@ -206,8 +206,9 @@ class EnduranceRuntimeSmoother {
         // 若具备本维度真实的累计物理活跃时长（如亮屏统计时长、息屏统计时长），
         // 严格只使用本维度的真实增量时长 activeDeltaMs 作为衰减驱动，彻底终结“息屏时狂扣亮屏、亮屏时狂扣息屏”的跨状态错位扣减；
         // 若未提供（如独立单测调用），兼容使用挂钟流逝 elapsedMs。
-        val activeDeltaMs = if (activeDurationMs != null && prevState.lastActiveDurationMs != null) {
-            max(0L, activeDurationMs - prevState.lastActiveDurationMs).coerceAtMost(elapsedMs)
+        val hasActiveTrajectory = activeDurationMs != null && prevState.lastActiveDurationMs != null
+        val activeDeltaMs = if (hasActiveTrajectory) {
+            max(0L, activeDurationMs!! - prevState.lastActiveDurationMs!!).coerceAtMost(elapsedMs)
         } else {
             elapsedMs
         }
@@ -218,32 +219,27 @@ class EnduranceRuntimeSmoother {
             1.0
         }
         val naturalElapsedMs = (activeDeltaMs * effectiveRate).toLong()
-        // 欠幅收拢阻尼保护：仅在具备真实分状态活跃时长连续轨迹、先前的残余寿命尚未自然耗尽，
-        // 且平滑输出显著低于物理真值目标（如阶段性重载结束后恢复正常浏览）时，按 (prev / rawTarget)^2 减缓表显往下扣除速率，
-        // 在保持严格单调非递增的同时阻止续航越扣越离谱（如跌穿至 01h43m）；若自然消耗已耗尽此前基线则直接进入归零破锁。
-        val dampedElapsedMs = if (prevState.lastSmoothedRemainingMs <= naturalElapsedMs) {
-            naturalElapsedMs
-        } else if (!isRegimeChanging &&
-            activeDurationMs != null &&
-            prevState.lastActiveDurationMs != null &&
+        // 欠幅收拢阻尼保护：在具备真实分状态活跃时长连续轨迹、且当前平滑输出已低于物理真值目标时，
+        // 无论是否处于工况突变或瞬态高倍率，均严禁继续将瞬态高倍率放大施加到过往时间步长上；
+        // 加速基准封顶于 1.0x 并按 (prev / rawTarget)^2 平滑阻尼收敛，杜绝在正常功耗或瞬态峰值下继续雪球跌穿。
+        val dampedElapsedMs = if (hasActiveTrajectory &&
             rawTargetRemainingMs > 0L &&
-            prevState.lastSmoothedRemainingMs < rawTargetRemainingMs - 120_000L &&
-            effectiveRate <= 1.25
+            prevState.lastSmoothedRemainingMs < rawTargetRemainingMs
         ) {
             val deficitRatio = (prevState.lastSmoothedRemainingMs.toDouble() / rawTargetRemainingMs.toDouble()).coerceIn(0.05, 1.0)
-            val dampedRate = (effectiveRate * deficitRatio * deficitRatio).coerceAtLeast(0.05)
+            val cappedBaseRate = min(effectiveRate, 1.0)
+            val dampedRate = (cappedBaseRate * deficitRatio * deficitRatio).coerceAtLeast(0.05)
             (activeDeltaMs * dampedRate).toLong()
         } else {
             naturalElapsedMs
         }
         val rawDecayedMs = max(0L, prevState.lastSmoothedRemainingMs - dampedElapsedMs)
 
-        // 稳态物理锚定护栏：在具备分状态物理活跃时长轨迹、非重载突变且物理目标不超过当前表显输出时，
-        // 绝不允许时间步长乘以估算倍率把衰减值扣减到跌破最新物理真实目标 rawTargetRemainingMs 以下，
-        // 彻底消灭“先过度透支扣虚低 -> 后续触底归零突变暴涨反弹”的过山车现象！
-        val decayedRemainingMs = if (!isRegimeChanging &&
-            activeDurationMs != null &&
-            prevState.lastActiveDurationMs != null &&
+        // 物理底线锚定护栏：在具备分状态物理活跃时长轨迹且物理目标不超过当前表显输出时，
+        // 无论是否触发工况突变标志（isRegimeChanging == true）或瞬态倍率飙升，
+        // 均绝不允许因历史时间步长乘以瞬时高倍率把衰减值扣减到跌破最新物理真实目标 rawTargetRemainingMs 以下，
+        // 彻底消灭“长间隔内一次瞬时高功耗毛刺乘以整个间隔导致续航暴跌至数十分钟”的严重失真。
+        val decayedRemainingMs = if (hasActiveTrajectory &&
             rawTargetRemainingMs <= prevState.lastSmoothedRemainingMs
         ) {
             max(rawDecayedMs, rawTargetRemainingMs)

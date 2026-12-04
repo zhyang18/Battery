@@ -1665,6 +1665,123 @@ class RuntimeEstimatorTest {
         assertTrue("31% 亮屏剩余续航应稳态对齐 ~3.87h (03h52m)，不得缩水为 2.28h (实测 ${onHours}h)", onHours in 3.5..4.2)
         assertTrue("31% 全局剩余续航应稳态对齐 ~6.45h (06h27m)，不得因跨态误比缩放腰斩为 1.7h (实测 ${globalHours}h)", globalHours in 5.8..7.0)
     }
+
+    /**
+     * 回归测试（截图 37% 电量亮屏显示 33m / 全局显示 03h55m 异常场景）：
+     * 满电 25.61Wh，7 天大盘基线为亮屏 6.6%/h (~1.69W, 15h07m)、息屏 1.0%/h (~0.256W, 04d00h)、全局 3.8%/h (~0.973W, 01d02h)。
+     * 模拟 14:00 (47%) 至 15:23 (37%) 经历 80 分钟亮屏间隔，且末尾出现 9.36W+ 高功耗脉冲触发工况突变与 5.0x 倍率：
+     * 验证亮屏剩余续航稳守 ~5.6h (05h35m)，全局剩余续航稳守 ~9.7h (09h42m)，绝不暴跌至 33m 或 03h55m。
+     * 同时验证历史快照静态查看（useSmoother = false）绝不污染实时平滑状态。
+     */
+    @Test
+    fun testScreenshot37Percent_highPowerBurstAfterLongGap_neverCrushesTo33Min() {
+        val smoother = com.battery.analysis.domain.estimator.EnduranceRuntimeSmoother.getInstance()
+        smoother.reset()
+
+        val fullWh = 25.61f
+        val longOnW = fullWh * 0.0661 // ~1.693W -> 15h07m
+        val longOffW = fullWh * 0.0104 // ~0.266W -> 04d00h
+        val longGlobalW = fullWh * 0.0384 // ~0.983W -> 01d02h
+        val v2Result = com.battery.analysis.domain.estimator.model.FullChargeRuntimeResult(
+            fullRuntimeMs = (fullWh / longGlobalW * 3600_000.0).toLong(),
+            fullEnergyWh = fullWh.toDouble(),
+            predictedPowerWatts = longGlobalW,
+            predictedScreenOnPowerWatts = longOnW,
+            predictedScreenOffPowerWatts = longOffW,
+            screenOnFullRuntimeMs = (fullWh / longOnW * 3600_000.0).toLong(),
+            screenOffFullRuntimeMs = (fullWh / longOffW * 3600_000.0).toLong(),
+            modelVersion = com.battery.analysis.domain.estimator.model.RuntimeModelVersion.FULL_RUNTIME_V2_2,
+            confidenceLevel = com.battery.analysis.domain.estimator.model.RuntimeConfidenceLevel.HIGH,
+            energySource = com.battery.analysis.domain.estimator.model.EnergySource.FCC_TIMES_NOMINAL_VOLTAGE,
+            effectiveHistoryMs = 7 * 86400 * 1000L,
+            usedRegimeModel = true
+        )
+        val sevenDays = SevenDaysDischargeStats(
+            screenOnDischargeRatePercentPerHour = 6.6f,
+            screenOffDischargeRatePercentPerHour = 1.0f,
+            globalDischargeRatePercentPerHour = 3.8f,
+            sceneScreenOnRatio = 0.50f,
+            v2Result = v2Result
+        )
+
+        val now = System.currentTimeMillis()
+        // 1. 47% 电量阶段建立正常基线
+        val ov47 = PowerOverviewStats(
+            avgPowerWatts = 1.02f,
+            screenOnPowerWatts = 1.15f,
+            screenOffPowerWatts = 0.28f,
+            screenOnDurationMs = (5 * 3600 + 6 * 60) * 1000L,
+            screenOffDurationMs = 53 * 60_000L,
+            totalDurationMs = (5 * 3600 + 59 * 60) * 1000L
+        )
+        val points47 = (0 until 10).map { idx ->
+            PowerDischargePoint(
+                timestamp = now - 80 * 60_000L - (10 - idx) * 15_000L,
+                elapsedHours = 5.9f,
+                batteryLevel = 47,
+                powerWatts = 1.25f,
+                temperature = 28f,
+                voltageVolts = 3.82f,
+                isScreenOn = true
+            )
+        }
+        estimator.estimateTripleRuntimes(
+            overview = ov47,
+            sevenDaysStats = sevenDays,
+            batteryLevelPercent = 47.0f,
+            remainingEnergyWh = fullWh * 0.47f,
+            totalCapacityWh = fullWh,
+            currentTrendPoints = points47
+        )
+
+        // 2. 查看一条低电量历史快照（useSmoother = false），验证绝不污染实时平滑状态
+        estimator.estimateTripleRuntimes(
+            overview = ov47,
+            sevenDaysStats = sevenDays,
+            batteryLevelPercent = 5.0f,
+            remainingEnergyWh = fullWh * 0.05f,
+            totalCapacityWh = fullWh,
+            currentTrendPoints = emptyList(),
+            useSmoother = false
+        )
+
+        // 3. 80 分钟后处于 37% 电量，末段出现连续 9.36W 高功耗脉冲触发工况突变
+        val ov37 = PowerOverviewStats(
+            avgPowerWatts = 1.05f,
+            screenOnPowerWatts = 1.16f,
+            screenOffPowerWatts = 0.28f,
+            screenOnDurationMs = (6 * 3600 + 26 * 60) * 1000L,
+            screenOffDurationMs = 53 * 60_000L,
+            totalDurationMs = (7 * 3600 + 19 * 60) * 1000L
+        )
+        val spikePoints37 = (0 until 10).map { idx ->
+            PowerDischargePoint(
+                timestamp = now - (10 - idx) * 15_000L,
+                elapsedHours = 7.3f,
+                batteryLevel = 37,
+                powerWatts = 9.36f,
+                temperature = 31f,
+                voltageVolts = 3.718f,
+                isScreenOn = true
+            )
+        }
+        val res37 = estimator.estimateTripleRuntimes(
+            overview = ov37,
+            sevenDaysStats = sevenDays,
+            batteryLevelPercent = 37.0f,
+            remainingEnergyWh = fullWh * 0.37f,
+            totalCapacityWh = fullWh,
+            currentTrendPoints = spikePoints37
+        )
+
+        val onHours = res37.screenOnEstimate.remainingMs!! / 3600_000.0
+        val offHours = res37.screenOffEstimate.remainingMs!! / 3600_000.0
+        val globalHours = res37.globalEstimate.remainingMs!! / 3600_000.0
+
+        assertTrue("37% 亮屏剩余续航应稳守 ~5.6h，绝不暴跌至 33m (实测 ${onHours}h)", onHours in 5.2..6.0)
+        assertTrue("37% 息屏剩余续航应稳守 ~35.5h (实测 ${offHours}h)", offHours in 33.5..37.5)
+        assertTrue("37% 全局剩余续航应稳守 ~9.6h，绝不缩水至 03h55m (实测 ${globalHours}h)", globalHours in 9.0..10.3)
+    }
 }
 
 

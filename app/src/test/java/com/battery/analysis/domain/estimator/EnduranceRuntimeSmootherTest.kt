@@ -665,4 +665,84 @@ class EnduranceRuntimeSmootherTest {
         val deductedMs = heavyDipMs - after30Min
         assertTrue("欠幅阻尼后 30 分钟仅应极缓慢扣减 (< 15 分钟)，绝不能按全速 30 分钟往下狂跌 (实测扣减 ${deductedMs / 60_000}m)", deductedMs < 15 * 60_000L)
     }
+
+    /**
+     * 回归测试（截图 33m 异常下穿场景）：
+     * 当用户在后台使用手机长达 80 分钟后打开页面，且近期 5 分钟恰好出现高功耗脉冲（触发 isRegimeChanging = true 且倍率飙升至 5.0x），
+     * 但实际电量仅消耗约 10%（物理真实基准从 7h06m 降至 5h35m），
+     * 平滑器绝对不可将整个 80 分钟间隔乘以 5.0x 扣减导致续航跌穿至 33 分钟，必须稳固锚定在真实物理目标 5h35m。
+     */
+    @Test
+    fun testRegimeChangeWithLongActiveDelta_neverCrushesBelowRawTarget() {
+        val baseTs = 1700000000_000L
+        val startMs = (7 * 3600 + 6 * 60) * 1000L // 07h06m (47% 电量)
+        val targetAt37Ms = (5 * 3600 + 35 * 60) * 1000L // 05h35m (37% 电量)
+
+        val initRes = smoother.smoothRemainingRuntime(
+            dimension = EnduranceRuntimeSmoother.DIMENSION_SCREEN_ON,
+            rawTargetRemainingMs = startMs,
+            currentTimestampMs = baseTs,
+            isRegimeChanging = false,
+            batteryLevelPercent = 47.0f,
+            hasAuthoritativeLongTerm = true,
+            activeDurationMs = 5 * 3600_000L
+        )
+        assertEquals(startMs, initRes)
+
+        // 80 分钟后亮屏切回，瞬时出现 9.36W 尖峰（isRegimeChanging = true, drainRateMultiplier = 5.0）
+        // 若无物理底线保护：7h06m - 80m * 5.0 = 26m，直接跌穿至半小时级别！
+        val after80Min = smoother.smoothRemainingRuntime(
+            dimension = EnduranceRuntimeSmoother.DIMENSION_SCREEN_ON,
+            rawTargetRemainingMs = targetAt37Ms,
+            currentTimestampMs = baseTs + 80 * 60_000L,
+            isRegimeChanging = true,
+            batteryLevelPercent = 37.0f,
+            drainRateMultiplier = 5.0,
+            hasAuthoritativeLongTerm = true,
+            activeDurationMs = (5 * 3600 + 80 * 60) * 1000L
+        )
+        assertNotNull(after80Min)
+        assertTrue(
+            "即使触发工况突变与 5.0x 瞬时倍率，亮屏剩余续航绝不可跌破物理真实目标 5h35m (实测 ${after80Min!! / 60_000L}m)",
+            after80Min >= targetAt37Ms
+        )
+        assertTrue("严格单调非递增", after80Min <= startMs)
+    }
+
+    /**
+     * 回归测试：当平滑值仅略低于物理真实目标（处于 2 分钟阈值以内）且遭遇工况突变与高倍率时，
+     * 欠幅阻尼必须依然生效且封顶基础倍率于 1.0x，防止出现无阻尼 5x 加速雪崩跌穿。
+     */
+    @Test
+    fun testSlightDeficitUnderRegimeChange_neverAmplifiedByHighMultiplier() {
+        val baseTs = 1700000000_000L
+        val prevMs = (5 * 3600 + 34 * 60) * 1000L // 05h34m，仅比目标低 1 分钟
+        val targetMs = (5 * 3600 + 35 * 60) * 1000L // 05h35m
+
+        smoother.smoothRemainingRuntime(
+            dimension = EnduranceRuntimeSmoother.DIMENSION_SCREEN_ON,
+            rawTargetRemainingMs = prevMs,
+            currentTimestampMs = baseTs,
+            isRegimeChanging = false,
+            batteryLevelPercent = 37.0f,
+            hasAuthoritativeLongTerm = true,
+            activeDurationMs = 5 * 3600_000L
+        )
+
+        val after60Min = smoother.smoothRemainingRuntime(
+            dimension = EnduranceRuntimeSmoother.DIMENSION_SCREEN_ON,
+            rawTargetRemainingMs = targetMs,
+            currentTimestampMs = baseTs + 60 * 60_000L,
+            isRegimeChanging = true,
+            batteryLevelPercent = 37.0f,
+            drainRateMultiplier = 5.0,
+            hasAuthoritativeLongTerm = true,
+            activeDurationMs = 6 * 3600_000L
+        )
+        assertNotNull(after60Min)
+        assertTrue(
+            "略低于真值目标且遭遇 5.0x 尖峰时绝不按 5.0x 加速崩跌至 34m (实测 ${after60Min!! / 60_000L}m)",
+            after60Min >= (4 * 3600) * 1000L
+        )
+    }
 }

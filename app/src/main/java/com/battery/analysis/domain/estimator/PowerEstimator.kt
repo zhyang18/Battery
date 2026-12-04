@@ -22,7 +22,7 @@ enum class EstimatorProfile {
 
 /**
  * 自适应多时间尺度放电功耗估计器。
- * 融合 Fast（最近 ~5 分钟操作）、Medium（近期连续滑动窗口 ~30-60 分钟稳态）与 Long（近 7 天大样本习惯）三时间尺度，
+ * 融合 Fast（最近 ~5 分钟操作）、Medium（近期连续滑动窗口 ~30-60 分钟稳态）与 Long（近 10 天大样本习惯）三时间尺度，
  * 并结合 MAD 异常抑制与工况突变检测，动态求解未来放电的代表性预测功率。
  *
  * @param profile 估计器所处的工作场景画像分类 [EstimatorProfile]（默认 [EstimatorProfile.SCREEN_ON]）
@@ -135,7 +135,7 @@ class PowerEstimator(
     /** Medium 尺度（~30-60min）稳态滑动估算功率（单位：W） */
     private var mediumPowerWatts: Double? = null
 
-    /** Long 尺度（近 7 天）大样本加权基准功率（单位：W） */
+    /** Long 尺度（近 10 天）大样本加权基准功率（单位：W） */
     private var longPowerWatts: Double? = null
 
     /** 累计有效物理样本点总数 */
@@ -158,7 +158,7 @@ class PowerEstimator(
     /**
      * 重置估计器所有内部状态与缓存数据。
      *
-     * @param initialLongPowerWatts 可选的初始 7 天长期基准功耗（单位：W）
+     * @param initialLongPowerWatts 可选的初始 10 天长期基准功耗（单位：W）
      */
     fun reset(initialLongPowerWatts: Double? = null) {
         recentSamples.clear()
@@ -173,9 +173,9 @@ class PowerEstimator(
     }
 
     /**
-     * 设置或更新过去 7 天长期历史大样本基准功率。
+     * 设置或更新过去 10 天长期历史大样本基准功率。
      *
-     * @param powerWatts 7 天加权平均放电功率（单位：W，若无历史数据传入 null）
+     * @param powerWatts 10 天加权平均放电功率（单位：W，若无历史数据传入 null）
      */
     fun setLongTermPower(powerWatts: Double?) {
         longPowerWatts = powerWatts?.takeIf { it.isFinite() && it > 0.0 }
@@ -439,7 +439,7 @@ class PowerEstimator(
     private var longQualityScore: Double = 1.0
 
     /**
-     * 设置或更新长期先验（7 天）大样本的数据质量与充分度评分。
+     * 设置或更新长期先验（10 天）大样本的数据质量与充分度评分。
      *
      * @param quality 长期先验质量分（0.0 至 1.0，根据历史有效时长与工况匹配度确定）
      */
@@ -559,9 +559,9 @@ class PowerEstimator(
         val (finalWf, finalWm, finalWl) = if (isTransitioning) {
             val mult = stateDetector.getResponsivenessMultiplier()
             // 计算自适应响应因子 gamma：
-            // 若无 7 天长期数据（!hasLong，如新安装或无历史统计），施加稳态阻尼保护，gamma 约束在 0.20 至 0.35 之间，
+            // 若无 10 天长期数据（!hasLong，如新安装或无历史统计），施加稳态阻尼保护，gamma 约束在 0.20 至 0.35 之间，
             // 确保 Medium 尺度（当前稳态均值）至少保留 50%~65% 压舱权重，杜绝冷启动初始化尖峰主导全局预测；
-            // 若具备 7 天长期数据，则保持 0.40 至 0.85 的敏捷突变响应能力。
+            // 若具备 10 天长期数据，则保持 0.40 至 0.85 的敏捷突变响应能力。
             val gamma = if (!hasLong) {
                 (0.20 + (mult - 1.0) * 0.15).coerceIn(0.20, 0.35)
             } else {
@@ -570,7 +570,7 @@ class PowerEstimator(
                     val progress = (observationDurationMs.toDouble() / 300_000.0).coerceIn(0.0, 1.0)
                     // 放电时序观测极早期（前 5 分钟 / 300秒）工况突变时间阻尼保护：
                     // 观测早期样本较少，单次刷新操作或点亮瞬态极易产生虚假突变；
-                    // 引入连续平滑时间阻尼，确保 7 天长期习惯保持压舱石作用，杜绝刷新时 Fast 权重脉冲翻转；
+                    // 引入连续平滑时间阻尼，确保 10 天长期习惯保持压舱石作用，杜绝刷新时 Fast 权重脉冲翻转；
                     // 从 0 分钟时的 0.10 平滑过渡到 5 分钟时的 full rawGamma
                     0.10 + progress * (rawGamma - 0.10)
                 } else {
@@ -584,7 +584,7 @@ class PowerEstimator(
                     if (profile == EstimatorProfile.SCREEN_OFF) {
                         // 息屏待机专属低噪保护：
                         // 锁屏待机功耗主要由硬件底噪与唤醒占空比决定，具有极强的物理惯性与稳定性；
-                        // 待机预测以 Medium（当前会话稳态均值）与 Long（7天大样本先验）为核心基石，
+                        // 待机预测以 Medium（当前会话稳态均值）与 Long（10天大样本先验）为核心基石，
                         // Fast 仅用于瞬态微调，权重上限严格锁定在 0.20，Medium 保底 0.52，Long 保底 0.28
                         val maxFast = 0.20
                         val targetWf = (baseWf + 0.05 * (mult - 1.0)).coerceIn(0.05, maxFast)

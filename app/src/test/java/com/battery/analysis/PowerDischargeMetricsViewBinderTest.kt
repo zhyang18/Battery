@@ -362,7 +362,7 @@ class PowerDischargeMetricsViewBinderTest {
             • 预测基准放电速度：6.4%/h
             • 当前剩余续航：08h37m51s (可信度中等)
             • 满电亮屏续航：15h42m01s (可信度高)
-              统计范围：最近 7 天
+              统计范围：最近 10 天
               有效放电：累计亮屏 03d05h19m (数据充足)
             • 备选状态：(可信度较低) (基本可用) (样本较少) (数据不足)
         """.trimIndent()
@@ -548,5 +548,16 @@ class PowerDischargeMetricsViewBinderTest {
         val rate = (pBenchmark / totalCapacityWh.toDouble()) * 100.0
         val inferredTotalPercent = (rate / 100.0) * (fullMs.toDouble() / 3600_000.0) * 100.0
         assertEquals(100.0, inferredTotalPercent, 0.5)
+    }
+
+    /**
+     * 验证 10 天基准统计时长紧凑格式化输出（8 天显示 08d00h，10 天及以上封顶显示 10d）。
+     */
+    @Test
+    fun testFormatActualStatsDurationText_TenDayBoundary() {
+        assertEquals("08d00h", PowerDischargeMetricsViewBinder.formatActualStatsDurationText(8L * 86400_000L))
+        assertEquals("09d12h", PowerDischargeMetricsViewBinder.formatActualStatsDurationText((9L * 24L + 12L) * 3600_000L))
+        assertEquals("10d", PowerDischargeMetricsViewBinder.formatActualStatsDurationText(10L * 86400_000L))
+        assertEquals("10d", PowerDischargeMetricsViewBinder.formatActualStatsDurationText(12L * 86400_000L))
     }
 }

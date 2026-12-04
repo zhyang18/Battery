@@ -163,7 +163,7 @@ class AppPowerUsageAdapter : RecyclerView.Adapter<RecyclerView.ViewHolder>() {
     private var cachedTimelineState: BatteryTimelineState? = null
     // 放电速度概览卡片最新缓存数据
     private var cachedOverviewStats: PowerOverviewStats? = null
-    // 过去 7 天放电统计速度与充满电使用时间最新缓存数据
+    // 过去 10 天放电统计速度与充满电使用时间最新缓存数据
     private var cachedSevenDaysStats: SevenDaysDischargeStats? = null
     // 当前电池电量百分比与剩余能量
     private var cachedBatteryLevelPercent: Float? = null
@@ -852,7 +852,7 @@ class AppPowerUsageAdapter : RecyclerView.Adapter<RecyclerView.ViewHolder>() {
     }
 
     /**
-     * 绑定放电速度核心概览三卡片（呈现亮屏、息屏、全局放电速度三个独立卡片，包含实时放电速率、7天统计放电速度与满电使用时长）。
+     * 绑定放电速度核心概览三卡片（呈现亮屏、息屏、全局放电速度三个独立卡片，包含实时放电速率、10天统计放电速度与满电使用时长）。
      * 遵循下拉刷新机制严格对齐原则：默认消费已缓存的 [cachedTripleRuntimeResult]；
      * 仅当强制要求重算 [forceRecalculate] 或首次尚无缓存时，才执行物理级剩余续航模型测算并刷新缓存。
      *
@@ -941,9 +941,9 @@ class AppPowerUsageAdapter : RecyclerView.Adapter<RecyclerView.ViewHolder>() {
     }
 
     /**
-     * 将 7 天滑动窗口内实际有效统计时长（毫秒）格式化为紧凑时长文本。
-     * 有多少显示多少，最长不超过 7 天。
-     * 当持续时间大于等于 7 天时显示为 "7d"；
+     * 将 10 天滑动窗口内实际有效统计时长（毫秒）格式化为紧凑时长文本。
+     * 有多少显示多少，最长不超过 10 天。
+     * 当持续时间大于等于 10 天时显示为 "10d"；
      * 当持续时间大于等于 1 天时显示为 "XdXXh" 格式（如 01d08h、03d12h）；
      * 当持续时间大于等于 1 小时时显示为 "XhXXm" 格式（如 04h30m、18h20m）；
      * 否则显示为 "Xm" 格式（如 25m、05m）。
@@ -958,7 +958,7 @@ class AppPowerUsageAdapter : RecyclerView.Adapter<RecyclerView.ViewHolder>() {
         val hours = (totalSec % 86400L) / 3600L
         val minutes = (totalSec % 3600L) / 60L
         return when {
-            days >= 7L -> "7d"
+            days >= 10L -> "10d"
             days > 0L -> String.format(Locale.getDefault(), "%02dd%02dh", days, hours)
             hours > 0L -> String.format(Locale.getDefault(), "%02dh%02dm", hours, minutes)
             else -> String.format(Locale.getDefault(), "%02dm", minutes.coerceAtLeast(1L))
@@ -973,7 +973,7 @@ class AppPowerUsageAdapter : RecyclerView.Adapter<RecyclerView.ViewHolder>() {
      *
      * @param context Android 上下文对象，用于解析系统主题次要文字颜色
      * @param rate 统计放电速率百分比（单位：%/h）
-     * @param durationMs 7 天窗口内实际有效统计时长（单位：毫秒）
+     * @param durationMs 10 天窗口内实际有效统计时长（单位：毫秒）
      * @return 格式化后的富文本对象 [CharSequence]
      */
     private fun formatSecondaryDischargeRateSpannable(
@@ -1679,7 +1679,7 @@ class AppPowerUsageAdapter : RecyclerView.Adapter<RecyclerView.ViewHolder>() {
      *
      * @param overviewStats 最新的放电核心指标数据实体
      * @param totalCapacityWh 设备有效满充总能量容量（单位：Wh），若为 null 则尝试复用已缓存容量
-     * @param sevenDaysStats 过去 7 天核心放电统计指标实体（可选），若传入则一并更新
+     * @param sevenDaysStats 过去 10 天核心放电统计指标实体（可选），若传入则一并更新
      * @param batteryLevelPercent 当前电池电量百分比（可选）
      * @param remainingEnergyWh 当前电池剩余能量（Wh，可选）
      * @param tempCelsius 当前电池温度（单位：℃，可选）
@@ -1721,9 +1721,9 @@ class AppPowerUsageAdapter : RecyclerView.Adapter<RecyclerView.ViewHolder>() {
     }
 
     /**
-     * 更新过去 7 天核心放电统计指标与充满电可用时长，并定向刷新放电速度卡片。
+     * 更新过去 10 天核心放电统计指标与充满电可用时长，并定向刷新放电速度卡片。
      *
-     * @param stats 7 天核心放电统计实体 [SevenDaysDischargeStats]，可为 null
+     * @param stats 10 天核心放电统计实体 [SevenDaysDischargeStats]，可为 null
      * @param forceRecalculateRuntime 是否同步强制重算剩余续航预测结果缓存（全量下拉刷新完成时为 true）
      */
     fun updateSevenDaysStats(stats: SevenDaysDischargeStats?, forceRecalculateRuntime: Boolean = false) {
@@ -1732,7 +1732,7 @@ class AppPowerUsageAdapter : RecyclerView.Adapter<RecyclerView.ViewHolder>() {
     }
 
     /**
-     * 获取当前适配器内缓存的过去 7 天核心放电统计实体。
+     * 获取当前适配器内缓存的过去 10 天核心放电统计实体。
      *
      * @return 缓存的 [SevenDaysDischargeStats] 实例，若尚未统计或数据为空则返回 null
      */

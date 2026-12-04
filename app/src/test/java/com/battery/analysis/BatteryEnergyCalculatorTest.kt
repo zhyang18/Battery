@@ -575,7 +575,7 @@ class BatteryEnergyCalculatorTest {
             usedRegimeModel = true,
             screenOnFullRuntimeMs = (18 * 3600 + 53 * 60 + 24) * 1000L, // 18h53m24s
             predictedScreenOnPowerWatts = 1.60,
-            historyWindowDays = 7.0,
+            historyWindowDays = 10.0,
             effectiveDischargeDurationMs = 75L * 3600_000L,
             screenOnEffectiveMs = 75L * 3600_000L,
             dataSufficiency = com.battery.analysis.domain.estimator.model.DataSufficiencyLevel.SUFFICIENT,
@@ -1273,7 +1273,7 @@ class BatteryEnergyCalculatorTest {
         val profile = com.battery.analysis.domain.estimator.model.RuntimeProfile(
             windowStartMs = 0L,
             windowEndMs = 0L,
-            windowDays = 7,
+            windowDays = 10,
             effectiveDischargeMs = 9000_000L,
             screenOnRatio = 0.40,
             screenOffRatio = 0.60,
@@ -1309,7 +1309,7 @@ class BatteryEnergyCalculatorTest {
             screenOffFullRuntimeMs = 100 * 3600_000L,
             predictedScreenOnPowerWatts = 1.60,
             predictedScreenOffPowerWatts = 0.08,
-            historyWindowDays = 7.0,
+            historyWindowDays = 10.0,
             effectiveDischargeDurationMs = 80L * 3600_000L,
             dataSufficiency = com.battery.analysis.domain.estimator.model.DataSufficiencyLevel.SUFFICIENT,
             screenOnEffectiveMs = 30L * 3600_000L,
@@ -1343,7 +1343,7 @@ class BatteryEnergyCalculatorTest {
             v2Result = v2Result,
             remainingEstimate = remEstimate
         )
-        assertTrue("亮屏统计范围必须以双空格缩进开头", msgOn.contains("\n  统计范围：最近 7 天\n"))
+        assertTrue("亮屏统计范围必须以双空格缩进开头", msgOn.contains("\n  统计范围：最近 10 天\n"))
         assertTrue("亮屏有效放电必须以双空格缩进开头", msgOn.contains("\n  有效放电：累计亮屏"))
         assertTrue("亮屏工况必须以双空格缩进开头", msgOn.contains("\n  亮屏工况：轻载"))
         assertTrue("工况功耗必须以双空格缩进开头", msgOn.contains("\n  工况功耗：轻载"))
@@ -1362,7 +1362,7 @@ class BatteryEnergyCalculatorTest {
             v2Result = v2Result,
             remainingEstimate = remEstimate
         )
-        assertTrue("息屏统计范围必须以双空格缩进开头", msgOff.contains("\n  统计范围：最近 7 天\n"))
+        assertTrue("息屏统计范围必须以双空格缩进开头", msgOff.contains("\n  统计范围：最近 10 天\n"))
         assertTrue("息屏有效放电必须以双空格缩进开头", msgOff.contains("\n  有效放电：累计息屏"))
         assertTrue("息屏待机工况必须以双空格缩进开头", msgOff.contains("\n  待机工况：唤醒"))
         assertTrue("息屏工况功耗必须以双空格缩进开头", msgOff.contains("\n  工况功耗：唤醒"))
@@ -1387,7 +1387,7 @@ class BatteryEnergyCalculatorTest {
         assertTrue("全局工况预期范围必须以双空格缩进开头", msgGlobal.contains("\n  工况预期范围："))
         assertTrue("全局工况预期范围必须包含重载与轻载括号", msgGlobal.contains("(重载)") && msgGlobal.contains("(轻载)"))
         assertTrue("全局预测综合功耗必须以双空格缩进开头", msgGlobal.contains("\n  预测综合功耗："))
-        assertTrue("全局统计范围必须以双空格缩进开头", msgGlobal.contains("\n  统计范围：最近 7 天\n"))
+        assertTrue("全局统计范围必须以双空格缩进开头", msgGlobal.contains("\n  统计范围：最近 10 天\n"))
         assertTrue("全局有效放电必须以双空格缩进开头", msgGlobal.contains("\n  有效放电：实际参与累计"))
         assertTrue("全局两态分布必须以双空格缩进开头", msgGlobal.contains("\n  两态分布：亮屏"))
         assertTrue("全局工况建模必须以双空格缩进开头", msgGlobal.contains("\n  工况建模：基于"))

@@ -106,7 +106,7 @@ object PowerDischargeMetricsViewBinder {
      * @param binding 放电速度布局绑定对象 [ItemPowerDischargeSpeedBinding]
      * @param overview 核心功耗指标概览数据实体 [PowerOverviewStats]，若无数据传入 null
      * @param totalCapacityWh 设备满电总能量（单位：Wh），若不可用传入 null
-     * @param sevenDaysStats 累积 7 天统计放电速度数据实体 [SevenDaysDischargeStats]，若无数据传入 null
+     * @param sevenDaysStats 累积 10 天基准统计放电速度数据实体 [SevenDaysDischargeStats]，若无数据传入 null
      * @param batteryLevelPercent 当前电池剩余电量百分比（0.0f ~ 100.0f），若不可用传入 null
      * @param remainingEnergyWh 当前电池剩余能量（单位：Wh），若不可用传入 null
      * @param tempCelsius 电池当前工作温度（单位：℃，可选），用于高精度修正实际物理化学可用能量 K_T
@@ -190,7 +190,7 @@ object PowerDischargeMetricsViewBinder {
             tvScreenOffRemaining.setUnitText(formatRemainingDurationOnly(remOffMs))
             tvGlobalRemaining.setUnitText(formatRemainingDurationOnly(remGlobalMs))
 
-            // 满电续航稳态标杆：优先采用 7 天大盘典型工况稳态满电续航，确保满电耐力标杆坚若磐石，
+            // 满电续航稳态标杆：优先采用 10 天大盘典型工况稳态满电续航，确保满电耐力标杆坚若磐石，
             // 绝不随应用切换或即时使用行为频繁变动（恢复旧版本极度稳定的满电体验）；大盘数据未就绪时降级采用基准推算
             val fullOnMs: Long? = sevenDaysStats?.v2Result?.screenOnFullRuntimeMs
                 ?: tripleResult.screenOnEstimate.benchmarkFullMs
@@ -631,7 +631,7 @@ object PowerDischargeMetricsViewBinder {
      * @param rowType 行分类标识（[BatteryEnergyCalculator.ROW_SCREEN_ON] 等）
      * @param totalCapacityWh 设备满充总能量容量（单位：Wh）
      * @param overview 当前放电统计实体 [PowerOverviewStats]，若无数据传入 null
-     * @param sevenDaysStats 过去 7 天统计实体 [SevenDaysDischargeStats]，用于动态提供待机底噪画像（可选）
+     * @param sevenDaysStats 过去 10 天统计实体 [SevenDaysDischargeStats]，用于动态提供待机底噪画像（可选）
      * @return 实测放电速率（单位：%/h，缺失时返回 null）
      */
     fun getEffectiveDischargeRate(
@@ -826,7 +826,7 @@ object PowerDischargeMetricsViewBinder {
      *
      * @param context Android 上下文对象，用于解析系统主题次要文字颜色
      * @param rate 统计放电速率百分比（单位：%/h）
-     * @param durationMs 7 天窗口内实际有效统计时长（单位：毫秒）
+     * @param durationMs 10 天窗口内实际有效统计时长（单位：毫秒）
      * @return 格式化后的富文本对象 [CharSequence]
      */
     fun formatSecondaryDischargeRateSpannable(
@@ -986,8 +986,8 @@ object PowerDischargeMetricsViewBinder {
     }
 
     /**
-     * 将 7 天滑动窗口内实际有效统计时长（毫秒）格式化为紧凑时长文本。
-     * 当持续时间大于等于 7 天时显示为 "7d"；
+     * 将 10 天滑动窗口内实际有效统计时长（毫秒）格式化为紧凑时长文本。
+     * 当持续时间大于等于 10 天时显示为 "10d"；
      * 当持续时间大于等于 1 天时显示为 "XdXXh" 格式（如 01d08h、05d19h）；
      * 当持续时间大于等于 1 小时时显示为 "XhXXm" 格式（如 04h30m、18h20m）；
      * 否则显示为 "Xm" 格式（如 25m、05m）。
@@ -1002,7 +1002,7 @@ object PowerDischargeMetricsViewBinder {
         val hours = (totalSec % 86400L) / 3600L
         val minutes = (totalSec % 3600L) / 60L
         return when {
-            days >= 7L -> "7d"
+            days >= 10L -> "10d"
             days > 0L -> String.format(Locale.getDefault(), "%02dd%02dh", days, hours)
             hours > 0L -> String.format(Locale.getDefault(), "%02dh%02dm", hours, minutes)
             else -> String.format(Locale.getDefault(), "%02dm", minutes.coerceAtLeast(1L))
@@ -1174,7 +1174,7 @@ object PowerDischargeMetricsViewBinder {
         fullMs: Long?,
         animate: Boolean = false
     ) {
-        // 若剩余可用时长有效但满电时长尚未就绪（如后台异步计算 7 天统计中），保持当前进度不变，杜绝中途归零闪烁
+        // 若剩余可用时长有效但满电时长尚未就绪（如后台异步计算 10 天统计中），保持当前进度不变，杜绝中途归零闪烁
         if (remainingMs != null && remainingMs > 0L && (fullMs == null || fullMs <= 0L) && progressBar.progress > 0) {
             return
         }

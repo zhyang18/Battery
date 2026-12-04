@@ -163,8 +163,8 @@ data class DischargeInterval(
  * 自适应历史窗口统计元信息指标实体类。
  * 封装窗口提取过程中实际覆盖的自然时间跨度、真实有效放电累计时长与数据充分性评定。
  *
- * @property windowDurationMs 实际覆盖的日历自然时间跨度（单位：毫秒，7天至30天之间）
- * @property windowDays 实际覆盖的日历自然天数（如 7.0 天或 18.5 天）
+ * @property windowDurationMs 实际覆盖的日历自然时间跨度（单位：毫秒，10天至30天之间）
+ * @property windowDays 实际覆盖的日历自然天数（如 10.0 天或 20.0 天）
  * @property effectiveDischargeDurationMs 实际参与统计的有效放电累计物理时长（单位：毫秒）
  * @property screenOnDurationMs 参与统计的有效亮屏累计时长（单位：毫秒）
  * @property screenOffDurationMs 参与统计的有效息屏累计时长（单位：毫秒）
@@ -189,7 +189,7 @@ enum class RuntimeModelVersion {
     FULL_RUNTIME_V1,
     /** 升级算法：有效历史窗口 + 工况条件化行为占比与稳健能量模型 */
     FULL_RUNTIME_V2,
-    /** 阶段三修正升级版本（v2.1）：自适应历史窗口(7~30天) + 时间衰减权重 + FCC满电优先级 + 严谨数据质量追溯 */
+    /** 阶段三修正升级版本（v2.1）：自适应历史窗口(10~30天) + 时间衰减权重 + FCC满电优先级 + 严谨数据质量追溯 */
     FULL_RUNTIME_V2_1,
     /** 阶段四细粒度升级版本（v2.2）：基于时序采样点工况连续切片 + 能量守恒校准 + 细粒度行为重构 */
     FULL_RUNTIME_V2_2
@@ -288,7 +288,7 @@ enum class RuntimeConfidenceLevel(val description: String) {
  *
  * @property windowStartMs 统计窗口起始绝对系统时间戳（毫秒）
  * @property windowEndMs 统计窗口结束绝对系统时间戳（毫秒）
- * @property windowDays 实际选定的日历历史窗口天数（7, 14 或 30 天）
+ * @property windowDays 实际选定的日历历史窗口天数（10, 20 或 30 天）
  * @property effectiveDischargeMs 窗口内参与统计的有效放电累计物理时长（毫秒）
  * @property screenOnMs 亮屏有效放电物理时长（毫秒）
  * @property screenOffMs 息屏有效放电物理时长（毫秒）
@@ -362,7 +362,7 @@ data class RuntimeProfile(
  * @property predictedScreenOnPowerWatts 预测的亮屏典型物理放电功率（单位：W，不可用时为 null）
  * @property predictedScreenOffPowerWatts 预测的息屏典型物理放电功率（单位：W，不可用时为 null）
  * @property qualityReasons 预测数据质量与依据说明列表（用于解释预测来源与可靠性）
- * @property historyWindowDays 实际生效的日历自然时间窗口跨度（单位：天，默认 7.0 天）
+ * @property historyWindowDays 实际生效的日历自然时间窗口跨度（单位：天，默认 10.0 天）
  * @property effectiveDischargeDurationMs 实际参与统计的有效放电累计物理时长（单位：毫秒）
  * @property dataSufficiency 历史样本数据充分性等级 [DataSufficiencyLevel]
  * @property screenOnEffectiveMs 实际统计的亮屏有效放电时长（单位：毫秒，可选）
@@ -388,7 +388,7 @@ data class FullChargeRuntimeResult(
     val predictedScreenOnPowerWatts: Double? = null,
     val predictedScreenOffPowerWatts: Double? = null,
     val qualityReasons: List<String> = emptyList(),
-    val historyWindowDays: Double = 7.0,
+    val historyWindowDays: Double = 10.0,
     val effectiveDischargeDurationMs: Long = effectiveHistoryMs,
     val dataSufficiency: DataSufficiencyLevel = DataSufficiencyLevel.SUFFICIENT,
     val screenOnEffectiveMs: Long? = null,

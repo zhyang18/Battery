@@ -64,7 +64,7 @@ class EnduranceRuntimeSmoother {
      * @property lastSmoothedRemainingMs 上次输出的平滑后剩余续航毫秒数
      * @property lastTimestampMs 上次计算时的系统物理挂钟时间戳（毫秒）
      * @property lastBatteryLevel 上次记录的电池剩余百分比
-     * @property hasAuthoritativeLongTerm 上次基准是否由完整权威的 7 天历史大样本驱动
+     * @property hasAuthoritativeLongTerm 上次基准是否由完整权威的 10 天历史大样本驱动
      * @property lastActiveDurationMs 上次记录的本维度累计物理活跃做功时长（毫秒，用于隔离跨状态时间流逝）
      */
     private data class DimensionState(
@@ -111,7 +111,7 @@ class EnduranceRuntimeSmoother {
      * @param recoveryDecayRatio 当前是否处于退出突变后的连续衰减过渡期（来自 [PowerStateDetector]）
      * @param batteryLevelPercent 当前电池剩余电量百分比（0.0 ~ 100.0，可选，用于感知外源物理充能注入）
      * @param drainRateMultiplier 动态能耗流速倍率（即时做功功率 / 基准稳态功率，默认 1.0）
-     * @param hasAuthoritativeLongTerm 本次预测是否基于完整权威的 7 天历史大样本习惯支撑
+     * @param hasAuthoritativeLongTerm 本次预测是否基于完整权威的 10 天历史大样本习惯支撑
      * @param activeDurationMs 本维度当前统计周期内真实累计的物理活跃时长（毫秒，可选，用于严格隔离亮屏与息屏各自流逝，杜绝跨态误扣）
      * @return 经过动态流速递减与工况阻尼平滑后的最终剩余续航毫秒数，数据不可用时如实返回 null
      */
@@ -167,8 +167,8 @@ class EnduranceRuntimeSmoother {
         }
 
         // 核心控制工程准则：检测算法模型权威基线升级（Authoritative Baseline Upgrade）
-        // 若上次平滑基准是在缺失 7 天历史大样本（无长期习惯）的退化状态下确立的（如冷启动首次粗暴推算），
-        // 而本次计算迎来了权威 7 天大样本（具备长期习惯支撑），此跃迁属于测量模型精度的质变升级。
+        // 若上次平滑基准是在缺失 10 天历史大样本（无长期习惯）的退化状态下确立的（如冷启动首次粗暴推算），
+        // 而本次计算迎来了权威 10 天大样本（具备长期习惯支撑），此跃迁属于测量模型精度的质变升级。
         // 为保障单向非递增准则：若权威模型计算出剩余续航更短（纠正了早期的虚高乐观预测），允许立即平滑重基准对齐；
         // 若权威模型计算值反而更高，则严禁表显逆向跳涨，保持以已输出值单向自然衰减，同时更新权威标记 hasAuthoritativeLongTerm = true。
         val isAuthoritativeUpgrade = !prevState.hasAuthoritativeLongTerm && hasAuthoritativeLongTerm

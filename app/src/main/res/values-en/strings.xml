@@ -48,9 +48,9 @@
     <string name="power_discharge_remaining_label">Remaining</string>
     <string name="power_discharge_full_duration_format">%s Full</string>
     <string name="power_discharge_full_duration_no_data">--</string>
-    <string name="power_screen_on_discharge_speed_tip">Current Screen-on Drain Rate\nLast 7 Days Screen-on Drain Rate\nFull Battery Screen-on Time</string>
-    <string name="power_screen_off_discharge_speed_tip">Current Screen-off Drain Rate\nLast 7 Days Screen-off Drain Rate\nFull Battery Screen-off Time</string>
-    <string name="power_global_discharge_speed_tip">Current Global Drain Rate\nLast 7 Days Global Drain Rate\nFull Battery Global Time</string>
+    <string name="power_screen_on_discharge_speed_tip">Current Screen-on Drain Rate\nLast 10 Days Screen-on Drain Rate\nFull Battery Screen-on Time</string>
+    <string name="power_screen_off_discharge_speed_tip">Current Screen-off Drain Rate\nLast 10 Days Screen-off Drain Rate\nFull Battery Screen-off Time</string>
+    <string name="power_global_discharge_speed_tip">Current Global Drain Rate\nLast 10 Days Global Drain Rate\nFull Battery Global Time</string>
     <string name="power_remaining_prefix">Left %s</string>
     <string name="power_value_format">%s</string>
     <string name="power_value_format_with_energy">%1$s (%2$s)</string>
@@ -1036,7 +1036,7 @@
     <string name="about_app_summary_desc">A professional Android utility crafted for precise power consumption analysis, battery health diagnosis, and real-time charging monitoring. Strictly adheres to absolute data authenticity, completely eliminating fabricated, dirty, or mocked readings.</string>
     <string name="about_core_features_title">🌟 Core Technical Highlights</string>
     <string name="about_feature_power_title">📊 Power Usage &amp; Breakdown</string>
-    <string name="about_feature_power_desc">Auto-senses discharge sessions, separates screen-on, screen-off, and deep sleep power metrics with real Wh integration, calculates full-charge endurance from 7-day benchmarks, and provides hardware-accelerated timeline canvas with per-app ranking.</string>
+    <string name="about_feature_power_desc">Auto-senses discharge sessions, separates screen-on, screen-off, and deep sleep power metrics with real Wh integration, calculates full-charge endurance from 10-day benchmarks, and provides hardware-accelerated timeline canvas with per-app ranking.</string>
     <string name="about_feature_charging_title">⚡ Fast Charging &amp; Thermal Trends</string>
     <string name="about_feature_charging_desc">Displays authentic cell and USB port wattage, computes net Wh energy intake via trapezoidal integration, and dynamically tracks power, battery percentage, and temperature in a 3-in-1 chart.</string>
     <string name="about_feature_health_title">🩺 Multi-Source Battery Health</string>
@@ -1178,7 +1178,7 @@
     <string name="prediction_session_sub_screen_on">(Screen-on %s)</string>
     <string name="prediction_session_sub_screen_off">(Screen-off %s)</string>
     <string name="prediction_session_sub_discharge">(Discharging %s)</string>
-    <string name="prediction_seven_days_drain_rate">• Past 7-day drain rate: %s</string>
+    <string name="prediction_seven_days_drain_rate">• Past 10-day drain rate: %s</string>
     <string name="prediction_full_screen_on_runtime">• Full screen-on runtime: %s</string>
     <string name="prediction_full_screen_on_runtime_with_conf">• Full screen-on runtime: %1$s (%2$s)</string>
     <string name="prediction_full_screen_off_runtime">• Full standby duration: %s</string>
@@ -1188,7 +1188,7 @@
     <string name="prediction_model_v2_tag_2_2">Upgraded Model (v2.2)</string>
     <string name="prediction_model_v2_tag_2_1">Upgraded Model (v2.1)</string>
     <string name="prediction_model_stat_range">"  Time Range: %s"</string>
-    <string name="prediction_window_past_7_days">Past 7 Days</string>
+    <string name="prediction_window_past_7_days">Past 10 Days</string>
     <string name="prediction_window_adaptive_format">Adaptively extended to past %.1f days</string>
     <string name="prediction_eff_screen_on_format">"  Effective Drain: Screen-on cumulative %1$s (%2$s)"</string>
     <string name="prediction_eff_screen_off_format">"  Effective Drain: Screen-off cumulative %1$s (%2$s)"</string>
@@ -1225,7 +1225,7 @@
     <string name="prediction_real_capacity">• Prediction based capacity: %s</string>
     <string name="prediction_full_estimates_header">\n📊 Full Charge Runtime Estimates:\n</string>
     <string name="prediction_mode_1_title">• Mode 1 (Global Weighted): %s</string>
-    <string name="prediction_mode_1_desc">"  Linear estimate based on 7-day total power"</string>
+    <string name="prediction_mode_1_desc">"  Linear estimate based on 10-day total power"</string>
     <string name="prediction_mode_2_title">• Mode 2 (Scenario Fusion): %s</string>
     <string name="prediction_mode_2_desc">"  Weighted by typical habit: %1$s on + %2$s off"</string>
     <string name="prediction_notes_header">\n💡 Notes:\n</string>

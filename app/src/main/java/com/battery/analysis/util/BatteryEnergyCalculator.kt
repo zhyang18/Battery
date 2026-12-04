@@ -839,8 +839,8 @@ object BatteryEnergyCalculator {
      *
      * @param rowType 行分类标识（[ROW_SCREEN_ON], [ROW_SCREEN_OFF], [ROW_GLOBAL]）
      * @param currentRatePercentPerHour 预测基准放电速度（单位：%/h，缺失时为 null）
-     * @param sevenDaysRatePercentPerHour 过去 7 天平均放电速度（单位：%/h，缺失时为 null）
-     * @param sevenDaysDurationMs 过去 7 天对应的实际有效统计时长（单位：毫秒，缺失时为 null）
+     * @param sevenDaysRatePercentPerHour 过去 10 天平均放电速度（单位：%/h，缺失时为 null）
+     * @param sevenDaysDurationMs 过去 10 天对应的实际有效统计时长（单位：毫秒，缺失时为 null）
      * @param fullDurationMs 充满电理论可用时长（模式1全局加权，单位：毫秒，缺失时为 null）
      * @param predictedCapacityWh 预测电池真实容量能量值（单位：Wh，若不可用传入 null）
      * @param predictedCapacityMah 预测电池真实容量电荷值（单位：mAh，若不可用传入 null）
@@ -1002,7 +1002,7 @@ object BatteryEnergyCalculator {
                         }
                     }
 
-                    // 亮屏满电续航时长：优先采用 7 天大盘稳态工况满电续航，确保满电标杆坚若磐石；无大盘时平滑降级采用基准推算
+                    // 亮屏满电续航时长：优先采用 10 天大盘稳态工况满电续航，确保满电标杆坚若磐石；无大盘时平滑降级采用基准推算
                     val effectiveFullOnMs = (v2Result?.screenOnFullRuntimeMs ?: remainingEstimate?.benchmarkFullMs ?: fullDurationMs)?.let { full ->
                         remainingEstimate?.remainingMs?.let { rem -> maxOf(full, rem) } ?: full
                     }
@@ -1035,11 +1035,11 @@ object BatteryEnergyCalculator {
                                 appendSubItem("历史大盘满电：$v2OnDurStr")
                             }
                             val pOnStr = v2Result.predictedScreenOnPowerWatts?.let { String.format(Locale.US, "%.2fW", it) }
-                            val windowStr = if (v2Result.historyWindowDays > 7.1) {
+                            val windowStr = if (v2Result.historyWindowDays > 10.1) {
                                 if (context != null) String.format(Locale.getDefault(), context.getString(R.string.prediction_window_adaptive_format), v2Result.historyWindowDays)
                                 else String.format(Locale.US, "自适应扩展至近 %.1f 天", v2Result.historyWindowDays)
                             } else {
-                                if (context != null) context.getString(R.string.prediction_window_past_7_days) else "最近 7 天"
+                                if (context != null) context.getString(R.string.prediction_window_past_7_days) else "最近 10 天"
                             }
                             val effOnStr = v2Result.screenOnEffectiveMs?.let { formatFullDuration(it) } ?: formatFullDuration(v2Result.effectiveDischargeDurationMs)
                             val suffDesc = v2Result.screenOnDataSufficiency.getDescription(context)
@@ -1209,7 +1209,7 @@ object BatteryEnergyCalculator {
                         }
                     }
 
-                    // 息屏满电待机时长：优先采用 7 天大盘稳态工况满电时长，确保满电标杆坚若磐石；无大盘时平滑降级采用基准推算
+                    // 息屏满电待机时长：优先采用 10 天大盘稳态工况满电时长，确保满电标杆坚若磐石；无大盘时平滑降级采用基准推算
                     val effectiveFullOffMs = (v2Result?.screenOffFullRuntimeMs ?: remainingEstimate?.benchmarkFullMs ?: fullDurationMs)?.let { full ->
                         remainingEstimate?.remainingMs?.let { rem -> maxOf(full, rem) } ?: full
                     }
@@ -1242,11 +1242,11 @@ object BatteryEnergyCalculator {
                                 appendSubItem("历史大盘待机：$v2OffDurStr")
                             }
                             val pOffStr = v2Result.predictedScreenOffPowerWatts?.let { String.format(Locale.US, "%.2fW", it) }
-                            val windowStr = if (v2Result.historyWindowDays > 7.1) {
+                            val windowStr = if (v2Result.historyWindowDays > 10.1) {
                                 if (context != null) String.format(Locale.getDefault(), context.getString(R.string.prediction_window_adaptive_format), v2Result.historyWindowDays)
                                 else String.format(Locale.US, "自适应扩展至近 %.1f 天", v2Result.historyWindowDays)
                             } else {
-                                if (context != null) context.getString(R.string.prediction_window_past_7_days) else "最近 7 天"
+                                if (context != null) context.getString(R.string.prediction_window_past_7_days) else "最近 10 天"
                             }
                             val effOffStr = v2Result.screenOffEffectiveMs?.let { formatFullDuration(it) } ?: formatFullDuration(v2Result.effectiveDischargeDurationMs)
                             val suffDesc = v2Result.screenOffDataSufficiency.getDescription(context)
@@ -1413,7 +1413,7 @@ object BatteryEnergyCalculator {
                         }
                     }
 
-                    // 全局满电综合续航时长：优先采用 7 天大盘稳态工况满电时长，确保满电标杆坚若磐石；无大盘时平滑降级采用基准推算
+                    // 全局满电综合续航时长：优先采用 10 天大盘稳态工况满电时长，确保满电标杆坚若磐石；无大盘时平滑降级采用基准推算
                     val effectiveFullGlobalMs = (v2Result?.fullRuntimeMs ?: remainingEstimate?.benchmarkFullMs ?: fullDurationMs)?.let { full ->
                         remainingEstimate?.remainingMs?.let { rem -> maxOf(full, rem) } ?: full
                     }
@@ -1450,11 +1450,11 @@ object BatteryEnergyCalculator {
                             } else {
                                 if (v2Result.usedRegimeModel) "工况条件化典型模型" else "全局物理基准降级"
                             }
-                            val windowStr = if (v2Result.historyWindowDays > 7.1) {
+                            val windowStr = if (v2Result.historyWindowDays > 10.1) {
                                 if (context != null) String.format(Locale.getDefault(), context.getString(R.string.prediction_window_adaptive_format), v2Result.historyWindowDays)
                                 else String.format(Locale.US, "自适应扩展至近 %.1f 天", v2Result.historyWindowDays)
                             } else {
-                                if (context != null) context.getString(R.string.prediction_window_past_7_days) else "最近 7 天"
+                                if (context != null) context.getString(R.string.prediction_window_past_7_days) else "最近 10 天"
                             }
                             val effTotalStr = formatFullDuration(v2Result.effectiveDischargeDurationMs)
                             val suffDesc = v2Result.dataSufficiency.getDescription(context)
@@ -1587,7 +1587,7 @@ object BatteryEnergyCalculator {
     }
 
     /**
-     * 将 7 天统计窗口内的有效统计时长格式化为友好紧凑字符串。
+     * 将 10 天统计窗口内的有效统计时长格式化为友好紧凑字符串。
      *
      * @param ms 实际有效统计时长物理毫秒数
      * @return 格式化后的紧凑时长字符串，数据无效时返回空字符串
@@ -1599,7 +1599,7 @@ object BatteryEnergyCalculator {
         val hours = (totalSec % 86400L) / 3600L
         val minutes = (totalSec % 3600L) / 60L
         return when {
-            days >= 7L -> "7d"
+            days >= 10L -> "10d"
             days > 0L -> String.format(Locale.getDefault(), "%02dd%02dh", days, hours)
             hours > 0L -> String.format(Locale.getDefault(), "%02dh%02dm", hours, minutes)
             else -> String.format(Locale.getDefault(), "%02dm", minutes.coerceAtLeast(1L))
@@ -1712,7 +1712,7 @@ object BatteryEnergyCalculator {
      * 运用自适应多时间尺度剩余续航估计模型 (v2.0) 一站式计算亮屏、息屏与全局三维剩余续航。
      *
      * @param overview 当前放电会话统计数据实体
-     * @param sevenDaysStats 过去 7 天核心统计指标实体
+     * @param sevenDaysStats 过去 10 天核心统计指标实体
      * @param batteryLevelPercent 当前电池电量百分比
      * @param remainingEnergyWh 当前电池剩余能量（单位：Wh）
      * @param totalCapacityWh 设备满充总能量（单位：Wh）
@@ -1745,13 +1745,13 @@ object BatteryEnergyCalculator {
 
     /**
      * 基于自适应置信度动态加权融合模型计算理论剩余续航物理毫秒数。
-     * 结合当前放电会话的实测放电速度与近 7 天累计历史大样本基准放电速度，
+     * 结合当前放电会话的实测放电速度与近 10 天累计历史大样本基准放电速度，
      * 根据当前放电周期的实际统计时长动态计算置信度权重，平滑过滤瞬态噪声与启动尖峰，
      * 并根据剩余电量（或剩余能量）严谨推算剩余续航时长。
      * 严格遵循物理守恒与零虚构原则，数据不足时忠实返回 null。
      *
      * @param currentRatePercentPerHour 当前周期放电速度（单位：%/h，缺失时为 null）
-     * @param sevenDaysRatePercentPerHour 过去7天累计使用时间加权放电速度（单位：%/h，缺失时为 null）
+     * @param sevenDaysRatePercentPerHour 过去10天累计使用时间加权放电速度（单位：%/h，缺失时为 null）
      * @param currentDurationMs 当前周期已持续的有效统计时长（单位：毫秒）
      * @param remainingBatteryPercent 当前电池剩余电量百分比（取值 0.0f ~ 100.0f，缺失时为 null）
      * @param remainingEnergyWh 当前电池剩余能量（单位：Wh，可选）

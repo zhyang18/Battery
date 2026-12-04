@@ -9,70 +9,70 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * 累积 7 天物理使用时间放电计算器专项单元测试类。
+ * 累积 10 天物理使用时间放电计算器专项单元测试类。
  * 覆盖验证：
  * 1. [SevenDaysDischargeCalculator.MetricAccumulator] 累加器的物理等比截断与能量守恒；
- * 2. 样本数据不足 7 天（168 小时）时的真实值保留与零假数据验证；
+ * 2. 样本数据不足 10 天（240 小时）时的真实值保留与零假数据验证；
  * 3. 放电百分比速率（%/h）与充满电可用理论时长的物理公式换算；
  * 4. 紧凑时长字符串解析及边界异常情况防护。
  */
 class SevenDaysDischargeCalculatorTest {
 
     /**
-     * 7 天物理毫秒时长常量（168 小时）。
+     * 10 天物理毫秒时长常量（240 小时）。
      */
-    private val sevenDaysMs = 7L * 24L * 3600L * 1000L
+    private val tenDaysMs = 10L * 24L * 3600L * 1000L
 
     /**
-     * 测试累加器在跨越 168 小时边界时的精确等比裁剪，验证时长精确满 168 小时且平均功率与能量严格守恒。
+     * 测试累加器在跨越 240 小时边界时的精确等比裁剪，验证时长精确满 240 小时且平均功率与能量严格守恒。
      */
     @Test
     fun testMetricAccumulatorExactBoundaryClipping() {
-        val accumulator = SevenDaysDischargeCalculator.MetricAccumulator(sevenDaysMs)
+        val accumulator = SevenDaysDischargeCalculator.MetricAccumulator(tenDaysMs)
 
-        // 第一段：100 小时，能耗 200 Wh（平均功率 2.0 W）
-        val firstDurMs = 100L * 3600L * 1000L
-        val firstEnergyWh = 200.0
+        // 第一段：160 小时，能耗 320 Wh（平均功率 2.0 W）
+        val firstDurMs = 160L * 3600L * 1000L
+        val firstEnergyWh = 320.0
         accumulator.add(firstDurMs, firstEnergyWh)
 
         assertEquals("第一段时长累加正确", firstDurMs, accumulator.accumulatedDurationMs)
         assertEquals("第一段能耗累加正确", firstEnergyWh, accumulator.accumulatedEnergyWh, 0.0001)
-        assertFalse("100小时尚未达到168小时上限", accumulator.isFull())
+        assertFalse("160小时尚未达到240小时上限", accumulator.isFull())
 
         // 第二段：100 小时，能耗 300 Wh（平均功率 3.0 W）
-        // 剩余需要时长：168 - 100 = 68 小时
-        // 截断比例：68 / 100 = 0.68
-        // 截断纳入能耗：300 * 0.68 = 204.0 Wh
+        // 剩余需要时长：240 - 160 = 80 小时
+        // 截断比例：80 / 100 = 0.80
+        // 截断纳入能耗：300 * 0.80 = 240.0 Wh
         val secondDurMs = 100L * 3600L * 1000L
         val secondEnergyWh = 300.0
         accumulator.add(secondDurMs, secondEnergyWh)
 
-        assertEquals("总时长精确达到 7 天 168 小时", sevenDaysMs, accumulator.accumulatedDurationMs)
-        val expectedTotalEnergy = 200.0 + (300.0 * (68.0 / 100.0))
+        assertEquals("总时长精确达到 10 天 240 小时", tenDaysMs, accumulator.accumulatedDurationMs)
+        val expectedTotalEnergy = 320.0 + (300.0 * (80.0 / 100.0))
         assertEquals("总能耗精确按比例守恒截断", expectedTotalEnergy, accumulator.accumulatedEnergyWh, 0.0001)
         assertTrue("累加器已满", accumulator.isFull())
 
         // 再次追加无效数据，验证不会超出上限
         accumulator.add(10L * 3600L * 1000L, 50.0)
-        assertEquals("已满后不再追加任何时长", sevenDaysMs, accumulator.accumulatedDurationMs)
+        assertEquals("已满后不再追加任何时长", tenDaysMs, accumulator.accumulatedDurationMs)
         assertEquals("已满后不再追加任何能耗", expectedTotalEnergy, accumulator.accumulatedEnergyWh, 0.0001)
     }
 
     /**
-     * 测试数据样本不足 7 天时的累加器表现，验证忠实保留真实历史累积值，杜绝虚构数据与过度保底。
+     * 测试数据样本不足 10 天时的累加器表现，验证忠实保留真实历史累积值，杜绝虚构数据与过度保底。
      */
     @Test
-    fun testMetricAccumulatorWhenDataLessThanSevenDays() {
-        val accumulator = SevenDaysDischargeCalculator.MetricAccumulator(sevenDaysMs)
+    fun testMetricAccumulatorWhenDataLessThanTenDays() {
+        val accumulator = SevenDaysDischargeCalculator.MetricAccumulator(tenDaysMs)
 
-        // 设备仅有 2 天 5 小时数据（53 小时）
-        val actualDurMs = 53L * 3600L * 1000L
-        val actualEnergyWh = 85.5
+        // 设备仅有 8 天 5 小时数据（197 小时，超过旧 7 天但未满 10 天）
+        val actualDurMs = 197L * 3600L * 1000L
+        val actualEnergyWh = 295.5
         accumulator.add(actualDurMs, actualEnergyWh)
 
-        assertEquals("如实保留 53 小时真实时长", actualDurMs, accumulator.accumulatedDurationMs)
-        assertEquals("如实保留 85.5 Wh 真实能耗", actualEnergyWh, accumulator.accumulatedEnergyWh, 0.0001)
-        assertFalse("不足 7 天时不应标记为满", accumulator.isFull())
+        assertEquals("如实保留 197 小时真实时长", actualDurMs, accumulator.accumulatedDurationMs)
+        assertEquals("如实保留 295.5 Wh 真实能耗", actualEnergyWh, accumulator.accumulatedEnergyWh, 0.0001)
+        assertFalse("不足 10 天时不应标记为满", accumulator.isFull())
     }
 
     /**

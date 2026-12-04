@@ -31,7 +31,7 @@ import kotlin.math.abs
  * 1. 恒定功耗与多工况分段功耗的物理能量做功守恒；
  * 2. 持续时间加权 vs 样本计数的抗采样偏置能力；
  * 3. 满充能量多级来源优先级与防二次 SOH 衰减扣除；
- * 4. 168 小时历史放电有效区间规范化与边界物理等比裁剪；
+ * 4. 240 小时历史放电有效区间规范化与边界物理等比裁剪；
  * 5. 工况分布不足时的全局加权基准安全平滑降级；
  * 6. 零假数据原则：数据缺失、历史不足或非物理值时的安全 null 防护。
  */
@@ -189,16 +189,16 @@ class FullChargeRuntimeEstimatorTest {
     }
 
     /**
-     * 测试有效放电区间提取并在跨越 168 小时自然墙钟时间窗口边界时执行物理等比截断。
+     * 测试有效放电区间提取并在跨越 240 小时（10 天）自然墙钟时间窗口边界时执行物理等比截断。
      */
     @Test
     fun testDischargeIntervalBoundaryClipping() {
-        val sevenDaysMs = 7L * 24L * 3600L * 1000L
+        val tenDaysMs = 10L * 24L * 3600L * 1000L
         val now = System.currentTimeMillis()
 
-        // 构造一个在当前自然时间窗口内的 100 小时已归档历史记录（从 now - 100h 到 now）
+        // 构造一个在当前自然时间窗口内的 120 小时已归档历史记录（从 now - 120h 到 now）
         val record1 = PowerUsageRecord(
-            id = now - 100L * 3600L * 1000L,
+            id = now - 120L * 3600L * 1000L,
             lastCheckpointTime = now,
             recordTime = "2026-10-14 10:00:00",
             levelPercent = 80,
@@ -209,9 +209,9 @@ class FullChargeRuntimeEstimatorTest {
             avgPowerWatts = 2.0f,
             screenOnPowerWatts = 3.0f,
             screenOffPowerWatts = 1.0f,
-            screenOnDurationText = "50h",
-            screenOffDurationText = "50h",
-            totalDurationText = "100h",
+            screenOnDurationText = "60h",
+            screenOffDurationText = "60h",
+            totalDurationText = "120h",
             remainingScreenOnText = "",
             remainingCompositeText = "",
             remainingScreenOffText = "",
@@ -219,17 +219,17 @@ class FullChargeRuntimeEstimatorTest {
             appCount = 0,
             trendPointsJson = "",
             appListJson = "",
-            screenOnEnergyWh = 150f,
-            screenOffEnergyWh = 50f,
-            totalEnergyWh = 200f,
+            screenOnEnergyWh = 180f,
+            screenOffEnergyWh = 60f,
+            totalEnergyWh = 240f,
             isCompleted = true
         )
 
-        // 构造一个结束于 now - 120h，持续 100 小时的历史记录（跨越 now - 168h 边界 52 小时）
-        // 落在 [now - 168h, now] 窗口内的有效放电时长为 100h + 48h = 148h
+        // 构造一个结束于 now - 192h，持续 100 小时的历史记录（跨越 now - 240h 边界 52 小时）
+        // 落在 [now - 240h, now] 窗口内的有效放电时长为 120h + 48h = 168h
         val record2 = PowerUsageRecord(
-            id = now - 220L * 3600L * 1000L,
-            lastCheckpointTime = now - 120L * 3600L * 1000L,
+            id = now - 292L * 3600L * 1000L,
+            lastCheckpointTime = now - 192L * 3600L * 1000L,
             recordTime = "2026-10-10 10:00:00",
             levelPercent = 80,
             voltageVolts = 3.85f,
@@ -258,13 +258,13 @@ class FullChargeRuntimeEstimatorTest {
         val intervals = sampleNormalizer.extractDischargeIntervals(
             currentOverview = null,
             allRecords = listOf(record1, record2),
-            maxTargetDurationMs = sevenDaysMs,
+            maxTargetDurationMs = tenDaysMs,
             baseTimestamp = now
         )
 
         val totalMs = intervals.sumOf { it.durationMs }
-        val expectedMs = 148L * 3600L * 1000L
-        assertEquals("落在 168 小时自然时间窗口内的物理时长精确为 148 小时", expectedMs, totalMs)
+        val expectedMs = 168L * 3600L * 1000L
+        assertEquals("落在 240 小时自然时间窗口内的物理时长精确为 168 小时", expectedMs, totalMs)
         assertTrue("存在区间被精准截断", intervals.isNotEmpty())
     }
 
@@ -338,15 +338,13 @@ class FullChargeRuntimeEstimatorTest {
 
     /**
      * 测试自适应历史时间窗口场景 1：
-     * 当最近 7 天内具备充足的亮屏与息屏样本时（如亮屏 8h、息屏 16h、总计 24h），
-     * 算法立即停止向前回溯，统计窗口严格锁定为 7.0 天，全样本衰减权重严格为 1.0，充分性评级为 SUFFICIENT。
+     * 当最近 10 天内具备充足的亮屏与息屏样本时（包含第 9 天的历史记录），
+     * 算法立即停止向前回溯，统计窗口严格锁定为 10.0 天，全样本衰减权重严格为 1.0，充分性评级为 SUFFICIENT。
      */
     @Test
-    fun testAdaptiveWindowSufficientIn7DaysStopsEarly() {
+    fun testAdaptiveWindowSufficientIn10DaysStopsEarly() {
         val now = System.currentTimeMillis()
-        // 构造近 3 天内的充足样本：
-        // 1. 亮屏放电 8 小时 (28,800,000 ms)
-        // 2. 息屏放电 16 小时 (57,600,000 ms)
+        // 构造近 10 天内（第 9 天与第 1 天）的充足样本：
         val rec1 = PowerUsageRecord(
             id = now - 24L * 3600L * 1000L,
             recordTime = "2026-10-15 10:00:00",
@@ -358,9 +356,9 @@ class FullChargeRuntimeEstimatorTest {
             avgPowerWatts = 1.0f,
             screenOnPowerWatts = 2.0f,
             screenOffPowerWatts = 0.2f,
-            screenOnDurationText = "8h",
-            screenOffDurationText = "16h",
-            totalDurationText = "24h",
+            screenOnDurationText = "4h",
+            screenOffDurationText = "8h",
+            totalDurationText = "12h",
             remainingScreenOnText = "",
             remainingCompositeText = "",
             remainingScreenOffText = "",
@@ -368,12 +366,39 @@ class FullChargeRuntimeEstimatorTest {
             appCount = 0,
             trendPointsJson = "",
             appListJson = "",
-            screenOnEnergyWh = 16f,
-            screenOffEnergyWh = 3.2f,
-            totalEnergyWh = 19.2f
+            screenOnEnergyWh = 8f,
+            screenOffEnergyWh = 1.6f,
+            totalEnergyWh = 9.6f
         )
 
-        // 构造一个 15 天前的旧记录（若 7 天充分，绝不应回溯到此条记录）
+        // 构造第 9 天的样本（应当被纳入 10 天基准窗口且全额权重 1.0）
+        val rec9d = PowerUsageRecord(
+            id = now - 9L * 24L * 3600L * 1000L,
+            recordTime = "2026-10-07 10:00:00",
+            levelPercent = 85,
+            voltageVolts = 3.85f,
+            temperature = 25f,
+            energyWh = 10f,
+            isCharging = false,
+            avgPowerWatts = 1.0f,
+            screenOnPowerWatts = 2.0f,
+            screenOffPowerWatts = 0.2f,
+            screenOnDurationText = "4h",
+            screenOffDurationText = "8h",
+            totalDurationText = "12h",
+            remainingScreenOnText = "",
+            remainingCompositeText = "",
+            remainingScreenOffText = "",
+            isShizukuRealData = false,
+            appCount = 0,
+            trendPointsJson = "",
+            appListJson = "",
+            screenOnEnergyWh = 8f,
+            screenOffEnergyWh = 1.6f,
+            totalEnergyWh = 9.6f
+        )
+
+        // 构造一个 15 天前的旧记录（若 10 天充分，绝不应回溯到此条记录）
         val oldRec = PowerUsageRecord(
             id = now - 15L * 24L * 3600L * 1000L,
             recordTime = "2026-10-01 10:00:00",
@@ -402,23 +427,24 @@ class FullChargeRuntimeEstimatorTest {
 
         val (intervals, metrics) = sampleNormalizer.extractAdaptiveDischargeIntervals(
             currentOverview = null,
-            allRecords = listOf(rec1, oldRec),
+            allRecords = listOf(rec1, rec9d, oldRec),
             baseTimestamp = now
         )
 
-        assertEquals("7天内充足，窗口跨度严格为 7.0 天", 7.0, metrics.windowDays, 0.01)
+        assertEquals("10天内充足，窗口跨度严格为 10.0 天", 10.0, metrics.windowDays, 0.01)
         assertEquals("充分性评级为 SUFFICIENT", DataSufficiencyLevel.SUFFICIENT, metrics.sufficiency)
+        assertTrue("第9天样本被纳入 10 天窗口", intervals.any { it.endTimeMs < now - 7L * 24L * 3600L * 1000L })
         assertTrue("所有提取的样本衰减权重均为 1.0", intervals.all { it.ageWeight == 1.0 })
-        assertTrue("15天前记录未被包含", intervals.none { it.endTimeMs < now - 7L * 24L * 3600L * 1000L })
+        assertTrue("15天前记录未被包含", intervals.none { it.endTimeMs < now - 10L * 24L * 3600L * 1000L })
     }
 
     /**
      * 测试自适应历史时间窗口场景 2：
-     * 当最近 7 天内样本不足（仅有 2 小时亮屏），算法自适应向前扩展至 14~30 天并补齐样本；
-     * 超出 7 天的旧记录严格计算指数衰减权重 w_age = exp(-(a - 7.0) / 7.0) < 1.0。
+     * 当最近 10 天内样本不足（仅有 2 小时亮屏），算法自适应向前扩展至 20~30 天并补齐样本；
+     * 超出 10 天的旧记录严格计算指数衰减权重 w_age = exp(-(a - 10.0) / 7.0) < 1.0。
      */
     @Test
-    fun testAdaptiveWindowExpandsWhen7DaysSparseWithDecay() {
+    fun testAdaptiveWindowExpandsWhen10DaysSparseWithDecay() {
         val now = System.currentTimeMillis()
         // 近 2 天内仅有 2 小时亮屏放电（不足以满足充足标准）
         val sparseRec = PowerUsageRecord(
@@ -447,11 +473,11 @@ class FullChargeRuntimeEstimatorTest {
             totalEnergyWh = 4f
         )
 
-        // 14 天前存在 20 小时息屏记录与 10 小时亮屏记录
+        // 17 天前存在 20 小时息屏记录与 10 小时亮屏记录
         val pastRec = PowerUsageRecord(
-            id = now - 14L * 24L * 3600L * 1000L - 30L * 3600L * 1000L,
-            lastCheckpointTime = now - 14L * 24L * 3600L * 1000L,
-            recordTime = "2026-10-02 10:00:00",
+            id = now - 17L * 24L * 3600L * 1000L - 30L * 3600L * 1000L,
+            lastCheckpointTime = now - 17L * 24L * 3600L * 1000L,
+            recordTime = "2026-09-29 10:00:00",
             levelPercent = 80,
             voltageVolts = 3.85f,
             temperature = 25f,
@@ -481,12 +507,12 @@ class FullChargeRuntimeEstimatorTest {
             baseTimestamp = now
         )
 
-        assertTrue("窗口成功扩展至大于 7 天 (实际: ${metrics.windowDays})", metrics.windowDays >= 14.0)
+        assertTrue("窗口成功扩展至大于 10 天 (实际: ${metrics.windowDays})", metrics.windowDays >= 20.0)
         assertTrue("存在时间衰减权重 < 1.0 的旧样本", intervals.any { it.ageWeight < 1.0 })
 
-        // 14 天前的样本年龄为 14 天，超出 7 天部分为 7 天，exp(-7/7) = exp(-1) ≈ 0.368
-        val oldInterval = intervals.first { it.endTimeMs <= now - 10L * 24L * 3600L * 1000L }
-        assertEquals("14天前样本权重严格约为 0.368", 0.368, oldInterval.ageWeight, 0.05)
+        // 17 天前的样本年龄为 17 天，超出 10 天部分为 7 天，exp(-7/7) = exp(-1) ≈ 0.368
+        val oldInterval = intervals.first { it.endTimeMs <= now - 12L * 24L * 3600L * 1000L }
+        assertEquals("17天前样本权重严格约为 0.368", 0.368, oldInterval.ageWeight, 0.05)
 
         // 验证 FullChargeRuntimeEstimator 一站式计算正确融入 metrics
         val fullEnergy = FullChargeEnergyEstimate(
@@ -574,17 +600,17 @@ class FullChargeRuntimeEstimatorTest {
     }
 
     /**
-     * 测试 1：7 天数据充足（亮屏 20h，至少 2 个稳定工况）。
-     * 预期：自适应历史窗口选择器锁定窗口为 7 天，停止向前扩展。
+     * 测试 1：10 天数据充足（亮屏 20h，至少 2 个稳定工况，包含第 9 天记录）。
+     * 预期：自适应历史窗口选择器锁定窗口为 10 天，停止向前扩展。
      */
     @Test
-    fun testCase1_7DaysSufficientStopsExtension() {
+    fun testCase1_10DaysSufficientStopsExtension() {
         val now = System.currentTimeMillis()
         val selector = com.battery.analysis.domain.estimator.DefaultHistoricalWindowSelector(
             sampleNormalizer = sampleNormalizer
         )
 
-        // 构造近 3 天内包含 20 小时亮屏、涵盖日常与轻载两个稳定工况的记录
+        // 构造近 10 天内包含 20 小时亮屏、涵盖日常与轻载两个稳定工况的记录
         // 记录 1：亮屏轻载 5 小时 (1.0 W)
         val recLight = PowerUsageRecord(
             id = now - 24L * 3600L * 1000L,
@@ -612,10 +638,10 @@ class FullChargeRuntimeEstimatorTest {
             totalEnergyWh = 5f
         )
 
-        // 记录 2：亮屏日常 15 小时 (1.8 W)
+        // 记录 2：第 9 天亮屏日常 15 小时 (1.8 W)
         val recNormal = PowerUsageRecord(
-            id = now - 48L * 3600L * 1000L,
-            recordTime = "2026-10-17 10:00:00",
+            id = now - 9L * 24L * 3600L * 1000L,
+            recordTime = "2026-10-10 10:00:00",
             levelPercent = 70,
             voltageVolts = 3.85f,
             temperature = 25f,
@@ -640,23 +666,23 @@ class FullChargeRuntimeEstimatorTest {
         )
 
         val window = selector.select(now, listOf(recLight, recNormal))
-        assertEquals("7天充足时锁定为 7 天窗口", 7, window.windowDays)
+        assertEquals("10天充足时锁定为 10 天窗口", 10, window.windowDays)
         assertEquals("充分性为 SUFFICIENT", DataSufficiencyLevel.SUFFICIENT, window.metrics.sufficiency)
     }
 
     /**
-     * 测试 2：7 天不足（亮屏仅 2h）。
-     * 预期：自适应扩展到 14 天。
+     * 测试 2：10 天不足（亮屏仅 2h）。
+     * 预期：自适应扩展到 20 天。
      */
     @Test
-    fun testCase2_7DaysSparseExpandsTo14Days() {
+    fun testCase2_10DaysSparseExpandsTo20Days() {
         val now = System.currentTimeMillis()
         val selector = com.battery.analysis.domain.estimator.DefaultHistoricalWindowSelector(
             sampleNormalizer = sampleNormalizer
         )
 
         // 近 2 天内仅有 2 小时亮屏
-        val recSparse7d = PowerUsageRecord(
+        val recSparse10d = PowerUsageRecord(
             id = now - 24L * 3600L * 1000L,
             recordTime = "2026-10-18 10:00:00",
             levelPercent = 95,
@@ -682,10 +708,10 @@ class FullChargeRuntimeEstimatorTest {
             totalEnergyWh = 4f
         )
 
-        // 10 天前有 15 小时多工况记录（落在 14 天窗口内）
-        val rec10d = PowerUsageRecord(
-            id = now - 10L * 24L * 3600L * 1000L,
-            recordTime = "2026-10-09 10:00:00",
+        // 15 天前有 15 小时多工况记录（落在 20 天窗口内）
+        val rec15d = PowerUsageRecord(
+            id = now - 15L * 24L * 3600L * 1000L,
+            recordTime = "2026-10-04 10:00:00",
             levelPercent = 60,
             voltageVolts = 3.85f,
             temperature = 25f,
@@ -709,22 +735,22 @@ class FullChargeRuntimeEstimatorTest {
             totalEnergyWh = 14f
         )
 
-        val window = selector.select(now, listOf(recSparse7d, rec10d))
-        assertEquals("7天不足时自适应扩展至 14 天", 14, window.windowDays)
+        val window = selector.select(now, listOf(recSparse10d, rec15d))
+        assertEquals("10天不足时自适应扩展至 20 天", 20, window.windowDays)
     }
 
     /**
-     * 测试 3：14 天仍不足。
+     * 测试 3：20 天仍不足。
      * 预期：自适应扩展到 30 天。
      */
     @Test
-    fun testCase3_14DaysSparseExpandsTo30Days() {
+    fun testCase3_20DaysSparseExpandsTo30Days() {
         val now = System.currentTimeMillis()
         val selector = com.battery.analysis.domain.estimator.DefaultHistoricalWindowSelector(
             sampleNormalizer = sampleNormalizer
         )
 
-        // 7天内仅有 1h 亮屏
+        // 10天内仅有 1h 亮屏
         val rec1d = PowerUsageRecord(
             id = now - 24L * 3600L * 1000L,
             recordTime = "2026-10-18 10:00:00",
@@ -751,10 +777,10 @@ class FullChargeRuntimeEstimatorTest {
             totalEnergyWh = 2f
         )
 
-        // 20 天前有 15h 记录（落在 30 天窗口内）
-        val rec20d = PowerUsageRecord(
-            id = now - 20L * 24L * 3600L * 1000L,
-            recordTime = "2026-09-29 10:00:00",
+        // 25 天前有 15h 记录（落在 30 天窗口内，超出 20 天窗口）
+        val rec25d = PowerUsageRecord(
+            id = now - 25L * 24L * 3600L * 1000L,
+            recordTime = "2026-09-24 10:00:00",
             levelPercent = 60,
             voltageVolts = 3.85f,
             temperature = 25f,
@@ -778,8 +804,8 @@ class FullChargeRuntimeEstimatorTest {
             totalEnergyWh = 27f
         )
 
-        val window = selector.select(now, listOf(rec1d, rec20d))
-        assertEquals("14天仍不足时扩展至 30 天", 30, window.windowDays)
+        val window = selector.select(now, listOf(rec1d, rec25d))
+        assertEquals("20天仍不足时扩展至 30 天", 30, window.windowDays)
     }
 
     /**

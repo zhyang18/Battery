@@ -268,14 +268,14 @@ class RuntimeEstimator(
 
         if (hasSessionData && hasLongData) {
             if (onPowerEstimator.totalSessionDurationMs < 300_000L) {
-                qualityReasons.add("基于当前剩余电量，优先参考近7天亮屏习惯基准稳态推算")
+                qualityReasons.add("基于当前剩余电量，优先参考近10天亮屏习惯基准稳态推算")
             } else {
                 qualityReasons.add("基于当前剩余电量与实测连续亮屏多时间尺度融合")
             }
         } else if (hasSessionData) {
             qualityReasons.add("基于当前剩余电量与实测亮屏特征直接推算")
         } else if (hasLongData) {
-            qualityReasons.add("基于当前剩余电量与近7天亮屏历史大样本基准推算")
+            qualityReasons.add("基于当前剩余电量与近10天亮屏历史大样本基准推算")
         }
 
         if (batteryLevelPercent != null && batteryLevelPercent < 10.0f) {
@@ -374,14 +374,14 @@ class RuntimeEstimator(
 
         if (hasSessionData && hasLongData) {
             if (offPowerEstimator.totalSessionDurationMs < 300_000L) {
-                qualityReasons.add("基于当前剩余电量，优先参考近7天待机习惯基准稳态推算")
+                qualityReasons.add("基于当前剩余电量，优先参考近10天待机习惯基准稳态推算")
             } else {
                 qualityReasons.add("基于当前剩余电量与实测待机休眠唤醒多时间尺度融合")
             }
         } else if (hasSessionData) {
             qualityReasons.add("基于当前剩余电量与实测待机特征直接推算")
         } else if (hasLongData) {
-            qualityReasons.add("基于当前剩余电量与近7天待机历史大样本基准推算")
+            qualityReasons.add("基于当前剩余电量与近10天待机历史大样本基准推算")
         }
 
         if (batteryLevelPercent != null && batteryLevelPercent < 10.0f) {
@@ -585,12 +585,12 @@ class RuntimeEstimator(
 
     /**
      * 一站式整合估算亮屏、息屏与全局综合三维度的剩余续航预测结果。
-     * 从当前会话指标与过去 7 天统计中提取物理功率与持续时长，构建多时间尺度估计器并执行物理能量做功预测。
+     * 从当前会话指标与过去 10 天基准统计中提取物理功率与持续时长，构建多时间尺度估计器并执行物理能量做功预测。
      * 自动对接大样本历史画像 [com.battery.analysis.domain.estimator.model.RuntimeProfile] 中的实测工况功率，
      * 杜绝任何人造假数据或硬编码阈值。
      *
      * @param overview 当前放电会话的功耗核心统计实体 [com.battery.analysis.manager.PowerOverviewStats]
-     * @param sevenDaysStats 过去 7 天大样本物理放电统计实体 [com.battery.analysis.model.SevenDaysDischargeStats]
+     * @param sevenDaysStats 过去 10 天基准大样本物理放电统计实体 [com.battery.analysis.model.SevenDaysDischargeStats]
      * @param batteryLevelPercent 当前电池剩余电量百分比（0.0 ~ 100.0）
      * @param remainingEnergyWh 当前电池剩余能量（单位：Wh，可选）
      * @param totalCapacityWh 电池满充总能量容量（单位：Wh，可选）
@@ -807,7 +807,7 @@ class RuntimeEstimator(
         // 息屏绝大多数时间处于 AP 深度睡眠（Deep Sleep / Suspend），后台采样协程挂起；
         // 离散采集到的极少数点几乎全为灭屏瞬态或偶发唤醒锁峰值（1.2W~1.8W），数学上属于典型有偏样本（Wakeup Bias）。
         // 若强行注入会导致待机 Fast EWMA 被虚高拉抬并误触发工况突变，打压 Long 稳态基准。
-        // 息屏稳态由库仑计能量积分 sessionOffWatts 与 7 天大样本典型待机基准 longOffPower 联合驱动，天然免受瞬态噪声污染。
+        // 息屏稳态由库仑计能量积分 sessionOffWatts 与 10 天大样本典型待机基准 longOffPower 联合驱动，天然免受瞬态噪声污染。
         if (finalGlobalSamples.isNotEmpty()) {
             globalFallbackEstimator.feedSessionTrendSamples(finalGlobalSamples)
         }
@@ -835,7 +835,7 @@ class RuntimeEstimator(
             totalCapacityWh = totalCapacityWh
         )
 
-        // 5. 全局综合续航推算（融合当前放电周期/滑动窗口近期行为与 7 天长期习惯，自适应连续阻尼加权）
+        // 5. 全局综合续航推算（融合当前放电周期/滑动窗口近期行为与 10 天长期习惯，自适应连续阻尼加权）
         val longScreenOnRatio = sevenDaysStats?.v2Result?.profile?.screenOnRatio
             ?: sevenDaysStats?.sceneScreenOnRatio?.toDouble()
 
@@ -896,7 +896,7 @@ class RuntimeEstimator(
         val smoother = EnduranceRuntimeSmoother.getInstance()
 
         // 亮屏基准功率与动态流速倍率计算：
-        // 若具备近 7 天长期大样本习惯 longOnPower，以此作为锚定基准，并以即时实际做功功率评估加速/减速流速（如游戏 3x、看书 0.6x），
+        // 若具备近 10 天长期大样本习惯 longOnPower，以此作为锚定基准，并以即时实际做功功率评估加速/减速流速（如游戏 3x、看书 0.6x），
         // 彻底终结 5 分钟短时游戏将整天 8 小时大盘腰斩至 3 小时的短视外推缺陷；若无长期习惯则平滑遵循当前多时间尺度融合结果
         val baseOnPower = longOnPower?.takeIf { it > 0.0 } ?: onEstimate.predictedPowerWatts?.takeIf { it > 0.0 }
         val actualOnPower = onEstimator.getFastPower()?.takeIf { it > 0.0 } ?: onEstimate.predictedPowerWatts?.takeIf { it > 0.0 } ?: baseOnPower
@@ -913,7 +913,7 @@ class RuntimeEstimator(
         } else null
 
         // 核心物理基准锚定：
-        // 优先基于 7 天历史大样本的稳态物理放电功率 longOnPower 结合当前可用能量推算基准续航，
+        // 优先基于 10 天历史大样本的稳态物理放电功率 longOnPower 结合当前可用能量推算基准续航，
         // 确保基准随着可用能量或电量自然消耗呈现坚若磐石的单调线性递减（恢复历史极佳的线性体验）；
         // 仅在缺失长期大样本（如刚安装/无历史）时采纳多时间尺度融合结果 onEstimate.remainingMs 承接。
         val rawBaseOnMs = if (longOnPower != null && longOnPower > 0.0 && usableEnergy != null && usableEnergy > 0.0) {

@@ -13,7 +13,7 @@ import com.battery.analysis.model.PowerUsageRecord
  *
  * @property startMs 统计时间窗口起始绝对系统时间戳（毫秒）
  * @property endMs 统计时间窗口结束绝对系统时间戳（毫秒）
- * @property windowDays 实际选定的日历历史窗口天数（7、14 或 30 天）
+ * @property windowDays 实际选定的日历历史窗口天数（10、20 或 30 天）
  * @property intervals 落在该窗口内经过边界物理等比裁剪并赋予时间衰减权重的有效放电物理区间列表
  * @property metrics 对应的自适应窗口元信息指标实体 [AdaptiveWindowMetrics]
  */
@@ -27,8 +27,8 @@ data class HistoricalWindow(
 
 /**
  * 自适应历史时间窗口选择器接口（HistoricalWindowSelector v2.1）。
- * 遵循“最近 7 天优先 + 数据不足时扩展到 14 天 + 仍不足时最多扩展到 30 天”的自适应阶梯分级原则，
- * 绝不固定死板读取 168 小时，也不为了机械凑满 168 小时有效放电而无节制向前读取历史陈旧机况。
+ * 遵循“最近 10 天优先 + 数据不足时扩展到 20 天 + 仍不足时最多扩展到 30 天”的自适应阶梯分级原则，
+ * 绝不固定死板读取 240 小时，也不为了机械凑满 240 小时有效放电而无节制向前读取历史陈旧机况。
  */
 interface HistoricalWindowSelector {
 
@@ -53,9 +53,9 @@ interface HistoricalWindowSelector {
  * 自适应历史时间窗口选择器默认实现类。
  *
  * 三级阶梯架构（v2.1 核心算法）：
- * 1. Level 1（最近 7 天 = 168h）：优先读取 [now - 168h, now]。若有效亮屏时长达标（默认 >= 12h）且至少覆盖 2 个稳定亮屏工况，则立即停止扩展，锁定 7 天窗口；
- * 2. Level 2（扩展到 14 天 = 336h）：若 7 天窗口内样本不足，扩展至 [now - 336h, now]，超出 7 天的部分赋予时间衰减权重。若样本达标则停止扩展；
- * 3. Level 3（最多扩展到 30 天 = 720h）：若 14 天仍不足，扩展至 [now - 720h, now]。30 天为最大硬上限；若 30 天仍不足，停止扩展并如实降低充分性评级与置信度。
+ * 1. Level 1（最近 10 天 = 240h）：优先读取 [now - 240h, now]。若有效亮屏时长达标（默认 >= 12h）且至少覆盖 2 个稳定亮屏工况，则立即停止扩展，锁定 10 天窗口；
+ * 2. Level 2（扩展到 20 天 = 480h）：若 10 天窗口内样本不足，扩展至 [now - 480h, now]，超出 10 天的部分赋予时间衰减权重。若样本达标则停止扩展；
+ * 3. Level 3（最多扩展到 30 天 = 720h）：若 20 天仍不足，扩展至 [now - 720h, now]。30 天为最大硬上限；若 30 天仍不足，停止扩展并如实降低充分性评级与置信度。
  *
  * @param sampleNormalizer 历史样本规范化器实例
  * @param classifier 运行功耗工况分类器实例
@@ -72,11 +72,11 @@ class DefaultHistoricalWindowSelector(
 ) : HistoricalWindowSelector {
 
     companion object {
-        /** Level 1：7 天（168 小时）自然毫秒数常量 */
-        const val WINDOW_7D_MS: Long = 7L * 24L * 3600L * 1000L
+        /** Level 1：10 天（240 小时）自然毫秒数常量 */
+        const val WINDOW_10D_MS: Long = 10L * 24L * 3600L * 1000L
 
-        /** Level 2：14 天（336 小时）自然毫秒数常量 */
-        const val WINDOW_14D_MS: Long = 14L * 24L * 3600L * 1000L
+        /** Level 2：20 天（480 小时）自然毫秒数常量 */
+        const val WINDOW_20D_MS: Long = 20L * 24L * 3600L * 1000L
 
         /** Level 3：30 天（720 小时）最大自然毫秒数硬上限常量 */
         const val WINDOW_30D_MS: Long = 30L * 24L * 3600L * 1000L
@@ -175,25 +175,25 @@ class DefaultHistoricalWindowSelector(
         currentOverview: PowerOverviewStats?,
         currentTrendPoints: List<com.battery.analysis.model.PowerDischargePoint>?
     ): HistoricalWindow {
-        // --- Level 1：优先尝试最近 7 天 (168 小时) ---
-        val intervals7dRaw = sampleNormalizer.extractDischargeIntervals(
+        // --- Level 1：优先尝试最近 10 天 (240 小时) ---
+        val intervals10dRaw = sampleNormalizer.extractDischargeIntervals(
             currentOverview = currentOverview,
             allRecords = records,
-            maxTargetDurationMs = WINDOW_7D_MS,
+            maxTargetDurationMs = WINDOW_10D_MS,
             baseTimestamp = nowMs,
             currentTrendPoints = currentTrendPoints
         )
-        // 7 天以内的区间为全额权重 1.0
-        val intervals7d = intervals7dRaw.map { it.copy(ageWeight = 1.0) }
+        // 10 天以内的区间为全额权重 1.0
+        val intervals10d = intervals10dRaw.map { it.copy(ageWeight = 1.0) }
 
-        if (isWindowSufficient(intervals7d)) {
-            val effDischargeMs = intervals7d.sumOf { it.durationMs }
-            val onMs = intervals7d.filter { it.isScreenOn }.sumOf { it.durationMs }
-            val offMs = intervals7d.filter { !it.isScreenOn }.sumOf { it.durationMs }
-            val stableRegimes = countStableRegimes(intervals7d)
+        if (isWindowSufficient(intervals10d)) {
+            val effDischargeMs = intervals10d.sumOf { it.durationMs }
+            val onMs = intervals10d.filter { it.isScreenOn }.sumOf { it.durationMs }
+            val offMs = intervals10d.filter { !it.isScreenOn }.sumOf { it.durationMs }
+            val stableRegimes = countStableRegimes(intervals10d)
             val metrics = AdaptiveWindowMetrics(
-                windowDurationMs = WINDOW_7D_MS,
-                windowDays = 7.0,
+                windowDurationMs = WINDOW_10D_MS,
+                windowDays = 10.0,
                 effectiveDischargeDurationMs = effDischargeMs,
                 screenOnDurationMs = onMs,
                 screenOffDurationMs = offMs,
@@ -201,36 +201,36 @@ class DefaultHistoricalWindowSelector(
                 regimeCount = stableRegimes
             )
             return HistoricalWindow(
-                startMs = nowMs - WINDOW_7D_MS,
+                startMs = nowMs - WINDOW_10D_MS,
                 endMs = nowMs,
-                windowDays = 7,
-                intervals = intervals7d,
+                windowDays = 10,
+                intervals = intervals10d,
                 metrics = metrics
             )
         }
 
-        // --- Level 2：7 天不足，扩展到 14 天 (336 小时) ---
-        val intervals14dRaw = sampleNormalizer.extractDischargeIntervals(
+        // --- Level 2：10 天不足，扩展到 20 天 (480 小时) ---
+        val intervals20dRaw = sampleNormalizer.extractDischargeIntervals(
             currentOverview = currentOverview,
             allRecords = records,
-            maxTargetDurationMs = WINDOW_14D_MS,
+            maxTargetDurationMs = WINDOW_20D_MS,
             baseTimestamp = nowMs,
             currentTrendPoints = currentTrendPoints
         )
-        val intervals14d = intervals14dRaw.map {
+        val intervals20d = intervals20dRaw.map {
             val weight = sampleNormalizer.calculateAgeWeight(it.endTimeMs, nowMs, tauDays)
             it.copy(ageWeight = weight)
         }
 
-        if (isWindowSufficient(intervals14d)) {
-            val effDischargeMs = intervals14d.sumOf { it.durationMs }
-            val onMs = intervals14d.filter { it.isScreenOn }.sumOf { it.durationMs }
-            val offMs = intervals14d.filter { !it.isScreenOn }.sumOf { it.durationMs }
-            val stableRegimes = countStableRegimes(intervals14d)
-            val sufficiency = evaluateSufficiencyLevel(intervals14d)
+        if (isWindowSufficient(intervals20d)) {
+            val effDischargeMs = intervals20d.sumOf { it.durationMs }
+            val onMs = intervals20d.filter { it.isScreenOn }.sumOf { it.durationMs }
+            val offMs = intervals20d.filter { !it.isScreenOn }.sumOf { it.durationMs }
+            val stableRegimes = countStableRegimes(intervals20d)
+            val sufficiency = evaluateSufficiencyLevel(intervals20d)
             val metrics = AdaptiveWindowMetrics(
-                windowDurationMs = WINDOW_14D_MS,
-                windowDays = 14.0,
+                windowDurationMs = WINDOW_20D_MS,
+                windowDays = 20.0,
                 effectiveDischargeDurationMs = effDischargeMs,
                 screenOnDurationMs = onMs,
                 screenOffDurationMs = offMs,
@@ -238,15 +238,15 @@ class DefaultHistoricalWindowSelector(
                 regimeCount = stableRegimes
             )
             return HistoricalWindow(
-                startMs = nowMs - WINDOW_14D_MS,
+                startMs = nowMs - WINDOW_20D_MS,
                 endMs = nowMs,
-                windowDays = 14,
-                intervals = intervals14d,
+                windowDays = 20,
+                intervals = intervals20d,
                 metrics = metrics
             )
         }
 
-        // --- Level 3：14 天仍不足，最多扩展到 30 天 (720 小时) ---
+        // --- Level 3：20 天仍不足，最多扩展到 30 天 (720 小时) ---
         val intervals30dRaw = sampleNormalizer.extractDischargeIntervals(
             currentOverview = currentOverview,
             allRecords = records,

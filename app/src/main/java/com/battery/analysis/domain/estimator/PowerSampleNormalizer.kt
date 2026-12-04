@@ -17,17 +17,21 @@ import kotlin.math.roundToLong
  * 历史放电采样与物理区间规范化归一器。
  * 负责从设备本地持久化的历史放电快照 [PowerUsageRecord] 及当前正在进行的活跃放电会话 [PowerOverviewStats] 中，
  * 按时间倒序解析并提取不重叠、时间单调的有效放电物理区间序列，
- * 严格过滤充电记录与异常数据，并在跨越 168 小时（7 天物理使用时间）边界时执行精确的物理等比裁剪，
+ * 严格过滤充电记录与异常数据，并在跨越 240 小时（10 天物理使用时间）边界时执行精确的物理等比裁剪，
  * 确保各区间放电功率物理守恒、能量严格守恒。
  */
 class PowerSampleNormalizer {
 
     companion object {
-        /** 7 天基准自然墙钟毫秒时长常量（7 * 24 * 3600 * 1000 毫秒 = 168 小时） */
+        /** 10 天基准自然墙钟毫秒时长常量（10 * 24 * 3600 * 1000 毫秒 = 240 小时） */
+        const val TEN_DAYS_MS: Long = 10L * 24L * 3600L * 1000L
+
+        /** 历史兼容常量：7 天自然墙钟毫秒时长（168 小时） */
+        @Deprecated("基准数据范围已扩大至 10 天，请使用 TEN_DAYS_MS", ReplaceWith("TEN_DAYS_MS"))
         const val SEVEN_DAYS_MS: Long = 7L * 24L * 3600L * 1000L
 
-        /** 7 天优先基准自然时间窗口毫秒数 */
-        const val BASE_WINDOW_MS: Long = 7L * 24L * 3600L * 1000L
+        /** 10 天优先基准自然时间窗口毫秒数 */
+        const val BASE_WINDOW_MS: Long = TEN_DAYS_MS
 
         /** 自适应历史回溯最大硬上限毫秒数（30 天自然时间 = 30 * 24 * 3600 * 1000 毫秒） */
         const val MAX_WINDOW_MS: Long = 30L * 24L * 3600L * 1000L
@@ -292,20 +296,20 @@ class PowerSampleNormalizer {
     }
 
     /**
-     * 从当前实时放电会话及历史归档记录中提取并构建滚动 168 小时（7 天）墙钟时间窗口内的有效放电物理区间列表。
+     * 从当前实时放电会话及历史归档记录中提取并构建滚动 240 小时（10 天）墙钟时间窗口内的有效放电物理区间列表。
      * 支持传入实时采样点集或历史 trendPoints 进行细粒度工况切片（v2.2 架构）。
      *
      * @param currentOverview 当前正在进行的活跃放电会话概览统计（若无传入 null）
      * @param allRecords 设备本地持久化的历史放电记录列表（已默认按时间倒序排列）
-     * @param maxTargetDurationMs 最大墙钟回溯时间跨度上限（单位：毫秒，默认 168 小时）
+     * @param maxTargetDurationMs 最大墙钟回溯时间跨度上限（单位：毫秒，默认 240 小时）
      * @param baseTimestamp 统计基准时间戳（毫秒，默认当前系统时间）
      * @param currentTrendPoints 当前活跃会话的时序采样点列表（可选，若提供则优先切片）
-     * @return 落在 168 小时滚动墙钟窗口内的有效放电物理区间列表 [List]<[DischargeInterval]>
+     * @return 落在 240 小时滚动墙钟窗口内的有效放电物理区间列表 [List]<[DischargeInterval]>
      */
     fun extractDischargeIntervals(
         currentOverview: PowerOverviewStats?,
         allRecords: List<PowerUsageRecord>,
-        maxTargetDurationMs: Long = SEVEN_DAYS_MS,
+        maxTargetDurationMs: Long = TEN_DAYS_MS,
         baseTimestamp: Long = System.currentTimeMillis(),
         currentTrendPoints: List<PowerDischargePoint>? = null
     ): List<DischargeInterval> {
@@ -314,19 +318,19 @@ class PowerSampleNormalizer {
 
         /**
          * 内部辅助函数：向结果集合中安全追加物理区间。
-         * 若区间完全落在 168 小时滚动墙钟窗口内则直接纳入；
+         * 若区间完全落在滚动墙钟窗口内则直接纳入；
          * 若跨越窗口边界（startTimeMs < windowStartTs 且 endTimeMs > windowStartTs），则在边界处等比截断；
          * 若区间完全早于窗口起始点（endTimeMs <= windowStartTs），则忽略并指示无需继续遍历更早记录。
          *
          * @param interval 待追加的完整放电物理区间
-         * @return 是否已完全超出 168 小时墙钟窗口起始边界（true 为已早于窗口，无需继续遍历历史记录）
+         * @return 是否已完全超出墙钟窗口起始边界（true 为已早于窗口，无需继续遍历历史记录）
          */
         fun tryAppendInterval(interval: DischargeInterval): Boolean {
             if (interval.durationMs <= 0L || interval.energyWh <= 0.0 || !interval.powerWatts.isFinite()) {
                 return false
             }
 
-            // 区间完全早于 168 小时自然时间窗口起点，终止遍历
+            // 区间完全早于自然时间窗口起点，终止遍历
             if (interval.endTimeMs <= windowStartTs) {
                 return true
             }
@@ -498,8 +502,8 @@ class PowerSampleNormalizer {
 
     /**
      * 计算历史放电区间相对于当前基准时刻的时间衰减权重 w_age。
-     * 7 天以内的区间为全额权重 1.0；
-     * 超出 7 天（7 ~ 30 天）的区间按照指数函数平滑衰减：w_age = exp(-(a - 7.0) / tau)；
+     * 10 天以内的区间为全额权重 1.0；
+     * 超出 10 天（10 ~ 30 天）的区间按照指数函数平滑衰减：w_age = exp(-(a - 10.0) / tau)；
      * 超出 30 天的区间硬截断为 0.0。
      *
      * @param endTimestampMs 放电区间结束系统时间戳（毫秒）
@@ -515,8 +519,8 @@ class PowerSampleNormalizer {
         if (endTimestampMs >= baseTimestamp) return 1.0
         val ageDays = (baseTimestamp - endTimestampMs).toDouble() / MS_PER_DAY
         return when {
-            ageDays <= 7.0 -> 1.0
-            ageDays <= 30.0 -> exp(-(ageDays - 7.0) / tauDays).coerceIn(0.01, 1.0)
+            ageDays <= 10.0 -> 1.0
+            ageDays <= 30.0 -> exp(-(ageDays - 10.0) / tauDays).coerceIn(0.01, 1.0)
             else -> 0.0
         }
     }
@@ -558,11 +562,11 @@ class PowerSampleNormalizer {
     /**
      * 自适应历史时间窗口放电物理区间提取器（RuntimeModel v2.1 核心算法）。
      *
-     * 遵循三级自适应阶梯分级架构（最近 7 天优先 + 不足扩展至 14 天 + 仍不足最多扩展至 30 天）：
-     * 1. 第一优先级（近 7 天基准优先）：优先收集最近 168 小时（7 天自然墙钟）内的有效放电区间，全额权重（w_age = 1.0）；
-     * 2. 第二优先级（充分性门控检查）：评估 7 天内样本充分性；若已满足充足条件则立即停止回溯，锁定统计范围为最近 7 天；
-     * 3. 第三优先级（按需扩展至 14 天并衰减加权）：若 7 天样本不足，扩展至 14 天，超出 7 天的旧记录赋予时间衰减权重；若充足则锁定；
-     * 4. 第四优先级（扩展至最多 30 天与硬上限截断）：若 14 天仍不足，最多扩展至 30 天；超出 30 天硬上限严格丢弃，若仍不足如实降低置信度。
+     * 遵循三级自适应阶梯分级架构（最近 10 天优先 + 不足扩展至 20 天 + 仍不足最多扩展至 30 天）：
+     * 1. 第一优先级（近 10 天基准优先）：优先收集最近 240 小时（10 天自然墙钟）内的有效放电区间，全额权重（w_age = 1.0）；
+     * 2. 第二优先级（充分性门控检查）：评估 10 天内样本充分性；若已满足充足条件则立即停止回溯，锁定统计范围为最近 10 天；
+     * 3. 第三优先级（按需扩展至 20 天并衰减加权）：若 10 天样本不足，扩展至 20 天，超出 10 天的旧记录赋予时间衰减权重；若充足则锁定；
+     * 4. 第四优先级（扩展至最多 30 天与硬上限截断）：若 20 天仍不足，最多扩展至 30 天；超出 30 天硬上限严格丢弃，若仍不足如实降低置信度。
      *
      * @param currentOverview 当前正在进行的活跃放电会话概览（若无传入 null）
      * @param allRecords 设备本地持久化的历史放电记录列表

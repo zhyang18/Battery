@@ -48,9 +48,9 @@
     <string name="power_discharge_remaining_label">剩余续航</string>
     <string name="power_discharge_full_duration_format">%s 满电续航</string>
     <string name="power_discharge_full_duration_no_data">--</string>
-    <string name="power_screen_on_discharge_speed_tip">当前亮屏放电速度\n最近7天内亮屏统计放电速度\n满电亮屏使用时间</string>
-    <string name="power_screen_off_discharge_speed_tip">当前息屏放电速度\n最近7天内息屏统计放电速度\n满电息屏使用时间</string>
-    <string name="power_global_discharge_speed_tip">当前全局放电速度\n最近7天内全局统计放电速度\n满电全局使用时间</string>
+    <string name="power_screen_on_discharge_speed_tip">当前亮屏放电速度\n最近10天内亮屏统计放电速度\n满电亮屏使用时间</string>
+    <string name="power_screen_off_discharge_speed_tip">当前息屏放电速度\n最近10天内息屏统计放电速度\n满电息屏使用时间</string>
+    <string name="power_global_discharge_speed_tip">当前全局放电速度\n最近10天内全局统计放电速度\n满电全局使用时间</string>
     <string name="power_remaining_prefix">续航 %s</string>
     <string name="power_value_format">%s</string>
     <string name="power_value_format_with_energy">%1$s (%2$s)</string>
@@ -1055,7 +1055,7 @@
     <string name="about_app_summary_desc">专为 Android 设计的轻量、精准、专业能耗统计、硬件健康度与物理快充监测工具。全局坚守客观真实数据准则，严禁捏造虚假脏数据或保底篡改，忠实反映系统底层与硬件传感器的真实读数。</string>
     <string name="about_core_features_title">🌟 核心技术矩阵</string>
     <string name="about_feature_power_title">📊 耗电统计与能耗拆解</string>
-    <string name="about_feature_power_desc">智能感应放电周期，全维度拆解亮屏/息屏/深度睡眠功耗与有效能量(Wh)，基于最近 7 天统计基准科学推算满电续航，支持高帧率 Canvas 放电轨迹与前后台应用账本。</string>
+    <string name="about_feature_power_desc">智能感应放电周期，全维度拆解亮屏/息屏/深度睡眠功耗与有效能量(Wh)，基于最近 10 天统计基准科学推算满电续航，支持高帧率 Canvas 放电轨迹与前后台应用账本。</string>
     <string name="about_feature_charging_title">⚡ 物理快充与温升监测</string>
     <string name="about_feature_charging_desc">真实电芯功率与 USB 输入端口物理读数，时间积分精准计算充入有效能量，三合一走势图表动态记录快充功率、电量与温度温升。</string>
     <string name="about_feature_health_title">🩺 多源电池健康度诊断</string>
@@ -1216,7 +1216,7 @@
     <string name="prediction_session_sub_screen_on">(亮屏 %s)</string>
     <string name="prediction_session_sub_screen_off">(息屏 %s)</string>
     <string name="prediction_session_sub_discharge">(放电 %s)</string>
-    <string name="prediction_seven_days_drain_rate">• 近7天放电速度：%s</string>
+    <string name="prediction_seven_days_drain_rate">• 近10天放电速度：%s</string>
     <string name="prediction_full_screen_on_runtime">• 满电亮屏续航：%s</string>
     <string name="prediction_full_screen_on_runtime_with_conf">• 满电亮屏续航：%1$s (%2$s)</string>
     <string name="prediction_full_screen_off_runtime">• 满电待机时长：%s</string>
@@ -1226,7 +1226,7 @@
     <string name="prediction_model_v2_tag_2_2">升级模型(v2.2)</string>
     <string name="prediction_model_v2_tag_2_1">升级模型(v2.1)</string>
     <string name="prediction_model_stat_range">"  统计范围：%s"</string>
-    <string name="prediction_window_past_7_days">最近 7 天</string>
+    <string name="prediction_window_past_7_days">最近 10 天</string>
     <string name="prediction_window_adaptive_format">自适应扩展至近 %.1f 天</string>
     <string name="prediction_eff_screen_on_format">"  有效放电：累计亮屏 %1$s (%2$s)"</string>
     <string name="prediction_eff_screen_off_format">"  有效放电：累计息屏 %1$s (%2$s)"</string>
@@ -1263,7 +1263,7 @@
     <string name="prediction_real_capacity">• 预测基于容量：%s</string>
     <string name="prediction_full_estimates_header">\n📊 满电综合续航推算：\n</string>
     <string name="prediction_mode_1_title">• 模式1（全局加权）：%s</string>
-    <string name="prediction_mode_1_desc">"  基于7天全局真实功耗线性推算"</string>
+    <string name="prediction_mode_1_desc">"  基于10天全局真实功耗线性推算"</string>
     <string name="prediction_mode_2_title">• 模式2（场景融合）：%s</string>
     <string name="prediction_mode_2_desc">"  按日常习惯 %1$s 亮屏 + %2$s 息屏加权"</string>
     <string name="prediction_notes_header">\n💡 说明：\n</string>

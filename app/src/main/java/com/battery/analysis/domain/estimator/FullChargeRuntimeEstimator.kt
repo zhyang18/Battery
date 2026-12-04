@@ -7,7 +7,7 @@ import kotlin.math.roundToLong
 
 /**
  * 满电理论续航核心推算引擎（FullChargeRuntimeEstimator v2.0）。
- * 基于 168 小时（7 天物理使用时间）真实历史放电区间构建工况条件化典型行为模型，
+ * 基于 240 小时（10 天物理使用时间）真实历史放电区间构建工况条件化典型行为模型，
  * 遵循严格物理守恒：T_full = E_full,usable / P_typical,future。
  * 当工况类别覆盖充分时启用行为条件化高阶模型；当样本分布不足时平滑安全降级至全局加权均值基准，
  * 严格秉持零虚构数据原则：无能量数据或历史不足时如实返回 null。
@@ -51,7 +51,7 @@ class FullChargeRuntimeEstimator(
                 effectiveHistoryMs = 0L,
                 usedRegimeModel = false,
                 fallbackReason = "满充物理总能量不可用",
-                historyWindowDays = windowMetrics?.windowDays ?: 7.0,
+                historyWindowDays = windowMetrics?.windowDays ?: 10.0,
                 effectiveDischargeDurationMs = 0L,
                 dataSufficiency = DataSufficiencyLevel.INSUFFICIENT,
                 profile = null
@@ -62,8 +62,8 @@ class FullChargeRuntimeEstimator(
         val weightedHistoryMs = intervals.sumOf { it.durationMs.toDouble() * it.ageWeight }
         val weightedHistoryWh = intervals.sumOf { it.energyWh * it.ageWeight }
 
-        val windowDays = windowMetrics?.windowDays ?: 7.0
-        val windowDaysInt = windowDays.toInt().coerceAtLeast(7)
+        val windowDays = windowMetrics?.windowDays ?: 10.0
+        val windowDaysInt = windowDays.toInt().coerceAtLeast(10)
 
         // 若历史有效放电记录不足 10 分钟，无法建立统计模型，如实返回未知
         if (totalHistoryMs < 600_000L || weightedHistoryMs <= 0.0 || weightedHistoryWh <= 0.0) {
@@ -364,11 +364,11 @@ class FullChargeRuntimeEstimator(
         val qualityReasons = mutableListOf<String>()
         qualityReasons.addAll(energyEstimate.notes)
 
-        if (windowDays > 7.1) {
+        if (windowDays > 10.1) {
             val daysStr = String.format(java.util.Locale.US, "%.1f", windowDays)
-            qualityReasons.add("7天样本不足，自适应扩展至近 $daysStr 天 (时间衰减加权)")
+            qualityReasons.add("10天样本不足，自适应扩展至近 $daysStr 天 (时间衰减加权)")
         } else {
-            qualityReasons.add("基于最近 7 天完整周期作息建模")
+            qualityReasons.add("基于最近 10 天完整周期作息建模")
         }
 
         if (canUseRegimeModel) {
@@ -424,7 +424,7 @@ class FullChargeRuntimeEstimator(
 
     /**
      * 一站式整合估算接口：从当前会话与历史快照直接提取自适应历史区间、估算能量并推算满电理论续航。
-     * 自动应用 7~30 天自适应窗口展开、时间指数衰减与工况条件化典型行为模型。
+     * 自动应用 10~30 天自适应窗口展开、时间指数衰减与工况条件化典型行为模型。
      *
      * @param currentOverview 当前正在进行的活跃放电会话统计（若无传入 null）
      * @param allRecords 设备本地持久化的历史放电记录列表

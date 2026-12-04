@@ -7,27 +7,27 @@ import com.battery.analysis.model.SevenDaysDischargeStats
 import java.util.Locale
 
 /**
- * 累积 7 天物理使用时间核心放电统计指标与充满电可用时长物理计算器。
+ * 累积 10 天物理使用时间核心放电统计指标与充满电可用时长物理计算器（保留既有类名与接口名以保持兼容）。
  * 严格基于设备本地数据库真实历史快照记录与当前正在进行的放电会话，
- * 按时间倒序独立累加亮屏、息屏与全局三个维度的实际物理放电使用时长（上限为 7 天 = 168 小时），
- * 超出 168 小时时进行边界物理等比裁剪以确保放电平均功率不变与能量守恒，
+ * 按时间倒序独立累加亮屏、息屏与全局三个维度的实际物理放电使用时长（上限为 10 天 = 240 小时），
+ * 超出 240 小时时进行边界物理等比裁剪以确保放电平均功率不变与能量守恒，
  * 数据不足时忠实保留真实历史累积值绝不虚构数据，严谨换算加权平均放电速率（%/h）并推导充满电理论使用时长（包含模式1全局加权与模式2场景融合两套模型）。
  */
 object SevenDaysDischargeCalculator {
 
     /**
-     * 7 天物理毫秒时长常量（7 * 24 * 3600 * 1000 毫秒 = 168 小时）。
+     * 10 天物理毫秒时长常量（10 * 24 * 3600 * 1000 毫秒 = 240 小时）。
      */
-    private const val SEVEN_DAYS_MS = 7L * 24L * 3600L * 1000L
+    private const val TEN_DAYS_MS = 10L * 24L * 3600L * 1000L
 
     /**
      * 单个维度（亮屏、息屏或全局）的时长与消耗能量累加器。
-     * 维护目标物理时长（默认 7 天 = 168 小时），并在超出时执行精确的物理等比裁剪。
+     * 维护目标物理时长（默认 10 天 = 240 小时），并在超出时执行精确的物理等比裁剪。
      *
      * @property targetDurationMs 目标累积物理时长上限（单位：毫秒）
      */
     internal class MetricAccumulator(
-        private val targetDurationMs: Long = SEVEN_DAYS_MS
+        private val targetDurationMs: Long = TEN_DAYS_MS
     ) {
         /**
          * 当前已累积的实际物理时长（单位：毫秒）。
@@ -76,7 +76,7 @@ object SevenDaysDischargeCalculator {
     }
 
     /**
-     * 倒序累加计算累积 7 天（168 小时）使用时间的亮屏、息屏与全局加权放电速度及充满电可用时长。
+     * 倒序累加计算累积 10 天（240 小时）使用时间的亮屏、息屏与全局加权放电速度及充满电可用时长。
      * 支持模式1（全局加权）与模式2（场景占空比融合）两套完整续航模型。
      *
      * @param context 应用程序上下文
@@ -84,7 +84,7 @@ object SevenDaysDischargeCalculator {
      * @param totalCapacityWh 电池标称总能量容量（单位：Wh）
      * @param baseTimestamp 统计基准时间戳（毫秒，默认当前系统时间）
      * @param currentTrendPoints 当前活跃放电会话的时序采样点列表（可选，若提供则优先细粒度切片）
-     * @return 累积 7 天使用时间统计计算结果实体 [SevenDaysDischargeStats]
+     * @return 累积 10 天基准统计计算结果实体 [SevenDaysDischargeStats]
      */
     fun calculateSevenDaysStats(
         context: Context,
@@ -97,23 +97,23 @@ object SevenDaysDischargeCalculator {
             return SevenDaysDischargeStats()
         }
 
-        val onAcc = MetricAccumulator(SEVEN_DAYS_MS)
-        val offAcc = MetricAccumulator(SEVEN_DAYS_MS)
-        val globalAcc = MetricAccumulator(SEVEN_DAYS_MS)
+        val onAcc = MetricAccumulator(TEN_DAYS_MS)
+        val offAcc = MetricAccumulator(TEN_DAYS_MS)
+        val globalAcc = MetricAccumulator(TEN_DAYS_MS)
 
         // 记录全局样本窗口内实际统计的亮屏与息屏时长，用于推算模式2日常场景占空比
         var globalScopeOnDur = 0L
         var globalScopeOffDur = 0L
 
-        // 彻底去拔电会话化：7天历史大盘放电统计与满电续航预测，严格纯粹基于数据库中已完结落盘的历史记录（allRecords），
+        // 彻底去拔电会话化：10天历史大盘放电统计与满电续航预测，严格纯粹基于数据库中已完结落盘的历史记录（allRecords），
         // 绝不注入当前未完结拔电会话（currentOverview），保证大盘基准稳若磐石，彻底消除拔电瞬间的数据扰动。
 
         // 倒序加载历史归档记录（getAllRecords 已默认按 id DESC 倒序排序）
         val dbHelper = PowerUsageDbHelper.getInstance(context)
         val allRecords = dbHelper.getAllRecords()
 
-        // 筛选符合 168 小时滚动墙钟窗口与基准时间戳的已完结历史记录（排除未来时间戳记录、充电异常记录与未完结草稿）
-        val windowStartTs = baseTimestamp - SEVEN_DAYS_MS
+        // 筛选符合 240 小时滚动墙钟窗口与基准时间戳的已完结历史记录（排除未来时间戳记录、充电异常记录与未完结草稿）
+        val windowStartTs = baseTimestamp - TEN_DAYS_MS
         val eligibleRecords = allRecords.filter { record ->
             !record.isCharging && record.isCompleted && record.getEffectiveStartTimeMs() <= (baseTimestamp + 60_000L)
         }.sortedByDescending { it.getEffectiveEndTimeMs() }
@@ -122,12 +122,12 @@ object SevenDaysDischargeCalculator {
 
             val recEndTs = record.getEffectiveEndTimeMs()
             val recStartTs = record.getEffectiveStartTimeMs()
-            // 若记录完全早于 7 天自然时间窗口起点，终止遍历更早记录
+            // 若记录完全早于 10 天自然时间窗口起点，终止遍历更早记录
             if (recEndTs <= windowStartTs) {
                 break
             }
 
-            // 若三个维度均已累积满 7 天（168 小时），提前终止遍历以提高性能
+            // 若三个维度均已累积满 10 天（240 小时），提前终止遍历以提高性能
             if (onAcc.isFull() && offAcc.isFull() && globalAcc.isFull()) {
                 break
             }
@@ -159,7 +159,7 @@ object SevenDaysDischargeCalculator {
                 0.0
             }
 
-            // 计算记录是否跨越 7 天（168 小时）滚动自然时间窗口起点并执行边界物理等比裁剪
+            // 计算记录是否跨越 10 天（240 小时）滚动自然时间窗口起点并执行边界物理等比裁剪
             val isCrossingBoundary = recStartTs < windowStartTs
             val boundaryRatio = if (isCrossingBoundary && rawGDur > 0L) {
                 val effectiveSpanMs = (recEndTs - recStartTs).coerceAtLeast(rawGDur).toDouble()
@@ -200,12 +200,12 @@ object SevenDaysDischargeCalculator {
             }
         }
 
-        // 3. 计算累积 7 天加权平均放电速率（%/h）与充满电可用理论时长（毫秒）
+        // 3. 计算累积 10 天加权平均放电速率（%/h）与充满电可用理论时长（毫秒）
         val screenOnRate = computeRate(onAcc.accumulatedEnergyWh, onAcc.accumulatedDurationMs, totalCapacityWh)
         val screenOffRate = computeRate(offAcc.accumulatedEnergyWh, offAcc.accumulatedDurationMs, totalCapacityWh)
         val globalRate = computeRate(globalAcc.accumulatedEnergyWh, globalAcc.accumulatedDurationMs, totalCapacityWh)
 
-        // 模式1：充满电理论可用时长（基于累积 7 天各维度加权平均功耗）
+        // 模式1：充满电理论可用时长（基于累积 10 天各维度加权平均功耗）
         val fullOnDuration = computeFullDurationMs(screenOnRate)
         val fullOffDuration = computeFullDurationMs(screenOffRate)
         val fullGlobalDuration = computeFullDurationMs(globalRate)
@@ -226,7 +226,7 @@ object SevenDaysDischargeCalculator {
             Pair(null, null)
         }
 
-        // 实际有效累积时长（数据不足时如实返回实际值，上限精确为 7 天使用时长 168 小时）
+        // 实际有效累积时长（数据不足时如实返回实际值，上限精确为 10 天使用时长 240 小时）
         val actualOnDur = if (screenOnRate != null && onAcc.accumulatedDurationMs > 0L) {
             onAcc.accumulatedDurationMs
         } else {

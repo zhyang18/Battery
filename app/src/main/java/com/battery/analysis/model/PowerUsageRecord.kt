@@ -856,6 +856,7 @@ data class PowerUsageRecord(
          * @param id 自定义唯一记录 ID（默认采用当前时间戳，在放电会话中对齐为拔电起始时间戳）
          * @param isCompleted 放电会话是否已正式归档结案（true 为已完结，false 为进行中 RUNNING 检查点草稿）
          * @param lastCheckpointTime 最近一次检查点持久化落盘时间戳毫秒值
+         * @param storageSamplesOverride 可选的未降采样原始物理采样序列；非空时直接用于构建存储轨迹，彻底避免图表波峰抽稀污染物理积分
          * @return 构建成功的 [PowerUsageRecord] 实例
          */
         fun fromFullPowerPackage(
@@ -863,7 +864,8 @@ data class PowerUsageRecord(
             recordTime: String,
             id: Long = System.currentTimeMillis(),
             isCompleted: Boolean = true,
-            lastCheckpointTime: Long = 0L
+            lastCheckpointTime: Long = 0L,
+            storageSamplesOverride: List<PowerDischargePoint>? = null
         ): PowerUsageRecord {
             val snapshot = fullPackage.batterySnapshot
             val overview = fullPackage.overviewStats
@@ -896,11 +898,15 @@ data class PowerUsageRecord(
             }
 
             // 序列化放电折线点（高精度物理测量与来源标签同步归档）
-            // 针对历史快照存储，当点数超过 1200 点时，采用积分守恒型存储抽稀算法（均值桶 + 关键物理边界锁定），
-            // 严格避免旧“波峰优先”抽稀引发的后续电流与能量积分偏高失真，并控制 JSON 体积远离 CursorWindow 上限
-            val rawPoints = fullPackage.trendPoints
-            val targetPoints = if (rawPoints.size > 1200) {
-                com.battery.analysis.manager.PowerUsageManager.downsampleDischargeSamplesForStorage(rawPoints, targetCount = 1200)
+            // 针对历史快照存储，当点数超过 2400 点时，采用积分守恒型存储抽稀算法（均值桶 + 关键物理边界锁定），
+            // 充分保障 18~24 小时超长周期均值桶间距保持在 60~120s 连续积分窗内，同时控制 JSON 体积远离 CursorWindow 上限
+            val rawPoints = if (!storageSamplesOverride.isNullOrEmpty() && storageSamplesOverride.size >= 2) {
+                storageSamplesOverride
+            } else {
+                fullPackage.trendPoints
+            }
+            val targetPoints = if (rawPoints.size > 2400) {
+                com.battery.analysis.manager.PowerUsageManager.downsampleDischargeSamplesForStorage(rawPoints, targetCount = 2400)
             } else {
                 rawPoints
             }

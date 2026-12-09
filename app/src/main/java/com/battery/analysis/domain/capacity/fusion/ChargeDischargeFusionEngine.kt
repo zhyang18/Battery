@@ -152,6 +152,7 @@ object ChargeDischargeFusionEngine {
         var isDisagreement = false
         var isFusionFrozen = false
         var freezeReason: String? = null
+        var calibratedEtaQ: Double? = null
 
         val (fusedFcc, fusedUncertainty) = when {
             // 两通道均有估计值：严格执行分歧仲裁检验
@@ -166,17 +167,22 @@ object ChargeDischargeFusionEngine {
 
                 if (isSignificantDivergence) {
                     // 发生严重物理分歧（例如相对差异 > 10% 且超出 2-sigma）：
-                    // 冻结自动加权融合；若无历史已确认一致值，回退输出当前有效放电主通道估计并显著标记分歧告警，
-                    // 防止可用容量显示空白。
+                    // 冻结自动加权融合；若无历史已确认一致值，按样本量与累计跨度择优回退较充分通道，
+                    // 避免少样本初样拉偏已稳定积累的通道，并显著标记分歧告警。
                     isDisagreement = true
                     isFusionFrozen = true
+                    val preferChargeChannel = shouldPreferChargeOnDisagreement(dischargeEstimate, chargeEstimate)
+                    val preferredChannelLabel = if (preferChargeChannel) "充电通道" else "放电主通道"
                     freezeReason = String.format(
                         Locale.US,
-                        "充放电两通道相对差异%.2f%%超过10%%容差门限，判定为DISAGREEMENT分歧，已冻结自动融合。已回退采用有效放电主通道（若有历史已确认值则优先保留），放电与充电候选值仍独立展示",
-                        cPercent
+                        "充放电两通道相对差异%.2f%%超过10%%容差门限，判定为DISAGREEMENT分歧，已冻结自动融合。已回退采用样本更充分的%s（若有历史已确认值则优先保留），放电与充电候选值仍独立展示",
+                        cPercent,
+                        preferredChannelLabel
                     )
                     if (effectiveHistoryFcc != null && effectiveHistoryFcc > 0.0) {
                         Pair(effectiveHistoryFcc, effectiveHistoryUncertainty)
+                    } else if (preferChargeChannel) {
+                        Pair(chgFcc, chgUncertainty)
                     } else {
                         Pair(disFcc, disUncertainty)
                     }
@@ -190,7 +196,8 @@ object ChargeDischargeFusionEngine {
                     )
                     Pair(effectiveHistoryFcc ?: disFcc, disUncertainty)
                 } else {
-                    // 两通道高度自洽且均合格：执行逆方差加权融合
+                    // 两通道高度自洽且均合格：实时标定真实库仑效率 η_Q = FCC_dis / FCC_chg，并执行逆方差加权融合
+                    calibratedEtaQ = (disFcc / chgFcc).takeIf { it.isFinite() && it > 0.0 }
                     val wDis = 1.0 / (disUncertainty * disUncertainty).coerceAtLeast(1.0)
                     val wChg = 1.0 / (chgUncertainty * chgUncertainty).coerceAtLeast(1.0)
                     val fused = (disFcc * wDis + chgFcc * wChg) / (wDis + wChg)
@@ -206,6 +213,15 @@ object ChargeDischargeFusionEngine {
             chgFcc != null -> Pair(chgFcc, chgUncertainty)
             // 均无有效估计
             else -> Pair(null, null)
+        }
+
+        val resolvedChargeEstimate = if (calibratedEtaQ != null) {
+            chargeEstimate.copy(
+                apparentOnly = false,
+                coulombicEfficiencyEta = calibratedEtaQ
+            )
+        } else {
+            chargeEstimate
         }
 
         // 成熟度状态机判决
@@ -296,7 +312,7 @@ object ChargeDischargeFusionEngine {
             designCapacityMah = designCapacityMah,
             designEnergyWh = designEnergyWh,
             dischargeChannel = dischargeEstimate,
-            chargeChannel = chargeEstimate,
+            chargeChannel = resolvedChargeEstimate,
             energyBins = energyLearner.getEnergyBins(),
             energyCurveCoverage = energyCoverage,
             channelConflictPercent = conflictPercent,
@@ -310,6 +326,34 @@ object ChargeDischargeFusionEngine {
             acceptedFccQ = acceptedFccQ,
             energyTriad = triad
         )
+    }
+
+    /**
+     * 在充放电两通道发生显著分歧（DISAGREEMENT）时，判定是否应优先回退到充电通道。
+     * 按通道收敛充分性（样本数 >= 3 且累计跨度 >= 80%）、累计跨度差异及样本数量择优，
+     * 避免少样本初样（如仅 1~2 条样本）反向覆盖已充分积累的通道；综合充分度相当时保持放电主通道优先。
+     *
+     * @param dischargeEstimate 放电通道独立评估结果 [FccChannelEstimate]
+     * @param chargeEstimate 充电通道独立评估结果 [FccChannelEstimate]
+     * @return 若充电通道样本量与跨度更充分则返回 true，否则返回 false
+     */
+    internal fun shouldPreferChargeOnDisagreement(
+        dischargeEstimate: FccChannelEstimate,
+        chargeEstimate: FccChannelEstimate
+    ): Boolean {
+        val isChargeWellSampled = chargeEstimate.sampleCount >= 3 && chargeEstimate.totalSocSpan >= 0.80
+        val isDischargeWellSampled = dischargeEstimate.sampleCount >= 3 && dischargeEstimate.totalSocSpan >= 0.80
+
+        if (isChargeWellSampled != isDischargeWellSampled) {
+            return isChargeWellSampled
+        }
+
+        val spanDiff = chargeEstimate.totalSocSpan - dischargeEstimate.totalSocSpan
+        if (abs(spanDiff) > 0.10) {
+            return spanDiff > 0.0
+        }
+
+        return chargeEstimate.sampleCount > dischargeEstimate.sampleCount
     }
 
     /**

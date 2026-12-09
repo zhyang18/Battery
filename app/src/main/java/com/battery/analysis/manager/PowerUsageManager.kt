@@ -1876,45 +1876,60 @@ class PowerUsageManager private constructor(private val context: Context) {
          *    彻底消除波峰抽稀造成的 +40%~+60% 电流与能量积分虚高偏倚。
          *
          * @param samples 原始放电采样点列表
-         * @param targetCount 抽稀后的目标最大点数（默认 1200）
+         * @param targetCount 抽稀后的目标最大点数（默认 2400）
          * @return 保持物理积分守恒与关键状态边界的抽稀结果列表 [List<PowerDischargePoint>]
          */
         fun downsampleDischargeSamplesForStorage(
             samples: List<PowerDischargePoint>,
-            targetCount: Int = 1200
+            targetCount: Int = 2400
         ): List<PowerDischargePoint> {
             if (samples.size <= targetCount || targetCount < 2) {
                 return samples
             }
             val n = samples.size
-            val anchorSet = java.util.TreeSet<Int>()
-            anchorSet.add(0)
-            anchorSet.add(n - 1)
+            val primaryAnchorSet = java.util.TreeSet<Int>()
+            val secondaryAnchorSet = java.util.TreeSet<Int>()
+            primaryAnchorSet.add(0)
+            primaryAnchorSet.add(n - 1)
 
             // 保留首个与最后一个有效硬件库仑计读数所在锚点
             val firstCounterIdx = samples.indexOfFirst { (it.chargeCounterUah ?: 0L) > 0L }
             val lastCounterIdx = samples.indexOfLast { (it.chargeCounterUah ?: 0L) > 0L }
-            if (firstCounterIdx >= 0) anchorSet.add(firstCounterIdx)
-            if (lastCounterIdx >= 0) anchorSet.add(lastCounterIdx)
+            if (firstCounterIdx >= 0) primaryAnchorSet.add(firstCounterIdx)
+            if (lastCounterIdx >= 0) primaryAnchorSet.add(lastCounterIdx)
 
-            // 标记关键状态切换、SOC 整数跳变、来源切换及长间隔断层两端
+            // 标记关键状态切换、SOC 整数跳变（一级锚点）以及来源切换、长间隔断层（二级锚点）
             for (i in 0 until n - 1) {
                 val curr = samples[i]
                 val next = samples[i + 1]
                 val gapMs = next.timestamp - curr.timestamp
-                if (curr.isScreenOn != next.isScreenOn ||
-                    curr.batteryLevel != next.batteryLevel ||
-                    curr.provenance != next.provenance ||
-                    gapMs > 30_000L
-                ) {
-                    anchorSet.add(i)
-                    anchorSet.add(i + 1)
+                if (curr.isScreenOn != next.isScreenOn || curr.batteryLevel != next.batteryLevel) {
+                    primaryAnchorSet.add(i)
+                    primaryAnchorSet.add(i + 1)
+                } else if (curr.provenance != next.provenance || gapMs > 30_000L) {
+                    secondaryAnchorSet.add(i)
+                    secondaryAnchorSet.add(i + 1)
                 }
             }
 
-            // 若关键锚点本身已超出目标数量上限，优先保亮灭屏切换点与头尾后等距抽选
+            val anchorSet = java.util.TreeSet<Int>(primaryAnchorSet).apply { addAll(secondaryAnchorSet) }
+
+            // 若关键锚点本身已超出目标数量上限，优先保全部一级锚点（头尾、库仑计边界、亮灭屏切换、SOC 整数跳变），再均匀补充二级锚点
             if (anchorSet.size >= targetCount) {
-                val anchors = anchorSet.toList()
+                if (primaryAnchorSet.size < targetCount) {
+                    val merged = java.util.TreeSet<Int>(primaryAnchorSet)
+                    val remainingSecondary = secondaryAnchorSet.filter { it !in primaryAnchorSet }
+                    val secBudget = targetCount - primaryAnchorSet.size
+                    if (remainingSecondary.isNotEmpty() && secBudget > 0) {
+                        val step = remainingSecondary.size.toDouble() / secBudget.toDouble()
+                        for (k in 0 until secBudget) {
+                            val sIdx = (k * step).toInt().coerceIn(0, remainingSecondary.size - 1)
+                            merged.add(remainingSecondary[sIdx])
+                        }
+                    }
+                    return merged.map { samples[it] }
+                }
+                val anchors = primaryAnchorSet.toList()
                 val step = (anchors.size - 1).toDouble() / (targetCount - 1).toDouble()
                 val out = ArrayList<PowerDischargePoint>(targetCount)
                 var lastAddedIdx = -1
@@ -1930,15 +1945,83 @@ class PowerUsageManager private constructor(private val context: Context) {
 
             val anchors = anchorSet.toList()
             val remainingBudget = (targetCount - anchors.size).coerceAtLeast(0)
-
-            // 统计各锚点间隙的内部点数，按比例分配合并桶数量
-            var totalInteriorPoints = 0
-            for (k in 0 until anchors.size - 1) {
-                val spanCount = anchors[k + 1] - anchors[k] - 1
-                if (spanCount > 0) totalInteriorPoints += spanCount
-            }
-            if (totalInteriorPoints <= 0 || remainingBudget == 0) {
+            val gapCount = anchors.size - 1
+            if (gapCount <= 0 || remainingBudget == 0) {
                 return anchors.map { samples[it] }
+            }
+
+            // 统计各锚点间隙的内部点数，按比例 + 最大余数分配合并桶数量，防止长亮屏段因整数截断获 0 桶
+            val innerCounts = IntArray(gapCount)
+            var totalInteriorPoints = 0
+            for (k in 0 until gapCount) {
+                val spanCount = (anchors[k + 1] - anchors[k] - 1).coerceAtLeast(0)
+                innerCounts[k] = spanCount
+                totalInteriorPoints += spanCount
+            }
+            if (totalInteriorPoints <= 0) {
+                return anchors.map { samples[it] }
+            }
+
+            val allocated = IntArray(gapCount)
+            val remainders = DoubleArray(gapCount)
+            var usedBudget = 0
+            for (k in 0 until gapCount) {
+                val inner = innerCounts[k]
+                if (inner <= 0) continue
+                val exact = (remainingBudget.toDouble() * inner) / totalInteriorPoints.toDouble()
+                val base = exact.toInt().coerceIn(0, inner)
+                allocated[k] = base
+                remainders[k] = exact - base
+                usedBudget += base
+            }
+
+            var leftover = (remainingBudget - usedBudget).coerceAtLeast(0)
+            if (leftover > 0) {
+                // 第一轮：优先为完全零桶的超长连续亮屏同质段（>50s）补齐至少 1 个均值桶
+                val starvedScreenOnGaps = (0 until gapCount)
+                    .filter { k ->
+                        innerCounts[k] > 0 &&
+                            allocated[k] == 0 &&
+                            samples[anchors[k]].isScreenOn &&
+                            samples[anchors[k + 1]].isScreenOn &&
+                            (samples[anchors[k + 1]].timestamp - samples[anchors[k]].timestamp) > 50_000L
+                    }
+                    .sortedByDescending { k -> samples[anchors[k + 1]].timestamp - samples[anchors[k]].timestamp }
+                for (k in starvedScreenOnGaps) {
+                    if (leftover <= 0) break
+                    allocated[k] += 1
+                    leftover--
+                }
+
+                // 第二轮：若配额仍有富余，继续细分单桶平均间隔仍超过 50s 的连续亮屏同质段，防止超过 60s 断层门限被学习器切碎
+                while (leftover > 0) {
+                    var worstGapIdx = -1
+                    var worstSubIntervalMs = 50_000L
+                    for (k in 0 until gapCount) {
+                        if (allocated[k] >= innerCounts[k]) continue
+                        if (!samples[anchors[k]].isScreenOn || !samples[anchors[k + 1]].isScreenOn) continue
+                        val gapMs = samples[anchors[k + 1]].timestamp - samples[anchors[k]].timestamp
+                        val currentSubIntervalMs = gapMs / (allocated[k] + 1)
+                        if (currentSubIntervalMs > worstSubIntervalMs) {
+                            worstSubIntervalMs = currentSubIntervalMs
+                            worstGapIdx = k
+                        }
+                    }
+                    if (worstGapIdx < 0) break
+                    allocated[worstGapIdx] += 1
+                    leftover--
+                }
+
+                if (leftover > 0) {
+                    val remainderOrder = (0 until gapCount)
+                        .filter { k -> allocated[k] < innerCounts[k] }
+                        .sortedByDescending { k -> remainders[k] }
+                    for (k in remainderOrder) {
+                        if (leftover <= 0) break
+                        allocated[k] += 1
+                        leftover--
+                    }
+                }
             }
 
             val result = ArrayList<PowerDischargePoint>(targetCount)
@@ -1947,17 +2030,12 @@ class PowerUsageManager private constructor(private val context: Context) {
                 result.add(samples[anchorIdx])
                 if (k == anchors.size - 1) break
 
-                val nextAnchorIdx = anchors[k + 1]
+                val innerCount = innerCounts[k]
+                val allocatedBuckets = allocated[k]
+                if (innerCount <= 0 || allocatedBuckets <= 0) continue
+
                 val startInner = anchorIdx + 1
-                val endInner = nextAnchorIdx - 1
-                if (startInner > endInner) continue
-
-                val innerCount = endInner - startInner + 1
-                val allocatedBuckets = ((remainingBudget.toDouble() * innerCount) / totalInteriorPoints.toDouble())
-                    .toInt()
-                    .coerceIn(0, innerCount)
-                if (allocatedBuckets <= 0) continue
-
+                val endInner = anchors[k + 1] - 1
                 for (b in 0 until allocatedBuckets) {
                     val bStart = startInner + ((b.toLong() * innerCount) / allocatedBuckets).toInt()
                     val bEnd = (startInner + (((b + 1).toLong() * innerCount) / allocatedBuckets).toInt() - 1)
@@ -3231,9 +3309,15 @@ class PowerUsageManager private constructor(private val context: Context) {
             unsavedDischargeSamplesCount = 0
             saveDischargeSamplesToPrefsAsync()
             evaluateInFlightSocLearning()
+            try {
+                BatteryCapacityManager.getInstance(context).refreshEstimateAsync()
+            } catch (_: Exception) {}
         }
         if (lastPoint != null && safeLevel != lastPoint.batteryLevel && (safeLevel % 5 == 0 || lastPoint.batteryLevel % 5 == 0)) {
             evaluateInFlightSocLearning()
+            try {
+                BatteryCapacityManager.getInstance(context).refreshEstimateAsync()
+            } catch (_: Exception) {}
         }
     }
 
@@ -4026,12 +4110,19 @@ class PowerUsageManager private constructor(private val context: Context) {
             }
 
             // 耗电历史快照是记录放电周期的历史账本，强制其 isCharging 属性为 false，严禁保存为充电记录
+            // 落库轨迹优先直接使用未降采样的原始物理采样点，避免图表波峰抽稀污染存储与后续能量曲线重算
+            val rawStorageSnapshot = if (dischargeRealtimeSamples.size >= 2) {
+                dischargeRealtimeSamples.sortedBy { it.timestamp }
+            } else {
+                null
+            }
             val powerRecord = PowerUsageRecord.fromFullPowerPackage(
                 fullPackage = fullPackage,
                 recordTime = timeStr,
                 id = sessionId,
                 isCompleted = isFinal,
-                lastCheckpointTime = now
+                lastCheckpointTime = now,
+                storageSamplesOverride = rawStorageSnapshot
             ).copy(isCharging = false)
             val powerDbHelper = PowerUsageDbHelper.getInstance(context)
             val insertedRowId = powerDbHelper.insertRecord(powerRecord)
@@ -4051,6 +4142,7 @@ class PowerUsageManager private constructor(private val context: Context) {
             if (!isFinal) {
                 try {
                     evaluateInFlightSocLearning()
+                    BatteryCapacityManager.getInstance(context).refreshEstimateAsync()
                 } catch (_: Exception) {}
             }
             powerRecord

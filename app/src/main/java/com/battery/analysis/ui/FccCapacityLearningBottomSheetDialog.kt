@@ -201,12 +201,19 @@ class FccCapacityLearningBottomSheetDialog : BottomSheetDialogFragment() {
         val tvDesignInfo = root.findViewById<TextView>(R.id.tv_fcc_design_info)
 
         val maturity = estimate?.maturity ?: LearningMaturity.PENDING
-        val maturityText = when (maturity) {
-            LearningMaturity.INITIAL -> "初始化"
-            LearningMaturity.CONVERGED -> "已收敛"
-            LearningMaturity.STABLE -> "稳定"
-            LearningMaturity.DISAGREEMENT -> "存在分歧"
-            LearningMaturity.PENDING -> "等待中"
+        val chargeChannelEst = estimate?.chargeChannel
+        val isChargeOnlySufficient = estimate != null &&
+                (estimate.dischargeChannel?.sampleCount ?: 0) == 0 &&
+                chargeChannelEst != null &&
+                chargeChannelEst.sampleCount >= 3 &&
+                chargeChannelEst.totalSocSpan >= 0.80
+        val maturityText = when {
+            maturity == LearningMaturity.INITIAL && isChargeOnlySufficient -> "待放电校验"
+            maturity == LearningMaturity.INITIAL -> "初始化"
+            maturity == LearningMaturity.CONVERGED -> "已收敛"
+            maturity == LearningMaturity.STABLE -> "稳定"
+            maturity == LearningMaturity.DISAGREEMENT -> "存在分歧"
+            else -> "等待中"
         }
         tvMaturityBadge?.text = maturityText
         when (maturity) {
@@ -346,7 +353,13 @@ class FccCapacityLearningBottomSheetDialog : BottomSheetDialogFragment() {
                 com.battery.analysis.domain.capacity.model.FullEndpointQuality.POOR -> "较差"
                 com.battery.analysis.domain.capacity.model.FullEndpointQuality.UNKNOWN, null -> "未标定"
             }
-            tvChargeQualityEta?.text = "$epText · η_Q待标定"
+            val eta = chgEst.coulombicEfficiencyEta
+            val etaText = if (eta != null && eta > 0.0) {
+                String.format(Locale.US, "η_Q=%.1f%%", eta * 100.0)
+            } else {
+                "η_Q待标定"
+            }
+            tvChargeQualityEta?.text = "$epText · $etaText"
         } else {
             tvChargeFccVal?.text = "-- mAh (未校准)"
             tvChargeSamplesSpan?.text = "0 条样本 / 0% 跨度"
@@ -365,13 +378,24 @@ class FccCapacityLearningBottomSheetDialog : BottomSheetDialogFragment() {
             tvChannelDiffVal?.text = String.format(Locale.US, "%.2f%% (%s)", diffPercent, statusTag)
             if (isDisagreement) {
                 tvChannelDiffVal?.setTextColor(Color.parseColor("#ef4444"))
-                tvChannelConflictMsg?.text = "⚠️ 检测到充放电通道显著分歧（>10% 且 >2σ），已冻结双通道加权融合并回退显示有效放电主通道"
+                tvChannelConflictMsg?.text = estimate.fusionFreezeReason?.takeIf { it.isNotBlank() }
+                    ?: "⚠️ 检测到充放电通道显著分歧（>10% 且 >2σ），已冻结双通道加权融合并择优回退"
                 tvChannelConflictMsg?.setTextColor(Color.parseColor("#ef4444"))
             } else {
                 tvChannelDiffVal?.setTextColor(Color.parseColor("#10b981"))
                 tvChannelConflictMsg?.text = "充放两通道数据自洽，已加权鲁棒融合"
                 tvChannelConflictMsg?.setTextColor(Color.parseColor("#10b981"))
             }
+        } else if (isChargeOnlySufficient && chargeChannelEst != null) {
+            tvChannelDiffVal?.text = "-- (待放电交叉验证)"
+            tvChannelDiffVal?.setTextColor(Color.parseColor("#3b82f6"))
+            tvChannelConflictMsg?.text = String.format(
+                Locale.US,
+                "充电通道已积累 %d 条样本（%.0f%% 跨度），当前优先采用充电学习容量，等待放电通道交叉验证",
+                chargeChannelEst.sampleCount,
+                chargeChannelEst.totalSocSpan * 100.0
+            )
+            tvChannelConflictMsg?.setTextColor(Color.parseColor("#3b82f6"))
         } else {
             tvChannelDiffVal?.text = "-- (单通道积累中)"
             tvChannelDiffVal?.setTextColor(Color.parseColor("#64748b"))

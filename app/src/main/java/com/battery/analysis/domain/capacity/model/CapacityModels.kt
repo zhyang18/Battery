@@ -538,6 +538,7 @@ data class FccChannelEstimate(
     val confidence: Confidence = Confidence.LOW,
     val apparentOnly: Boolean = false,
     val endpointQuality: FullEndpointQuality? = null,
+    val coulombicEfficiencyEta: Double? = null,
     val details: String = ""
 )
 

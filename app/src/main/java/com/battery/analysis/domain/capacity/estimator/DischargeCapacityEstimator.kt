@@ -5,7 +5,6 @@ import com.battery.analysis.domain.capacity.model.CapacityChannel
 import com.battery.analysis.domain.capacity.model.CapacitySample
 import com.battery.analysis.domain.capacity.model.ChargingStatus
 import com.battery.analysis.domain.capacity.model.Confidence
-import com.battery.analysis.domain.capacity.model.CounterQuality
 import com.battery.analysis.domain.capacity.model.DischargeEvidenceSource
 import com.battery.analysis.domain.capacity.model.DischargeQuality
 import com.battery.analysis.domain.capacity.model.FccCandidateSample
@@ -17,12 +16,11 @@ import kotlin.math.sqrt
 /**
  * 放电容量主估计通道（DischargeCapacityEstimator）。
  *
- * 遵循纯物理双轨估计规范：
+ * 遵循纯物理电流积分估计规范：
  * 1. 100% 顶部平台期（Top Plateau）解耦：平台期放电量独立累计，严禁计入有效放电 FCC 计算分子；
- * 2. 轨道 B1（全周期连续安时微积分）：无大采样断层时，直接对有效放电区间执行电流梯形微积分；
- * 3. 轨道 A（硬件库仑计 CHARGE_COUNTER 差分）：存在息屏休眠断层时，若硬件 Counter 单调非停滞且起止严格对齐，采纳纯硬件差分；
- * 4. 轨道 B2（纯亮屏连续区间安时微积分）：无可用硬件 Counter 时，仅提取无断层纯亮屏子段各自独立做分母求和，彻底剥离息屏断层；
- * 5. 彻底废除 software totalEnergyWh 估算能量回代，杜绝功率模型循环耦合与待机底噪污染。
+ * 2. 轨道 B1（全周期连续安时微积分）：无大采样断层时，直接对有效放电区间执行电流梯形微积分，并保留硬件 Counter 只读一致性审计标签；
+ * 3. 轨道 B2（纯亮屏连续区间安时微积分）：存在息屏休眠或长断层时，仅提取无断层纯亮屏子段各自独立做分母求和，彻底剥离息屏断层；
+ * 4. 彻底废除 software totalEnergyWh 估算能量回代与独立硬件库仑计 CHARGE_COUNTER 容量估算（轨道 A），杜绝厂商驱动虚高与循环耦合污染。
  */
 object DischargeCapacityEstimator {
 
@@ -35,8 +33,18 @@ object DischargeCapacityEstimator {
     /** 最小物理入库 SOC 跨度门限（10%） */
     const val MIN_ELIGIBLE_SOC_SPAN: Double = 0.10
 
-    /** 纯亮屏独立子段最小 SOC 跨度门限（8%），压低起止整数 SOC 残余量化误差 */
-    private const val MIN_SUBSEGMENT_SOC_SPAN: Double = 0.08
+    /** 纯亮屏独立子段最小 SOC 跨度门限（2%），配合首尾整数 SOC 跳变沿精准裁剪，仅接纳连续纯净亮屏段 */
+    private const val MIN_SUBSEGMENT_SOC_SPAN: Double = 0.02
+
+    /**
+     * 判断百分比数值是否对齐整数 SOC 刻度。
+     *
+     * @param socPercent SOC 百分比数值（0.0 ~ 100.0）
+     * @return 若对齐整数刻度返回 true，否则返回 false
+     */
+    private fun isIntegerSocPercent(socPercent: Double): Boolean {
+        return abs(socPercent - kotlin.math.round(socPercent)) < 1e-4
+    }
 
     /**
      * 计算单次候选样本的一阶泰勒展开方差（误差传递不确定度）。
@@ -192,58 +200,7 @@ object DischargeCapacityEstimator {
             )
         }
 
-        // 3. 轨道 A：存在休眠断层但无硬性物理缺陷时，优先启用硬件库仑计 CHARGE_COUNTER 全周期差分
-        if (!hasHardDefect && decoupled.effectiveDeltaSoc >= MIN_ELIGIBLE_SOC_SPAN) {
-            val standaloneCounter = DischargeCounterConsistencyChecker.evaluateStandalone(
-                effectiveSamples = decoupled.effectiveSamples,
-                effectiveDeltaSoc = decoupled.effectiveDeltaSoc
-            )
-            val qCounter = standaloneCounter.qCounterMah
-            if (standaloneCounter.counterQuality == CounterQuality.NORMAL && qCounter != null && qCounter > 0.0) {
-                val dz = decoupled.effectiveDeltaSoc.coerceIn(0.001, 1.0)
-                val fccObserved = qCounter / dz
-                if (fccObserved in 500.0..25000.0) {
-                    val variance = calculateSampleVariance(qCounter, dz)
-                    val avgVolt = decoupled.effectiveSamples.mapNotNull { it.voltageVolt?.takeIf { v -> v > 0.0 } }
-                        .takeIf { it.isNotEmpty() }?.average()
-                    val durationSec = ((decoupled.effectiveSamples.last().timestampMs - decoupled.effectiveSamples.first().timestampMs) / 1000.0)
-                        .coerceAtLeast(0.0)
-                    val qualityLevel = if (decoupled.effectiveDeltaSoc >= 0.30) DischargeQuality.HIGH else DischargeQuality.MEDIUM
-                    return FccCandidateSample(
-                        sessionId = sessionId,
-                        channel = CapacityChannel.DISCHARGE,
-                        startSoc = decoupled.effectiveStartSoc,
-                        endSoc = decoupled.effectiveEndSoc,
-                        deltaSoc = decoupled.effectiveDeltaSoc,
-                        chargeMah = qCounter,
-                        energyWh = 0.0, // 不混入未连续观测的息屏估算能量
-                        fccObservedMah = fccObserved,
-                        varianceMah2 = variance,
-                        avgVoltageVolts = avgVolt,
-                        avgTemperatureC = conditionProfile.averageTemperatureC,
-                        maxTemperatureC = maxTemp,
-                        durationSec = durationSec,
-                        coverageRatio = 1.0, // 硬件库仑计全程连续计数，无软件采样断层损失
-                        isExcluded = false,
-                        exclusionReason = "",
-                        topPlateau = decoupled.topPlateau,
-                        qualityLevel = qualityLevel,
-                        counterConsistency = standaloneCounter.consistency,
-                        counterQuality = standaloneCounter.counterQuality,
-                        effectiveIntervalCoverage = qualityResult.effectiveIntervalCoverage,
-                        topPlateauCoverage = qualityResult.topPlateauCoverage,
-                        wholeSessionCoverage = qualityResult.wholeSessionCoverage,
-                        isEnergyExcluded = true,
-                        energyExclusionReason = "依赖硬件库仑计全周期差分，能量学习仅采纳无断层连续放电曲线",
-                        fccEQuality = DischargeQuality.REJECTED,
-                        operatingCondition = conditionProfile,
-                        evidenceSource = DischargeEvidenceSource.HARDWARE_COUNTER
-                    )
-                }
-            }
-        }
-
-        // 4. 轨道 B2：硬件 Counter 不可用时，剥离息屏休眠与未知断层，仅提取连续亮屏子段各自独立对齐 SOC 跨度
+        // 3. 轨道 B2：存在息屏休眠或未知断层时，剥离息屏区间，仅提取连续亮屏子段各自独立对齐 SOC 跨度
         if (!hasHardDefect) {
             val screenOnCandidate = tryBuildScreenOnSubSegmentsCandidate(
                 sessionId = sessionId,
@@ -259,7 +216,7 @@ object DischargeCapacityEstimator {
             }
         }
 
-        // 5. 所有轨道均未通过时：如实构建被排除样本（保留裸积分数供诊断明细审计）
+        // 4. 所有电流积分轨道均未通过时：如实构建被排除样本（保留裸积分数供诊断明细审计）
         val dz = decoupled.effectiveDeltaSoc.coerceIn(0.001, 1.0)
         val qMah = segment.chargeMah
         val eWh = segment.energyWh
@@ -439,9 +396,18 @@ object DischargeCapacityEstimator {
             val hasLeadingFlat = (rawSub[1].socFraction ?: firstRawSoc) >= firstRawSoc - 1e-6
             val hasTrailingFlat = (rawSub[rawSub.size - 2].socFraction ?: lastRawSoc) <= lastRawSoc + 1e-6
 
-            val trimStart = if (hasLeadingFlat) {
-                rawSub.indexOfFirst { (it.socFraction ?: firstRawSoc) < firstRawSoc - 1e-6 }
-            } else 0
+            val secondRawSoc = rawSub[1].socFraction ?: firstRawSoc
+            val isUnanchoredIntegerFirstDrop = !hasLeadingFlat &&
+                rawSub.size >= 3 &&
+                isIntegerSocPercent(firstRawSoc * 100.0) &&
+                isIntegerSocPercent(secondRawSoc * 100.0) &&
+                (firstRawSoc - secondRawSoc) * 100.0 >= 0.99
+
+            val trimStart = when {
+                hasLeadingFlat -> rawSub.indexOfFirst { (it.socFraction ?: firstRawSoc) < firstRawSoc - 1e-6 }
+                isUnanchoredIntegerFirstDrop -> 1
+                else -> 0
+            }
             if (trimStart < 0 || trimStart >= rawSub.size - 1) continue
 
             val trimEnd = if (hasTrailingFlat) {

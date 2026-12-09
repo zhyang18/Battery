@@ -34,6 +34,7 @@ enum class CandidateSessionType {
  * @property algorithmVersion 生成该样本的算法版本号
  * @property dataSchemaVersion 持久化数据结构版本号
  * @property dischargeEvidenceSource 放电样本物理证据来源标识（如 HARDWARE_COUNTER / FULL_CONTINUOUS_INTEGRAL / SCREEN_ON_SUBSEGMENTS）
+ * @property endpointQuality 充电满充端点质量评级标识（如 EXCELLENT / GOOD / FAIR / POOR / UNKNOWN）
  */
 data class CapacityCandidate(
     val id: Long,
@@ -65,7 +66,8 @@ data class CapacityCandidate(
     val counterConsistency: String = "UNAVAILABLE",
     val algorithmVersion: String = "FCC-v1.2",
     val dataSchemaVersion: Int = 3,
-    val dischargeEvidenceSource: String = ""
+    val dischargeEvidenceSource: String = "",
+    val endpointQuality: String = "UNKNOWN"
 ) {
     /**
      * 获取归一化电量变化跨度比例 Δz（0.0 至 1.0）。

@@ -18,7 +18,7 @@ class CapacityCandidateDbHelper private constructor(context: Context) :
 
     companion object {
         private const val DATABASE_NAME = "battery_capacity_candidates.db"
-        private const val DATABASE_VERSION = 4
+        private const val DATABASE_VERSION = 5
         private const val TABLE_NAME = "capacity_candidates"
 
         private const val COL_ID = "id"
@@ -51,6 +51,7 @@ class CapacityCandidateDbHelper private constructor(context: Context) :
         private const val COL_ALGORITHM_VERSION = "algorithm_version"
         private const val COL_DATA_SCHEMA_VERSION = "data_schema_version"
         private const val COL_DISCHARGE_EVIDENCE_SOURCE = "discharge_evidence_source"
+        private const val COL_ENDPOINT_QUALITY = "endpoint_quality"
 
         @Volatile
         private var instance: CapacityCandidateDbHelper? = null
@@ -106,6 +107,7 @@ class CapacityCandidateDbHelper private constructor(context: Context) :
                 $COL_ALGORITHM_VERSION TEXT NOT NULL DEFAULT 'FCC-v1.2',
                 $COL_DATA_SCHEMA_VERSION INTEGER NOT NULL DEFAULT 3,
                 $COL_DISCHARGE_EVIDENCE_SOURCE TEXT NOT NULL DEFAULT ''
+                ,$COL_ENDPOINT_QUALITY TEXT NOT NULL DEFAULT 'UNKNOWN'
             )
         """.trimIndent()
         db.execSQL(createSql)
@@ -148,6 +150,13 @@ class CapacityCandidateDbHelper private constructor(context: Context) :
         if (oldVersion < 4) {
             try {
                 db.execSQL("ALTER TABLE $TABLE_NAME ADD COLUMN $COL_DISCHARGE_EVIDENCE_SOURCE TEXT NOT NULL DEFAULT ''")
+            } catch (e: Exception) {
+                e.printStackTrace()
+            }
+        }
+        if (oldVersion < 5) {
+            try {
+                db.execSQL("ALTER TABLE $TABLE_NAME ADD COLUMN $COL_ENDPOINT_QUALITY TEXT NOT NULL DEFAULT 'UNKNOWN'")
             } catch (e: Exception) {
                 e.printStackTrace()
             }
@@ -195,6 +204,7 @@ class CapacityCandidateDbHelper private constructor(context: Context) :
                 put(COL_ALGORITHM_VERSION, candidate.algorithmVersion)
                 put(COL_DATA_SCHEMA_VERSION, candidate.dataSchemaVersion)
                 put(COL_DISCHARGE_EVIDENCE_SOURCE, candidate.dischargeEvidenceSource)
+                put(COL_ENDPOINT_QUALITY, candidate.endpointQuality)
             }
             db.insertWithOnConflict(TABLE_NAME, null, values, SQLiteDatabase.CONFLICT_REPLACE)
         } catch (e: Exception) {
@@ -253,6 +263,7 @@ class CapacityCandidateDbHelper private constructor(context: Context) :
                 val idxAlgVer = c.getColumnIndex(COL_ALGORITHM_VERSION)
                 val idxSchemaVer = c.getColumnIndex(COL_DATA_SCHEMA_VERSION)
                 val idxEvidenceSrc = c.getColumnIndex(COL_DISCHARGE_EVIDENCE_SOURCE)
+                val idxEndpointQuality = c.getColumnIndex(COL_ENDPOINT_QUALITY)
 
                 while (c.moveToNext()) {
                     val typeStr = c.getString(idxType)
@@ -276,6 +287,7 @@ class CapacityCandidateDbHelper private constructor(context: Context) :
                     val algVer = if (idxAlgVer >= 0 && !c.isNull(idxAlgVer)) c.getString(idxAlgVer) else "FCC-v1.2"
                     val schemaVer = if (idxSchemaVer >= 0 && !c.isNull(idxSchemaVer)) c.getInt(idxSchemaVer) else 3
                     val evidenceSrc = if (idxEvidenceSrc >= 0 && !c.isNull(idxEvidenceSrc)) c.getString(idxEvidenceSrc) else ""
+                    val endpointQuality = if (idxEndpointQuality >= 0 && !c.isNull(idxEndpointQuality)) c.getString(idxEndpointQuality) else "UNKNOWN"
 
                     list.add(
                         CapacityCandidate(
@@ -308,7 +320,8 @@ class CapacityCandidateDbHelper private constructor(context: Context) :
                             counterConsistency = consistencyStr,
                             algorithmVersion = algVer,
                             dataSchemaVersion = schemaVer,
-                            dischargeEvidenceSource = evidenceSrc
+                            dischargeEvidenceSource = evidenceSrc,
+                            endpointQuality = endpointQuality
                         )
                     )
                 }

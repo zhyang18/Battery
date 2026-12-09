@@ -11,6 +11,7 @@ import com.battery.analysis.domain.capacity.model.UnresolvedEnergySegment
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.round
 
 /**
  * 20 段 SOC 能量曲线与分箱自学习器（SocEnergyCurveLearner）。
@@ -39,8 +40,8 @@ class SocEnergyCurveLearner {
         /** 判定分箱进入部分实测（PARTIAL）的最小累计实测 SOC 跨度百分比（0.5%） */
         const val MIN_PARTIAL_SPAN_PERCENT: Double = 0.5
 
-        /** 单点 SOC 读数异常连续停滞放电保护门限（默认 400.0 mAh），超标判定为 UNRESOLVED 暂停分箱实测归档 */
-        const val DEFAULT_STALL_CHARGE_THRESHOLD_MAH: Double = 400.0
+        /** 单点 SOC 读数异常连续停滞放电保护门限（默认 200.0 mAh），超标判定为 UNRESOLVED 暂停分箱实测归档 */
+        const val DEFAULT_STALL_CHARGE_THRESHOLD_MAH: Double = 200.0
     }
 
     /**
@@ -84,9 +85,9 @@ class SocEnergyCurveLearner {
          */
         fun toImmutable(): SocEnergyBinInfo {
             val status = when {
-                measuredSpanPercent >= MIN_MEASURED_SPAN_PERCENT && measuredEnergyWh > 0.0 -> BinLearningStatus.MEASURED
-                measuredSpanPercent >= MIN_PARTIAL_SPAN_PERCENT && measuredEnergyWh > 0.0 -> BinLearningStatus.PARTIAL
-                estimatedSpanPercent >= 1.0 && estimatedEnergyWh > 0.0 -> BinLearningStatus.MODEL_ESTIMATED
+                measuredSpanPercent + 1e-9 >= MIN_MEASURED_SPAN_PERCENT && measuredEnergyWh > 0.0 -> BinLearningStatus.MEASURED
+                measuredSpanPercent + 1e-9 >= MIN_PARTIAL_SPAN_PERCENT && measuredEnergyWh > 0.0 -> BinLearningStatus.PARTIAL
+                estimatedSpanPercent + 1e-9 >= 1.0 && estimatedEnergyWh > 0.0 -> BinLearningStatus.MODEL_ESTIMATED
                 else -> BinLearningStatus.UNLEARNED
             }
 
@@ -142,6 +143,12 @@ class SocEnergyCurveLearner {
                 else -> null
             }
 
+            val displaySampleCount = when (status) {
+                BinLearningStatus.MEASURED, BinLearningStatus.PARTIAL -> measuredSessionCount
+                BinLearningStatus.MODEL_ESTIMATED -> estimatedSessionCount
+                BinLearningStatus.UNLEARNED -> 0
+            }
+
             return SocEnergyBinInfo(
                 binIndex = binIndex,
                 startSocPercent = startSoc,
@@ -150,7 +157,7 @@ class SocEnergyCurveLearner {
                 energyWh = displayEnergyWh,
                 avgVoltageVolts = avgVolt,
                 avgTemperatureC = avgTemp,
-                sampleCount = measuredSessionCount + estimatedSessionCount,
+                sampleCount = displaySampleCount,
                 isLearned = isLearned,
                 status = status,
                 measuredSpanPercent = measuredSpanPercent,
@@ -255,6 +262,100 @@ class SocEnergyCurveLearner {
     }
 
     /**
+     * 判断百分比数值是否对齐整数 SOC 刻度（兼容 IEEE-754 浮点乘除微差）。
+     *
+     * @param socPercent SOC 百分比数值（0.0 ~ 100.0）
+     * @return 若对齐整数刻度返回 true，否则返回 false
+     */
+    private fun isIntegerSocPercent(socPercent: Double): Boolean {
+        return abs(socPercent - round(socPercent)) < 1e-4
+    }
+
+    /**
+     * 检测采样区间 `(a -> b)` 是否满足有效连续物理微积分步进条件。
+     *
+     * @param a 起始采样点
+     * @param b 结束采样点
+     * @param enforceScreenOnOnly 是否强制仅接纳双端亮屏切片
+     * @return 若满足连续时间间隔与有效放电电流条件返回 true，否则返回 false
+     */
+    private fun isValidContinuousStep(
+        a: CapacitySample,
+        b: CapacitySample,
+        enforceScreenOnOnly: Boolean
+    ): Boolean {
+        if (enforceScreenOnOnly && !(a.isScreenOn && b.isScreenOn)) return false
+        val dt = (b.timestampMs - a.timestampMs) / 1000.0
+        if (dt <= 0.0 || dt > 60.0) return false
+        val currentA = a.currentAmp
+        val currentB = b.currentAmp
+        if (currentA == null || currentB == null || (currentA <= 0.0 && currentB <= 0.0)) return false
+        return a.socFraction != null && b.socFraction != null
+    }
+
+    /**
+     * 检测采样序列中是否存在真实的“同整数 SOC 平稳驻留后再掉电”特征，
+     * 用于客观区分真机离散整点阶跃采样与外部连续插值/稀疏合成测试输入。
+     *
+     * @param samples 有效放电采样序列
+     * @param enforceScreenOnOnly 是否强制仅扫描双端亮屏连续段
+     * @return 若序列具备离散整数 SOC 平台掉电特征返回 true，否则返回 false
+     */
+    private fun hasQuantizedPlateauClosedDrop(
+        samples: List<CapacitySample>,
+        enforceScreenOnOnly: Boolean
+    ): Boolean {
+        var sawFlatInSeg = false
+        for (i in 0 until samples.size - 1) {
+            val a = samples[i]
+            val b = samples[i + 1]
+            if (!isValidContinuousStep(a, b, enforceScreenOnOnly)) {
+                sawFlatInSeg = false
+                continue
+            }
+            val socA = a.socFraction!! * 100.0
+            val socB = b.socFraction!! * 100.0
+            if (socB > socA + 0.05) {
+                sawFlatInSeg = false
+                continue
+            }
+            if (socA > socB) {
+                if (sawFlatInSeg && (socA - socB) >= 0.99 && isIntegerSocPercent(socA) && isIntegerSocPercent(socB)) {
+                    return true
+                }
+            } else if (abs(socA - socB) <= 1e-4 && isIntegerSocPercent(socA)) {
+                sawFlatInSeg = true
+            }
+        }
+        return false
+    }
+
+    /**
+     * 检查在首次掉电步 `(dropStepIndex -> dropStepIndex + 1)` 到达 [targetSocPercent] 后，
+     * 紧随其后的连续物理步是否立即进入该目标整数 SOC 的平稳驻留。
+     *
+     * @param samples 有效放电采样序列
+     * @param dropStepIndex 首次掉电步的起点索引
+     * @param targetSocPercent 掉电到达的目标 SOC 百分比（0.0 ~ 100.0）
+     * @param enforceScreenOnOnly 是否强制仅接纳双端亮屏切片
+     * @return 若紧随其后的有效步停留在同一目标整数 SOC 返回 true，否则返回 false
+     */
+    private fun isImmediateFlatAtTargetSoc(
+        samples: List<CapacitySample>,
+        dropStepIndex: Int,
+        targetSocPercent: Double,
+        enforceScreenOnOnly: Boolean
+    ): Boolean {
+        val nextIdx = dropStepIndex + 1
+        if (nextIdx + 1 >= samples.size) return false
+        val c = samples[nextIdx]
+        val d = samples[nextIdx + 1]
+        if (!isValidContinuousStep(c, d, enforceScreenOnOnly)) return false
+        val socD = d.socFraction!! * 100.0
+        return abs(socD - targetSocPercent) <= 1e-4
+    }
+
+    /**
      * 对有效放电区间的采样点执行细粒度物理证据切分与分配。
      *
      * 若序列中存在亮屏标识（混合亮息屏序列），自动跳过包含息屏采样点的区间，
@@ -273,6 +374,7 @@ class SocEnergyCurveLearner {
 
         // 若序列存在亮屏点，仅吸收双端均为亮屏的高频连续区间，隔离息屏长间隔与休眠漂移
         val enforceScreenOnOnly = samples.any { it.isScreenOn }
+        val hasQuantizedFlatThenDrop = hasQuantizedPlateauClosedDrop(samples, enforceScreenOnOnly)
 
         // 单会话局部累加器（路径一：直接实测）
         val sessionDirectCharge = DoubleArray(BIN_COUNT)
@@ -372,9 +474,10 @@ class SocEnergyCurveLearner {
 
             // 修正分箱上限边界索引：如 65.0% -> 64.0% 完整发生在 [60%, 65%) 分箱 (bin = 12) 内
             val binA = (((socA - 1e-6).coerceAtLeast(0.0)) / BIN_WIDTH_PERCENT).toInt().coerceIn(0, BIN_COUNT - 1)
-            val binB = (socB / BIN_WIDTH_PERCENT).toInt().coerceIn(0, BIN_COUNT - 1)
+            val binB = ((socB + 1e-9) / BIN_WIDTH_PERCENT).toInt().coerceIn(0, BIN_COUNT - 1)
 
             if (socA > socB) {
+                val recoveringFromStall = stagedStallLoggedToUnresolved
                 // 清零停滞监视器
                 stallAccumulatedMah = 0.0
                 currentStallSoc = null
@@ -382,10 +485,26 @@ class SocEnergyCurveLearner {
                 stagedStallE = 0.0
                 stagedStallLoggedToUnresolved = false
 
-                // 判断段内首个掉电沿之前是否存在未知已消耗分数的平稳悬停
+                // 停滞门限已触发并结清前期悬停能量后，恢复掉电沿缺少完整起点锚定，跳过以防单步微元稀释分箱跨度
+                if (recoveringFromStall) {
+                    hasDroppedInRun = true
+                    pendingFlatQ = 0.0
+                    pendingFlatE = 0.0
+                    pendingFlatTempSum = 0.0
+                    pendingFlatTempDur = 0.0
+                    continue
+                }
+
+                // 判断段内首个掉电沿之前是否存在未知已消耗分数的平稳悬停或无前导锚点的整数阶跃尾段：
+                // 在离散整数 SOC 序列中，若运行段第 1 步即发生 >=1% 整点掉电，该步缺少入箱时刻锚定，
+                // 直接计入分母会把几秒微元当成整格跨度，需跳过并从 socB 起完整累加。
                 if (!hasDroppedInRun) {
                     hasDroppedInRun = true
-                    if (sawLeadingFlatInRun) {
+                    val isUnanchoredIntegerBoundary = isIntegerSocPercent(socA) &&
+                        isIntegerSocPercent(socB) &&
+                        (socA - socB) >= 0.99 &&
+                        (hasQuantizedFlatThenDrop || isImmediateFlatAtTargetSoc(samples, i, socB, enforceScreenOnOnly))
+                    if (sawLeadingFlatInRun || isUnanchoredIntegerBoundary) {
                         // 以本次首次掉电到达点作为精确整数起始锚点，丢弃此前未知初始余量期间的悬停电量
                         pendingFlatQ = 0.0
                         pendingFlatE = 0.0

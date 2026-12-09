@@ -64,9 +64,12 @@ import com.battery.analysis.domain.capacity.model.ThermalProfileType
 import com.battery.analysis.domain.capacity.model.TopPlateauNormalizationPolicy
 import com.battery.analysis.domain.capacity.model.TransitionNormalizationPolicy
 import com.battery.analysis.model.CapacityCandidate
+import com.battery.analysis.model.CapacitySourceTier
 import com.battery.analysis.model.CandidateSessionType
+import com.battery.analysis.model.MaturityLevel
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -525,6 +528,60 @@ class CapacityDomainTest {
         assertEquals(Confidence.LOW, unified.confidence)
         assertNotNull(unified.channelConflictPercent)
         assertTrue(unified.channelConflictPercent!! > 10.0)
+    }
+
+    /**
+     * 验证分歧仲裁优先按通道样本量与累计跨度择优回退，避免少样本放电初样拉偏已充分积累的充电通道。
+     */
+    @Test
+    fun testChargeDischargeFusionEngine_disagreementPrefersWellSampledChargeChannel() {
+        val energyLearner = SocEnergyCurveLearner()
+
+        val dischargeCandidates = listOf(
+            FccCandidateSample("d1", CapacityChannel.DISCHARGE, 0.90, 0.50, 0.40, 3120.0, 12.0, 7800.0, 400.0)
+        )
+        val chargeCandidates = (1..4).map { idx ->
+            FccCandidateSample("c$idx", CapacityChannel.CHARGE, 0.20, 0.80, 0.60, 3900.0, 16.0, 6500.0, 400.0)
+        }
+
+        val unified = ChargeDischargeFusionEngine.fuse(
+            candidates = dischargeCandidates + chargeCandidates,
+            energyLearner = energyLearner,
+            designCapacityMah = 8000.0,
+            currentSocPercent = 60
+        )
+
+        assertEquals(LearningMaturity.DISAGREEMENT, unified.maturity)
+        assertTrue(unified.isFusionFrozen)
+        assertEquals(6500.0, unified.fccQMah!!, 5.0)
+        assertTrue(unified.fusionFreezeReason!!.contains("充电通道"))
+    }
+
+    /**
+     * 验证放电通道暂为 0 条样本而充电通道样本充足时，主容量优先级不被只读 sysfs hardwareFccMah 反超覆盖。
+     */
+    @Test
+    fun testBatteryCapacityManager_prefersSufficientChargeChannelOverHardwareFccWhenDischargeEmpty() {
+        val energyLearner = SocEnergyCurveLearner()
+        val chargeCandidates = (1..4).map { idx ->
+            FccCandidateSample("c$idx", CapacityChannel.CHARGE, 0.20, 0.85, 0.65, 4211.0, 17.5, 6479.0, 400.0)
+        }
+        val unified = ChargeDischargeFusionEngine.fuse(
+            candidates = chargeCandidates,
+            energyLearner = energyLearner,
+            designCapacityMah = 8000.0,
+            currentSocPercent = 50
+        )
+
+        val (effectiveFcc, sourceTier, maturity) = com.battery.analysis.manager.BatteryCapacityManager.resolveEffectiveCapacityEstimate(
+            unifiedEstimate = unified,
+            hardwareFccMah = 7850f,
+            designCapMah = 8000.0
+        )
+
+        assertEquals(6479.0, effectiveFcc!!, 5.0)
+        assertEquals(CapacitySourceTier.MULTI_SESSION_LEARNED, sourceTier)
+        assertEquals(MaturityLevel.INITIAL_OBSERVATION, maturity)
     }
 
     @Test
@@ -5837,11 +5894,11 @@ class CapacityDomainTest {
     }
 
     /**
-     * 回归测试（FCC-v2.0 轨道 A）：验证包含 8 小时息屏休眠断层、无连续亮屏电流但具备单调硬件库仑计读数时，
-     * 放电估计器通过硬件 CHARGE_COUNTER 全周期差分准确学习，不再误报 0 条样本。
+     * 回归测试（移除轨道 A）：验证仅含硬件库仑计 CHARGE_COUNTER 读数、缺少有效物理电流积分的长息屏断层会话
+     * 不再作为容量候选样本入库（避免 OEM 驱动按设计容量比例上报虚高污染模型）。
      */
     @Test
-    fun testDischargeCapacityEstimator_trackA_hardwareCounterRescuesLongSleepSession() {
+    fun testDischargeCapacityEstimator_rejectsHardwareCounterOnlySleepSession() {
         val t0 = 1_700_000_000_000L
         val samples = listOf(
             CapacitySample(
@@ -5853,7 +5910,7 @@ class CapacityDomainTest {
                 isScreenOn = true,
                 chargeCounterUah = 7_200_000L
             ),
-            // 中间经过 8 小时息屏休眠断层（无物理电流采样点，仅硬件 Counter 持续递减）
+            // 中间经过 8 小时息屏休眠断层（无物理电流采样点，仅硬件 Counter 递减）
             CapacitySample(
                 timestampMs = t0 + 8 * 3600_000L,
                 socFraction = 0.65,
@@ -5875,18 +5932,57 @@ class CapacityDomainTest {
         )
 
         val candidate = DischargeCapacityEstimator.buildCandidate(
-            sessionId = "track_a_sleep_session",
+            sessionId = "reject_hardware_counter_only",
             samples = samples,
             startSoc = 0.90,
             endSoc = 0.40
         )
 
-        assertFalse("轨道 A 硬件库仑计完整周期不应被排除: ${candidate.exclusionReason}", candidate.isExcluded)
-        assertEquals(DischargeEvidenceSource.HARDWARE_COUNTER, candidate.evidenceSource)
-        assertEquals(CounterConsistency.HARDWARE_ONLY, candidate.counterConsistency)
-        assertEquals(3000.0, candidate.chargeMah, 1.0)
-        assertEquals(6000.0, candidate.fccObservedMah, 5.0)
-        assertEquals(1.0, candidate.coverageRatio, 1e-6)
+        assertTrue("纯硬件库仑计且无连续电流积分的会话应被排除", candidate.isExcluded)
+        assertNotEquals(DischargeEvidenceSource.HARDWARE_COUNTER, candidate.evidenceSource)
+        assertEquals(DischargeEvidenceSource.NONE, candidate.evidenceSource)
+    }
+
+    /**
+     * 回归测试（放宽轨道 B2 子段门限）：验证日常碎片化亮屏场景（每段仅掉电 3%）
+     * 经过首尾跳变沿精准裁剪后达到 2% 子段门限，累加跨度 >= 10% 时可正常收敛至真实电池容量。
+     */
+    @Test
+    fun testDischargeCapacityEstimator_trackB2_acceptsFragmentedShortScreenOnSubSegments() {
+        val samples = mutableListOf<CapacitySample>()
+        var ts = 1_700_150_000_000L
+
+        // 模拟 6 段碎片化亮屏（每段裁剪后为 2% 有效跳变沿跨度，总有效跨度 12% >= 10%；真实 6500 mAh => 每 1% 需 65 mAh，1.95A 耗时 120s）
+        val segmentStartSocs = listOf(90, 80, 70, 60, 50, 40)
+        for (startLvl in segmentStartSocs) {
+            // 前导悬停 60s
+            for (s in 0 until 60) {
+                samples.add(CapacitySample(ts + s * 1000L, startLvl / 100.0, 1.95, 3.90, 27.0, isScreenOn = true))
+            }
+            ts += 60_000L
+            // 掉电 3%（startLvl-1 downTo startLvl-3）
+            for (lvl in (startLvl - 1) downTo (startLvl - 3)) {
+                for (s in 0 until 120) {
+                    samples.add(CapacitySample(ts + s * 1000L, lvl / 100.0, 1.95, 3.85, 28.0, isScreenOn = true))
+                }
+                ts += 120_000L
+            }
+            // 息屏待机 1 小时（缺失电流）
+            ts += 3600_000L
+            samples.add(CapacitySample(ts, (startLvl - 6) / 100.0, null, 3.85, 25.0, isScreenOn = false))
+            ts += 1800_000L
+        }
+
+        val candidate = DischargeCapacityEstimator.buildCandidate(
+            sessionId = "track_b2_fragmented_short",
+            samples = samples,
+            startSoc = 0.90,
+            endSoc = 0.34
+        )
+
+        assertFalse("碎片化亮屏子段（每段>=2%，总计>=10%）应成功收敛: ${candidate.exclusionReason}", candidate.isExcluded)
+        assertEquals(DischargeEvidenceSource.SCREEN_ON_SUBSEGMENTS, candidate.evidenceSource)
+        assertEquals(6500.0, candidate.fccObservedMah, 150.0)
     }
 
     /**
@@ -6109,5 +6205,599 @@ class CapacityDomainTest {
                 samples = peakSamples
             )
         )
+    }
+
+    /**
+     * 回归测试：验证放电途中尚未插电归档时，[BatteryCapacityManager.rebuildSocEnergyCurveFromSources]
+     * 能够实时吸收全分辨率在途放电采样点（如放到 28% 时点亮 55% 以下实测分箱），
+     * 并严格防止与进行中草稿/已完结记录重复累计，以及在充电或排除状态下误吸收。
+     */
+    @Test
+    fun testBatteryCapacityManager_absorbsInFlightSamplesBelow55PercentWithoutDuplication() {
+        val histStartTs = 1_700_000_000_000L
+        val histPoints = mutableListOf<com.battery.analysis.model.PowerDischargePoint>()
+        // 历史已完结会话：99% -> 55%（每 1% 耗时 120s，2.0A @ 3.9V，每 5% 分箱约 1.30 Wh）
+        var idx = 0
+        for (lvl in 99 downTo 55) {
+            for (step in 0 until 12) {
+                val ts = histStartTs + idx * 10_000L
+                histPoints.add(
+                    com.battery.analysis.model.PowerDischargePoint(
+                        timestamp = ts,
+                        elapsedHours = (ts - histStartTs) / 3_600_000f,
+                        batteryLevel = lvl,
+                        voltageVolts = 3.90f,
+                        temperature = 27.0f,
+                        powerWatts = 7.80f,
+                        isScreenOn = true,
+                        batteryCurrentUa = -2_000_000,
+                        dischargeCurrentMa = 2_000.0,
+                        currentMeasured = true,
+                        provenance = com.battery.analysis.model.DischargeDataProvenance.MEASURED_BATTERY_CURRENT
+                    )
+                )
+                idx++
+            }
+        }
+        val histJsonArray = org.json.JSONArray()
+        histPoints.forEach { pt ->
+            histJsonArray.put(
+                org.json.JSONObject().apply {
+                    put("ts", pt.timestamp)
+                    put("lvl", pt.batteryLevel)
+                    put("volt", pt.voltageVolts.toDouble())
+                    put("temp", pt.temperature.toDouble())
+                    put("pwr", pt.powerWatts.toDouble())
+                    put("screenOn", pt.isScreenOn)
+                    put("cur_ua", pt.batteryCurrentUa)
+                    put("cur_ma", pt.dischargeCurrentMa)
+                    put("meas", true)
+                    put("prov", pt.provenance.name)
+                }
+            )
+        }
+        val completedRecord = com.battery.analysis.model.PowerUsageRecord(
+            id = histStartTs,
+            recordTime = "2026-12-06 12:00:00",
+            levelPercent = 55,
+            voltageVolts = 3.85f,
+            temperature = 27.0f,
+            energyWh = 10.0f,
+            isCharging = false,
+            avgPowerWatts = 3.0f,
+            screenOnPowerWatts = 7.8f,
+            screenOffPowerWatts = 0.2f,
+            screenOnDurationText = "1h28m",
+            screenOffDurationText = "0s",
+            totalDurationText = "1h28m",
+            remainingScreenOnText = "--",
+            remainingCompositeText = "--",
+            remainingScreenOffText = "--",
+            isShizukuRealData = false,
+            appCount = 0,
+            trendPointsJson = histJsonArray.toString(),
+            appListJson = "[]",
+            isCompleted = true
+        )
+
+        // 当前在途会话：65% -> 28%（尚未插电，存在未完结 RUNNING 草稿与内存全分辨率采样）
+        val activeSessionId = 1_700_600_000_000L
+        val inFlightPoints = mutableListOf<com.battery.analysis.model.PowerDischargePoint>()
+        var infIdx = 0
+        for (lvl in 65 downTo 28) {
+            for (step in 0 until 12) {
+                val ts = activeSessionId + infIdx * 10_000L
+                inFlightPoints.add(
+                    com.battery.analysis.model.PowerDischargePoint(
+                        timestamp = ts,
+                        elapsedHours = (ts - activeSessionId) / 3_600_000f,
+                        batteryLevel = lvl,
+                        voltageVolts = 3.80f,
+                        temperature = 28.0f,
+                        powerWatts = 7.60f,
+                        isScreenOn = true,
+                        batteryCurrentUa = -2_000_000,
+                        dischargeCurrentMa = 2_000.0,
+                        currentMeasured = true,
+                        provenance = com.battery.analysis.model.DischargeDataProvenance.MEASURED_BATTERY_CURRENT
+                    )
+                )
+                infIdx++
+            }
+        }
+        val runningDraft = completedRecord.copy(
+            id = activeSessionId,
+            levelPercent = 28,
+            trendPointsJson = "[]",
+            isCompleted = false
+        )
+
+        val learner = SocEnergyCurveLearner()
+        com.battery.analysis.manager.BatteryCapacityManager.rebuildSocEnergyCurveFromSources(
+            learner = learner,
+            records = listOf(completedRecord, runningDraft),
+            excludedIds = emptySet(),
+            inFlightSamples = inFlightPoints,
+            isCurrentlyCharging = false,
+            activeSessionId = activeSessionId
+        )
+
+        val bins = learner.getEnergyBins()
+        // 1. 历史 55%~100% 保持已测，且 55%~65% 应吸收到历史与在途两次样本
+        assertEquals(BinLearningStatus.MEASURED, bins[11].status) // 55%~60%
+        assertEquals(2, bins[11].measuredSessionCount)
+        // 2. 55% 以下（30%~55%，即 bins[6..10]，以及 25%~30% 跨度达 2% 的 bins[5]）均在途实时点亮为实测！
+        for (bIdx in 5..10) {
+            assertEquals("分箱 $bIdx (${bIdx * 5}%~${(bIdx + 1) * 5}%) 在途闭环后必须为 MEASURED", BinLearningStatus.MEASURED, bins[bIdx].status)
+            assertTrue("分箱 $bIdx 能量应大于 0", bins[bIdx].energyWh > 0.5)
+            assertEquals("在途仅应吸收 1 次，绝不能与草稿重复累计", 1, bins[bIdx].measuredSessionCount)
+        }
+        // 3. 未触及的 0%~25% 保持待采集
+        for (bIdx in 0..4) {
+            assertEquals(BinLearningStatus.UNLEARNED, bins[bIdx].status)
+        }
+
+        // 4. 若当前已插电（isCurrentlyCharging = true）或会话已完结，则不再重复吸收在途采样
+        com.battery.analysis.manager.BatteryCapacityManager.rebuildSocEnergyCurveFromSources(
+            learner = learner,
+            records = listOf(completedRecord, completedRecord.copy(id = activeSessionId, isCompleted = true, trendPointsJson = "[]")),
+            excludedIds = emptySet(),
+            inFlightSamples = inFlightPoints,
+            isCurrentlyCharging = true,
+            activeSessionId = activeSessionId
+        )
+        assertEquals("已充电或会话已完结时不得重复吸收在途样本", BinLearningStatus.UNLEARNED, learner.getEnergyBins()[6].status)
+    }
+
+    /**
+     * 回归测试（FCC-v2.2）：验证离散整数 SOC 序列在亮屏唤醒首跳无前导平点（如 49%->48% 耗时 1s）
+     * 或顶部 99%->98% 无平点直接跌落时，严禁将几秒微元能量当成 1% 完整跨度计入分箱分母，
+     * 从而彻底根除 45%-50%（0.983Wh）与 95%-100%（0.734Wh）分箱能量被稀释拉低的问题。
+     */
+    @Test
+    fun testSocEnergyCurveLearner_unanchoredWakeupFirstDropDoesNotDiluteBinEnergy() {
+        val learner = SocEnergyCurveLearner()
+        val samples = mutableListOf<CapacitySample>()
+        var ts = 1_700_700_000_000L
+
+        // 1. 先构造完整的 100% 平台 (10s) -> 99% (仅 1 个点!) -> 98% -> 97% -> 96% -> 95% (每 1% 恒定 1.98A * 4.0V * 120s => 0.264 Wh/1%, 即 1.320 Wh/5%)
+        for (s in 0 until 10) {
+            samples.add(CapacitySample(ts + s * 1000L, 1.00, 1.98, 4.0, 27.0, isScreenOn = true))
+        }
+        ts += 10_000L
+        // stableDropIndex 处仅 1 个 99% 点，下一秒立即掉到 98%（sawLeadingFlatInRun = false！）
+        samples.add(CapacitySample(ts, 0.99, 1.98, 4.0, 27.0, isScreenOn = true))
+        ts += 1000L
+        for (lvl in 98 downTo 95) {
+            for (s in 0 until 120) {
+                samples.add(CapacitySample(ts + s * 1000L, lvl / 100.0, 1.98, 4.0, 27.0, isScreenOn = true))
+            }
+            ts += 120_000L
+        }
+
+        // 插入息屏断点
+        samples.add(CapacitySample(ts + 5_000L, 0.50, 0.05, 3.80, 25.0, isScreenOn = false))
+        ts += 300_000L
+
+        // 2. 模拟在 [45%, 50%) 区间先正常测得 50%->49% (含前导 50% 锚定 -> 49% 完整 120s)
+        for (s in 0 until 60) {
+            samples.add(CapacitySample(ts + s * 1000L, 0.50, 1.98, 3.80, 28.0, isScreenOn = true))
+        }
+        ts += 60_000L
+        for (s in 0 until 120) {
+            samples.add(CapacitySample(ts + s * 1000L, 0.49, 1.98, 3.80, 28.0, isScreenOn = true))
+        }
+        ts += 120_000L
+
+        // 中途息屏 1 次，再次亮屏唤醒时正好停留在 49% 最后 1 秒（1 秒后即掉入 48%，sawLeadingFlatInRun = false！）
+        samples.add(CapacitySample(ts + 5_000L, 0.49, 0.05, 3.80, 25.0, isScreenOn = false))
+        ts += 180_000L
+        samples.add(CapacitySample(ts, 0.49, 1.98, 3.80, 28.0, isScreenOn = true))
+        ts += 1000L
+        // 随后完整经历 48% -> 47% -> 46% -> 45%（每个整格 120s @ 1.98A * 3.80V => 0.2508 Wh / 1%, 5% 归一化应为 1.254 Wh）
+        for (lvl in 48 downTo 45) {
+            for (s in 0 until 120) {
+                samples.add(CapacitySample(ts + s * 1000L, lvl / 100.0, 1.98, 3.80, 28.0, isScreenOn = true))
+            }
+            ts += 120_000L
+        }
+
+        learner.absorbDischargeSession(samples)
+        val bins = learner.getEnergyBins()
+
+        // 验证 95%-100% 未被 99%->98% (1s) 稀释：仅计入 98->97->96->95 共 3.0%，归一化能量应接近 1.320 Wh
+        val bin19 = bins[19]
+        assertEquals(BinLearningStatus.MEASURED, bin19.status)
+        assertEquals(3.0, bin19.measuredSpanPercent, 0.05)
+        assertEquals(1.320, bin19.energyWh, 0.03)
+
+        // 验证 45%-50% 未被 49%->48% (1s) 唤醒首跳稀释：仅计入 48->47->46->45 共 3.0%（及如有闭合掉电），能量应接近 1.254 Wh 而非被压到 ~0.98 Wh
+        val bin9 = bins[9]
+        assertEquals(BinLearningStatus.MEASURED, bin9.status)
+        assertEquals(3.0, bin9.measuredSpanPercent, 0.05)
+        assertEquals(1.254, bin9.energyWh, 0.03)
+    }
+
+    /**
+     * 回归测试（FCC-v2.2）：验证仅含单段短唤醒“首跳即掉电且随后驻留”（49%->48% 耗时 1s 后驻留 48%）时，
+     * 不会把 1s 微元误记为 1% 实测跨度。
+     */
+    @Test
+    fun testSocEnergyCurveLearner_singleShortWakeupImmediateFlatIgnoredSafely() {
+        val learner = SocEnergyCurveLearner()
+        val samples = mutableListOf<CapacitySample>()
+        var ts = 1_700_800_000_000L
+
+        samples.add(CapacitySample(ts, 0.49, 2.0, 3.80, 27.0, isScreenOn = true))
+        for (s in 1..20) {
+            samples.add(CapacitySample(ts + s * 1000L, 0.48, 2.0, 3.80, 27.0, isScreenOn = true))
+        }
+
+        learner.absorbDischargeSession(samples)
+        val bin9 = learner.getEnergyBins()[9]
+        assertEquals(0.0, bin9.measuredSpanPercent, 1e-6)
+        assertEquals(BinLearningStatus.UNLEARNED, bin9.status)
+    }
+
+    /**
+     * 回归测试：验证严格 2% 亮屏子段门槛过滤碎片 1% 片段，且能量曲线重建时严格采用候选样本有效跨度
+     * （candidate.socSpanPercent）对齐主通道门槛，杜绝亮屏子段跨度不足却按整段跨度混入能量曲线的口径撕裂。
+     */
+    @Test
+    fun testDischargeCapacityEstimator_trackB2_enforces2PctThresholdAndAlignsEnergyCurveSpan() {
+        val samples = mutableListOf<CapacitySample>()
+        var ts = 1_700_900_000_000L
+
+        // 构造 12 次碎片 1% 亮屏段（每次跨 2 个跳变沿、裁剪后仅剩 1% < 2%），验证严格拒收碎片
+        var currentSoc = 90
+        for (burst in 0 until 12) {
+            val leadSoc = currentSoc
+            val midSoc = currentSoc - 1
+            val trailSoc = currentSoc - 2
+            for (s in 0 until 60) {
+                samples.add(CapacitySample(ts + s * 1000L, leadSoc / 100.0, 1.98, 3.95, 29.0, isScreenOn = true))
+            }
+            ts += 60_000L
+            for (s in 0 until 120) {
+                samples.add(CapacitySample(ts + s * 1000L, midSoc / 100.0, 1.98, 3.95, 29.0, isScreenOn = true))
+            }
+            ts += 120_000L
+            for (s in 0 until 60) {
+                samples.add(CapacitySample(ts + s * 1000L, trailSoc / 100.0, 1.98, 3.95, 29.0, isScreenOn = true))
+            }
+            ts += 60_000L
+            samples.add(CapacitySample(ts + 5_000L, trailSoc / 100.0, 0.05, 3.92, 25.0, isScreenOn = false))
+            ts += 600_000L
+            currentSoc -= 3
+        }
+
+        val candidate = DischargeCapacityEstimator.buildCandidate(
+            sessionId = "fragmented_1pct_subsegments",
+            samples = samples,
+            startSoc = 0.90,
+            endSoc = (currentSoc + 1) / 100.0
+        )
+        assertTrue("碎片化 1% 亮屏片段不应强行拼凑进入放电主通道", candidate.isExcluded)
+
+        // 验证当 PowerUsageRecord 整段掉电 76% (99%->23%) 但候选样本有效亮屏子段跨度仅 30% (< 60%) 时，
+        // 能量曲线严格以 candidate.socSpanPercent (30%) 为准拒绝吸收
+        val baseTs = 1_701_000_000_000L
+        val points = (0 until 120).map { i ->
+            val soc = (99 - (i * 76) / 119).coerceIn(23, 99)
+            com.battery.analysis.model.PowerDischargePoint(
+                timestamp = baseTs + i * 30_000L,
+                elapsedHours = (i * 30f) / 3600f,
+                batteryLevel = soc,
+                voltageVolts = 3.95f,
+                temperature = 28.0f,
+                powerWatts = 7.80f,
+                isScreenOn = true,
+                batteryCurrentUa = -1_980_000,
+                dischargeCurrentMa = 1_980.0,
+                currentMeasured = true,
+                provenance = com.battery.analysis.model.DischargeDataProvenance.MEASURED_BATTERY_CURRENT
+            )
+        }
+        val arr = org.json.JSONArray()
+        points.forEach { pt ->
+            arr.put(org.json.JSONObject().apply {
+                put("ts", pt.timestamp)
+                put("lvl", pt.batteryLevel)
+                put("volt", pt.voltageVolts.toDouble())
+                put("temp", pt.temperature.toDouble())
+                put("pwr", pt.powerWatts.toDouble())
+                put("screenOn", pt.isScreenOn)
+                put("cur_ua", pt.batteryCurrentUa)
+                put("cur_ma", pt.dischargeCurrentMa)
+                put("meas", true)
+                put("prov", pt.provenance.name)
+            })
+        }
+        val record = com.battery.analysis.model.PowerUsageRecord(
+            id = baseTs,
+            recordTime = "2026-12-08 15:00:00",
+            levelPercent = 23,
+            voltageVolts = 3.95f,
+            temperature = 28.0f,
+            energyWh = 15.0f,
+            isCharging = false,
+            avgPowerWatts = 7.80f,
+            screenOnPowerWatts = 7.80f,
+            screenOffPowerWatts = 0f,
+            screenOnDurationText = "1h",
+            screenOffDurationText = "0s",
+            totalDurationText = "1h",
+            remainingScreenOnText = "--",
+            remainingCompositeText = "--",
+            remainingScreenOffText = "--",
+            isShizukuRealData = false,
+            appCount = 0,
+            trendPointsJson = arr.toString(),
+            appListJson = "[]",
+            isCompleted = true
+        )
+        val subSpanCandidate = com.battery.analysis.model.CapacityCandidate(
+            id = baseTs,
+            sessionType = com.battery.analysis.model.CandidateSessionType.DISCHARGE,
+            startSoc = 99,
+            endSoc = 23,
+            socSpanPercent = 30, // 有效亮屏子段跨度仅 30% < 60%
+            netBatteryChargeMah = 2000.0,
+            fccObservedMah = 6667.0,
+            startTimestamp = baseTs,
+            endTimestamp = baseTs + 3_600_000L,
+            durationMs = 3_600_000L,
+            avgTemperatureCelsius = 28f,
+            maxTemperatureCelsius = 29f,
+            sampleCount = 120,
+            qualityScore = 1.0,
+            isExcluded = false
+        )
+        val learner = SocEnergyCurveLearner()
+        com.battery.analysis.manager.BatteryCapacityManager.rebuildSocEnergyCurveFromSources(
+            learner = learner,
+            records = listOf(record),
+            excludedIds = emptySet(),
+            inFlightSamples = emptyList(),
+            isCurrentlyCharging = true,
+            activeSessionId = 0L,
+            minSpanPercent = 60,
+            candidateById = mapOf(baseTs to subSpanCandidate)
+        )
+        assertEquals("有效子段跨度未达 60% 门限时，能量曲线必须同步拒绝吸收", 0, learner.getLearnedBinCount())
+    }
+
+    /**
+     * 回归测试：验证收紧后的单点停滞门限（200 mAh）拦截异常单点停滞做功，且同会话内跨箱拆分不虚增实测次数。
+     */
+    @Test
+    fun testSocEnergyCurveLearner_tightStallThresholdAndAccurateSessionCount() {
+        val learner = SocEnergyCurveLearner()
+        val samples = mutableListOf<CapacitySample>()
+        var ts = 1_701_000_000_000L
+
+        // 在 84% -> 83% -> 82% 同箱直接实测后，在 80% 跨箱直接跳至 79% (触及 Bin 16 与 Bin 15)
+        for (s in 0 until 60) {
+            samples.add(CapacitySample(ts + s * 1000L, 0.84, 1.98, 4.00, 28.0, isScreenOn = true))
+        }
+        ts += 60_000L
+        for (s in 0 until 120) {
+            samples.add(CapacitySample(ts + s * 1000L, 0.83, 1.98, 4.00, 28.0, isScreenOn = true))
+        }
+        ts += 120_000L
+        for (s in 0 until 120) {
+            samples.add(CapacitySample(ts + s * 1000L, 0.82, 1.98, 4.00, 28.0, isScreenOn = true))
+        }
+        ts += 120_000L
+        for (s in 0 until 120) {
+            samples.add(CapacitySample(ts + s * 1000L, 0.81, 1.98, 4.00, 28.0, isScreenOn = true))
+        }
+        ts += 120_000L
+        // 81% -> 79% 单步跨过 80% 边界，触发 Bin 16 (80%~85%) 跨箱记录
+        samples.add(CapacitySample(ts, 0.79, 1.98, 3.98, 28.0, isScreenOn = true))
+        ts += 120_000L
+
+        // 在 79% 停滞释放 250 mAh (> 200 mAh 新门限)
+        for (s in 1..15) {
+            samples.add(CapacitySample(ts + s * 30_000L, 0.79, 2.0, 3.95, 28.0, isScreenOn = true))
+        }
+
+        val quality = learner.absorbEffectiveDischargeSamples(samples)
+        assertEquals(EnergyAllocationQuality.UNRESOLVED_SOC_STALL, quality)
+
+        val bin16 = learner.getEnergyBins()[16] // 80%~85%
+        assertEquals(BinLearningStatus.MEASURED, bin16.status)
+        assertEquals("同一会话内同时包含直接实测与跨箱拆分时，实测次数应为 1 次而非 2 次", 1, bin16.sampleCount)
+    }
+
+    /**
+     * 回归测试：验证取消 1000 点门槛后可拦截早期少于 1000 点的波峰抽稀历史记录，且能量曲线严格同步用户窗口与纯度条件。
+     */
+    @Test
+    fun testBatteryCapacityManager_peakDownsampleUnder1000PointsAndWindowFilter() {
+        val baseTs = 1_701_100_000_000L
+        val shortPeakSamples = (0 until 400).map { i ->
+            CapacitySample(
+                timestampMs = baseTs + i * 10_000L,
+                socFraction = 0.50 - (i / 400.0) * 0.30,
+                currentAmp = 2.0,
+                voltageVolt = 3.70,
+                temperatureC = 28.0,
+                isScreenOn = true
+            )
+        }
+        assertTrue(
+            "不足 1000 点的波峰抽稀历史记录同样应被能量比对准确拦截",
+            com.battery.analysis.manager.BatteryCapacityManager.isPeakDownsampledDistorted(
+                recordScreenOnEnergyWh = 4.0f,
+                pointsCount = shortPeakSamples.size,
+                samples = shortPeakSamples
+            )
+        )
+
+        val validPoints = (0 until 120).map { i ->
+            val soc = 90 - (i / 4)
+            com.battery.analysis.model.PowerDischargePoint(
+                timestamp = baseTs + i * 30_000L,
+                elapsedHours = (i * 30f) / 3600f,
+                batteryLevel = soc,
+                voltageVolts = 4.00f,
+                temperature = 27.0f,
+                powerWatts = 7.92f,
+                isScreenOn = true,
+                batteryCurrentUa = -1_980_000,
+                dischargeCurrentMa = 1_980.0,
+                currentMeasured = true,
+                provenance = com.battery.analysis.model.DischargeDataProvenance.MEASURED_BATTERY_CURRENT
+            )
+        }
+        val arr = org.json.JSONArray()
+        validPoints.forEach { pt ->
+            arr.put(org.json.JSONObject().apply {
+                put("ts", pt.timestamp)
+                put("lvl", pt.batteryLevel)
+                put("volt", pt.voltageVolts.toDouble())
+                put("temp", pt.temperature.toDouble())
+                put("pwr", pt.powerWatts.toDouble())
+                put("screenOn", pt.isScreenOn)
+                put("cur_ua", pt.batteryCurrentUa)
+                put("cur_ma", pt.dischargeCurrentMa)
+                put("meas", true)
+                put("prov", pt.provenance.name)
+            })
+        }
+        val recLowSpan = com.battery.analysis.model.PowerUsageRecord(
+            id = baseTs,
+            recordTime = "2026-12-05 10:00:00",
+            levelPercent = 60,
+            voltageVolts = 4.00f,
+            temperature = 27.0f,
+            energyWh = 7.0f,
+            isCharging = false,
+            avgPowerWatts = 7.92f,
+            screenOnPowerWatts = 7.92f,
+            screenOffPowerWatts = 0f,
+            screenOnDurationText = "1h",
+            screenOffDurationText = "0s",
+            totalDurationText = "1h",
+            remainingScreenOnText = "--",
+            remainingCompositeText = "--",
+            remainingScreenOffText = "--",
+            isShizukuRealData = false,
+            appCount = 0,
+            trendPointsJson = arr.toString(),
+            appListJson = "[]",
+            isCompleted = true
+        )
+        val learner = SocEnergyCurveLearner()
+        com.battery.analysis.manager.BatteryCapacityManager.rebuildSocEnergyCurveFromSources(
+            learner = learner,
+            records = listOf(recLowSpan),
+            excludedIds = emptySet(),
+            inFlightSamples = emptyList(),
+            isCurrentlyCharging = true,
+            activeSessionId = 0L,
+            minSpanPercent = 60
+        )
+        assertEquals("未达用户 60% 跨度门限的历史记录不应进入能量曲线", 0, learner.getLearnedBinCount())
+    }
+
+    /**
+     * 回归测试：验证充放电通道均有效且一致、且充电端已持久化 GOOD/EXCELLENT 端点质量时，
+     * 融合引擎解除融合冻结并按真实物理比值标定库仑效率 η_Q = FCC_dis / FCC_chg。
+     */
+    @Test
+    fun testChargeDischargeFusionEngine_calibratesCoulombicEfficiencyEtaWhenConsistent() {
+        val energyLearner = SocEnergyCurveLearner()
+        val candidates = listOf(
+            FccCandidateSample("d1", CapacityChannel.DISCHARGE, 0.90, 0.30, 0.60, 3900.0, 15.0, 6500.0, 400.0),
+            FccCandidateSample("c1", CapacityChannel.CHARGE, 0.20, 1.00, 0.80, 5320.0, 21.0, 6650.0, 400.0, endpointQuality = FullEndpointQuality.EXCELLENT)
+        )
+
+        val unified = ChargeDischargeFusionEngine.fuse(
+            candidates = candidates,
+            energyLearner = energyLearner,
+            designCapacityMah = 8000.0,
+            currentSocPercent = 50
+        )
+
+        assertFalse("满充端点已标定且充放一致时不应冻结融合", unified.isFusionFrozen)
+        assertNotNull(unified.chargeChannel)
+        assertFalse("标定后充电通道应标记为已校准", unified.chargeChannel!!.apparentOnly)
+        assertNotNull(unified.chargeChannel!!.coulombicEfficiencyEta)
+        assertEquals(6500.0 / 6650.0, unified.chargeChannel!!.coulombicEfficiencyEta!!, 1e-4)
+    }
+
+    /**
+     * 回归测试：验证严格恢复 0.40W 纯度清洗守卫与 60s 最大步长门限，
+     * 坚决拦截低功耗待机混入及 90s 长抽稀断层回流污染放电通道与能量曲线。
+     */
+    @Test
+    fun testPowerUsageRecordAndTrackB2_enforcesStrictPurityGuardAnd60sGap() {
+        val baseTs = 1_701_200_000_000L
+        val jsonArr = org.json.JSONArray()
+        var ts = baseTs
+        // 构造包含 0.32W 极低功耗与 90s (>60s) 步长的记录 (85% -> 70%)
+        for (lvl in 85 downTo 70) {
+            for (step in 0 until 4) {
+                val isLowPower = (step % 2 == 1)
+                val pwr = if (isLowPower) 0.32 else 1.80
+                val volt = 4.00
+                val curMa = (pwr / volt) * 1000.0
+                jsonArr.put(org.json.JSONObject().apply {
+                    put("ts", ts)
+                    put("lvl", lvl)
+                    put("volt", volt)
+                    put("temp", 28.0)
+                    put("pwr", pwr)
+                    put("screenOn", true)
+                    put("cur_ua", -(curMa * 1000.0).toInt())
+                    put("cur_ma", curMa)
+                    put("meas", true)
+                    put("prov", com.battery.analysis.model.DischargeDataProvenance.MEASURED_BATTERY_CURRENT.name)
+                })
+                ts += 90_000L
+            }
+        }
+
+        val record = com.battery.analysis.model.PowerUsageRecord(
+            id = baseTs,
+            recordTime = "2026-12-08 15:00:00",
+            levelPercent = 70,
+            voltageVolts = 4.00f,
+            temperature = 28.0f,
+            energyWh = 3.0f,
+            isCharging = false,
+            avgPowerWatts = 1.06f,
+            screenOnPowerWatts = 1.06f,
+            screenOffPowerWatts = 0f,
+            screenOnDurationText = "1h36m",
+            screenOffDurationText = "0s",
+            totalDurationText = "1h36m",
+            remainingScreenOnText = "--",
+            remainingCompositeText = "--",
+            remainingScreenOffText = "--",
+            isShizukuRealData = false,
+            appCount = 0,
+            trendPointsJson = jsonArr.toString(),
+            appListJson = "[]",
+            isCompleted = true
+        )
+
+        val parsed = record.parseTrendPointsList()
+        assertTrue("< 0.40W 采样点必须严格还原为 isScreenOn=false 防止待机泄漏", parsed.filter { it.powerWatts < 0.40f }.all { !it.isScreenOn })
+
+        val samples = com.battery.analysis.manager.BatteryCapacityManager.toCapacitySamples(parsed)
+        val candidate = DischargeCapacityEstimator.buildCandidate(
+            sessionId = "long_90s_strict_rejected",
+            samples = samples,
+            startSoc = 0.85,
+            endSoc = 0.70
+        )
+        assertTrue("超过 60s 断层及混入 <0.40W 节点的轨迹必须被严格排除", candidate.isExcluded)
+
+        val learner = SocEnergyCurveLearner()
+        learner.absorbDischargeSession(samples)
+        assertEquals("90s 断层不得污染实测分箱", 0, learner.getLearnedBinCount())
     }
 }

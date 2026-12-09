@@ -438,4 +438,216 @@ class PowerUsageRecordTest {
         val peakErrRatio = kotlin.math.abs(peakChargeMah - trueChargeMah) / trueChargeMah
         assertTrue("积分守恒抽稀误差 (${chargeErrRatio * 100}%) 必须大幅低于旧波峰抽稀误差 (${peakErrRatio * 100}%)", chargeErrRatio < peakErrRatio * 0.25)
     }
+
+    /**
+     * 回归测试：验证超过 12000 点（模拟 8 小时以上亮屏放电）通过 [PowerUsageRecord.fromFullPowerPackage]
+     * 传入 [storageSamplesOverride] 持久化后，彻底绕开图表波峰抽稀偏倚，
+     * 不触发历史波峰失真隔离，且 55% 以下分箱在 [SocEnergyCurveLearner] 重建后完整保留为 MEASURED。
+     */
+    @Test
+    fun testFromFullPowerPackageWithStorageOverridePreservesLongSessionBins() {
+        val baseTs = 1_700_800_000_000L
+        val rawSamples = mutableListOf<com.battery.analysis.model.PowerDischargePoint>()
+        // 构造 26000 秒 (约 7.2h，> 12000 点) 序列，覆盖 80% -> 28% (每 500s 掉 1%)
+        // 90% 时间保持 400mA 平稳电流，10% 时间出现 2400mA 尖峰（旧波峰抽稀会大幅高估能量）
+        var trueScreenOnWh = 0.0
+        for (i in 0 until 26000) {
+            val isSpike = (i % 10 == 5)
+            val curMa = if (isSpike) 2400.0 else 400.0
+            val volt = 3.85f
+            val watts = ((curMa * volt) / 1000.0).toFloat()
+            val soc = (80 - (i / 500)).coerceAtLeast(28)
+            rawSamples.add(
+                com.battery.analysis.model.PowerDischargePoint(
+                    timestamp = baseTs + i * 1000L,
+                    elapsedHours = i / 3600f,
+                    batteryLevel = soc,
+                    voltageVolts = volt,
+                    temperature = 28.0f,
+                    powerWatts = watts,
+                    isScreenOn = true,
+                    batteryCurrentUa = -(curMa * 1000.0).toInt(),
+                    dischargeCurrentMa = curMa,
+                    currentMeasured = true,
+                    provenance = com.battery.analysis.model.DischargeDataProvenance.MEASURED_BATTERY_CURRENT
+                )
+            )
+            if (i > 0) {
+                val prevI = rawSamples[i - 1].dischargeCurrentMa ?: 0.0
+                trueScreenOnWh += (((prevI + curMa) / 2.0) * volt / 1000.0) * (1.0 / 3600.0)
+            }
+        }
+
+        // 模拟 getDischargeTrendPoints 对 >12000 点输出的波峰优先图表序列
+        val chartPeakPoints = com.battery.analysis.manager.PowerUsageManager.downsampleDischargeSamplesUniformly(rawSamples, targetCount = 6000)
+        val fullPkg = com.battery.analysis.manager.FullPowerDataPackage(
+            batterySnapshot = com.battery.analysis.manager.BatteryStatusSnapshot(
+                levelPercent = 28,
+                voltageVolts = 3.85f,
+                temperature = 28.0f,
+                energyWh = 6.0f,
+                isCharging = false
+            ),
+            overviewStats = com.battery.analysis.manager.PowerOverviewStats(
+                avgPowerWatts = 2.3f,
+                screenOnPowerWatts = 2.3f,
+                screenOnEnergyWh = trueScreenOnWh.toFloat(),
+                totalEnergyWh = trueScreenOnWh.toFloat()
+            ),
+            appList = emptyList(),
+            trendPoints = chartPeakPoints,
+            isShizukuRealData = false,
+            startLevelPercent = 80
+        )
+
+        val storedRecord = PowerUsageRecord.fromFullPowerPackage(
+            fullPackage = fullPkg,
+            recordTime = "2026-12-07 15:40:00",
+            id = baseTs,
+            isCompleted = true,
+            lastCheckpointTime = baseTs + 26_000_000L,
+            storageSamplesOverride = rawSamples
+        )
+
+        val parsedPoints = storedRecord.parseTrendPointsList()
+        assertTrue("存储点集应受控于 2400 点以内", parsedPoints.size in 100..2400)
+
+        val capacitySamples = com.battery.analysis.manager.BatteryCapacityManager.toCapacitySamples(parsedPoints)
+        assertEquals(
+            "绕开图表波峰抽稀后绝不应误判为历史波峰抽稀失真",
+            false,
+            com.battery.analysis.manager.BatteryCapacityManager.isPeakDownsampledDistorted(
+                recordScreenOnEnergyWh = storedRecord.screenOnEnergyWh,
+                pointsCount = parsedPoints.size,
+                samples = capacitySamples
+            )
+        )
+
+        val learner = com.battery.analysis.domain.capacity.estimator.SocEnergyCurveLearner()
+        learner.absorbDischargeSession(capacitySamples)
+        val bins = learner.getEnergyBins()
+        for (bIdx in 6..10) {
+            assertEquals(
+                "55% 以下分箱 $bIdx 在长会话持久化重建后仍必须保持 MEASURED",
+                com.battery.analysis.domain.capacity.model.BinLearningStatus.MEASURED,
+                bins[bIdx].status
+            )
+        }
+    }
+
+    /**
+     * 回归测试：验证 [downsampleDischargeSamplesForStorage] 在紧缩配额下采用最大余数分配并优先补齐超过 50s 的连续亮屏同质段，
+     * 防止因整数截断分配 0 桶而产生人工断层。
+     */
+    @Test
+    fun testDownsampleDischargeSamplesForStoragePreventsLongSegmentStarvation() {
+        val baseTs = 1_700_900_000_000L
+        val rawSamples = mutableListOf<com.battery.analysis.model.PowerDischargePoint>()
+        var ts = baseTs
+        // 前面构造 1 段长达 80s 的连续亮屏同质段 (SOC=60%)
+        for (s in 0 until 80) {
+            rawSamples.add(
+                com.battery.analysis.model.PowerDischargePoint(
+                    timestamp = ts,
+                    elapsedHours = (ts - baseTs) / 3_600_000f,
+                    batteryLevel = 60,
+                    voltageVolts = 3.90f,
+                    temperature = 27.0f,
+                    powerWatts = 1.95f,
+                    isScreenOn = true,
+                    dischargeCurrentMa = 500.0,
+                    currentMeasured = true,
+                    provenance = com.battery.analysis.model.DischargeDataProvenance.MEASURED_BATTERY_CURRENT
+                )
+            )
+            ts += 1000L
+        }
+        // 再构造 1 段长达 8000s 的连续亮屏同质段 (SOC=59%)，拉高 totalInteriorPoints 使 80s 段按比例向下取整会得到 0 桶
+        for (s in 0 until 8000) {
+            rawSamples.add(
+                com.battery.analysis.model.PowerDischargePoint(
+                    timestamp = ts,
+                    elapsedHours = (ts - baseTs) / 3_600_000f,
+                    batteryLevel = 59,
+                    voltageVolts = 3.88f,
+                    temperature = 27.0f,
+                    powerWatts = 1.94f,
+                    isScreenOn = true,
+                    dischargeCurrentMa = 500.0,
+                    currentMeasured = true,
+                    provenance = com.battery.analysis.model.DischargeDataProvenance.MEASURED_BATTERY_CURRENT
+                )
+            )
+            ts += 1000L
+        }
+
+        // targetCount = 50 时，4 个锚点余下 46 桶：46 * 78 / 8076 = 0.44 -> 旧逻辑向下取整为 0 桶，导致 80s 段间隔 > 60s
+        val stored = com.battery.analysis.manager.PowerUsageManager.downsampleDischargeSamplesForStorage(rawSamples, targetCount = 50)
+        assertTrue("总点数必须严格 <= targetCount", stored.size <= 50)
+
+        // 验证处于 SOC=60% (baseTs .. baseTs+79s) 的长亮屏段内相邻点间隔均 <= 55s
+        val soc60Points = stored.filter { it.batteryLevel == 60 }
+        assertTrue("80s 亮屏同质段至少应获分配 1 个均值桶 (点数 >= 3)", soc60Points.size >= 3)
+        for (i in 0 until soc60Points.size - 1) {
+            val dtSec = (soc60Points[i + 1].timestamp - soc60Points[i].timestamp) / 1000.0
+            assertTrue("80s 段内最大间隔 $dtSec s 必须 <= 55s", dtSec <= 55.0)
+        }
+    }
+
+    /**
+     * 回归测试：验证 [downsampleDischargeSamplesForStorage] 在第二轮均衡细化中，
+     * 会继续拆分单桶平均间距仍大于 50s 的连续亮屏长平段，保证离线重构能量曲线不因 >60s 断层受损。
+     */
+    @Test
+    fun testDownsampleDischargeSamplesForStorageSubdividesScreenOnGapsBelow60s() {
+        val baseTs = 1_700_950_000_000L
+        val rawSamples = mutableListOf<com.battery.analysis.model.PowerDischargePoint>()
+        var ts = baseTs
+        // 构造连续 240s 同质亮屏平台段（若仅分配 1~2 桶则间隔 80s~120s > 60s）
+        for (s in 0 until 240) {
+            rawSamples.add(
+                com.battery.analysis.model.PowerDischargePoint(
+                    timestamp = ts,
+                    elapsedHours = (ts - baseTs) / 3_600_000f,
+                    batteryLevel = 55,
+                    voltageVolts = 3.86f,
+                    temperature = 27.0f,
+                    powerWatts = 2.0f,
+                    isScreenOn = true,
+                    dischargeCurrentMa = 518.0,
+                    currentMeasured = true,
+                    provenance = com.battery.analysis.model.DischargeDataProvenance.MEASURED_BATTERY_CURRENT
+                )
+            )
+            ts += 1000L
+        }
+        // 后面追加少量 54% 连续点形成另一段短平段
+        for (s in 0 until 30) {
+            rawSamples.add(
+                com.battery.analysis.model.PowerDischargePoint(
+                    timestamp = ts,
+                    elapsedHours = (ts - baseTs) / 3_600_000f,
+                    batteryLevel = 54,
+                    voltageVolts = 3.85f,
+                    temperature = 27.0f,
+                    powerWatts = 2.0f,
+                    isScreenOn = true,
+                    dischargeCurrentMa = 518.0,
+                    currentMeasured = true,
+                    provenance = com.battery.analysis.model.DischargeDataProvenance.MEASURED_BATTERY_CURRENT
+                )
+            )
+            ts += 1000L
+        }
+
+        val stored = com.battery.analysis.manager.PowerUsageManager.downsampleDischargeSamplesForStorage(rawSamples, targetCount = 15)
+        assertTrue("总点数必须受控于 targetCount=15 以内", stored.size <= 15)
+
+        val soc55Points = stored.filter { it.batteryLevel == 55 }
+        assertTrue("240s 亮屏段至少应细分为 5 段（>= 6 个点）以保持间隔 <= 55s", soc55Points.size >= 6)
+        for (i in 0 until soc55Points.size - 1) {
+            val dtSec = (soc55Points[i + 1].timestamp - soc55Points[i].timestamp) / 1000.0
+            assertTrue("240s 亮屏段内间隔 $dtSec s 必须 <= 55s", dtSec <= 55.0)
+        }
+    }
 }

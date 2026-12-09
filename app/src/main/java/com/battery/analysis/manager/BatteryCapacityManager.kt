@@ -17,6 +17,7 @@ import com.battery.analysis.domain.capacity.model.ChargingStatus
 import com.battery.analysis.domain.capacity.model.DataPurityCondition
 import com.battery.analysis.domain.capacity.model.DischargeEvidenceSource
 import com.battery.analysis.domain.capacity.model.EnergyReferenceProtocol
+import com.battery.analysis.domain.capacity.model.FullEndpointQuality
 import com.battery.analysis.domain.capacity.model.FccCandidateSample
 import com.battery.analysis.domain.capacity.model.FccUnifiedEstimate
 import com.battery.analysis.domain.capacity.model.LearningMaturity
@@ -141,8 +142,8 @@ class BatteryCapacityManager private constructor(private val context: Context) {
         /** 当前容量自学习算法核心版本（FCC-v2.1：积分守恒存储抽稀、平段闭环能量对齐及历史波峰失真隔离） */
         const val CURRENT_DISCHARGE_ALGO_VERSION: String = "FCC-v2.1"
 
-        /** 当前候选样本结构模式版本（v5：增加历史波峰抽稀失真审计） */
-        private const val CURRENT_CANDIDATE_SCHEMA_VERSION: Int = 5
+        /** 当前候选样本结构模式版本（v9：恢复严格 60s/0.40W/2% 抗污染门限，对齐能量曲线与主通道跨度口径） */
+        private const val CURRENT_CANDIDATE_SCHEMA_VERSION: Int = 9
 
         /**
          * 基于物理能量比对客观识别放电轨迹是否曾受旧版“波峰优先”存储抽稀污染。
@@ -159,7 +160,7 @@ class BatteryCapacityManager private constructor(private val context: Context) {
             pointsCount: Int,
             samples: List<CapacitySample>
         ): Boolean {
-            if (pointsCount < 1000 || recordScreenOnEnergyWh <= 0.3f || samples.size < 2) return false
+            if (pointsCount < 2 || recordScreenOnEnergyWh <= 0.3f || samples.size < 2) return false
             var screenOnWh = 0.0
             for (i in 0 until samples.size - 1) {
                 val a = samples[i]
@@ -185,6 +186,251 @@ class BatteryCapacityManager private constructor(private val context: Context) {
             return screenOnWh > recordScreenOnEnergyWh * 1.20
         }
 
+        /**
+         * 将放电原始采样轨迹点统一转换为纯物理领域样本序列 [List<CapacitySample>]。
+         *
+         * 严格遵循零伪造物理真值原则：
+         * - 明确隔离并拒收 [DischargeDataProvenance.LEGACY_ESTIMATED_POWER] 与 [DischargeDataProvenance.STANDBY_COMPENSATED_POWER]；
+         * - 严禁使用 powerWatts / voltageVolts 反推估算电流；
+         * - 同步保留每个采样点真实的硬件库仑计 [chargeCounterUah]，以支持轨道 A 全周期硬件差分学习。
+         *
+         * @param points 放电轨迹采样点列表
+         * @return 转换后的领域物理采样序列 [List<CapacitySample>]
+         */
+        internal fun toCapacitySamples(points: List<PowerDischargePoint>): List<CapacitySample> {
+            return points.map { pt ->
+                val isSyntheticOrLegacy = pt.provenance == DischargeDataProvenance.LEGACY_ESTIMATED_POWER ||
+                    pt.provenance == DischargeDataProvenance.STANDBY_COMPENSATED_POWER
+
+                val currentAmp = if (isSyntheticOrLegacy) {
+                    null
+                } else {
+                    when {
+                        pt.dischargeCurrentMa != null && pt.dischargeCurrentMa.isFinite() && pt.dischargeCurrentMa > 0.0 -> {
+                            pt.dischargeCurrentMa / 1000.0
+                        }
+                        pt.batteryCurrentUa != null && pt.batteryCurrentUa != 0 -> {
+                            val normMa = BatteryUnitNormalizer.normalizeCurrentMa(
+                                pt.batteryCurrentUa.toLong(),
+                                isCharging = false
+                            )
+                            if (normMa > 0f) (normMa / 1000.0).toDouble() else null
+                        }
+                        else -> null
+                    }
+                }
+
+                CapacitySample(
+                    timestampMs = pt.timestamp,
+                    socFraction = pt.batteryLevel / 100.0,
+                    currentAmp = currentAmp,
+                    voltageVolt = pt.voltageVolts.toDouble().takeIf { it > 0.0 },
+                    temperatureC = pt.temperature.toDouble(),
+                    isScreenOn = pt.isScreenOn,
+                    chargingStatus = ChargingStatus.DISCHARGING,
+                    chargeCounterUah = pt.chargeCounterUah
+                )
+            }
+        }
+
+        /**
+         * 基于历史放电记录与当前在途全分辨率采样序列重构 20 段 SOC 能量曲线学习器。
+         *
+         * 遵循物理独立学习、零假数据及在途闭环实时吸收原则：
+         * 1. 先重置目标学习器内存状态，彻底消除重复累计；
+         * 2. 吸收所有未被质检排除且已完结的历史放电记录；
+         * 3. 当设备当前处于非充电放电状态且在途会话未重复入账时，优先吸收未抽稀的在途全分辨率采样
+         *    （若内存采样不可用且存在未排除进行中草稿则回退草稿轨迹），由学习器自动隔离平台期、息屏区间与未闭合掉电悬停。
+         *
+         * @param learner 目标 20 段 SOC 能量曲线学习器实例
+         * @param records 本地持久化放电记录列表
+         * @param excludedIds 已被排除的异常放电候选记录 ID 集合
+         * @param inFlightSamples 当前在途全分辨率物理放电采样点列表
+         * @param isCurrentlyCharging 当前系统是否处于充电状态
+         * @param activeSessionId 当前在途放电会话起始时间戳 ID（未记录时 <= 0L）
+         */
+        internal fun rebuildSocEnergyCurveFromSources(
+            learner: FccSocEnergyCurveLearner,
+            records: List<PowerUsageRecord>,
+            excludedIds: Set<Long>,
+            inFlightSamples: List<PowerDischargePoint>,
+            isCurrentlyCharging: Boolean,
+            activeSessionId: Long,
+            minSpanPercent: Int = MIN_SOC_SPAN_THRESHOLD,
+            maxHistoryRecords: Int = 0,
+            minCoveragePercent: Double = 0.0,
+            startCondition: StartDischargeCondition? = null,
+            candidateById: Map<Long, CapacityCandidate> = emptyMap()
+        ) {
+            learner.reset()
+            val completedIds = HashSet<Long>()
+            val completedRanges = ArrayList<LongRange>()
+            val sortedRecords = records.sortedByDescending { it.id }
+            var absorbedHistoryCount = 0
+
+            for (record in sortedRecords) {
+                if (!record.isCompleted) continue
+                completedIds.add(record.id)
+                if (record.id in excludedIds) continue
+                if (maxHistoryRecords > 0 && absorbedHistoryCount >= maxHistoryRecords) continue
+
+                val startSocLvl = record.getStartBatteryLevel()
+                val endSocLvl = record.levelPercent
+                val span = abs(startSocLvl - endSocLvl)
+
+                val candidate = candidateById[record.id]
+                if (candidate != null) {
+                    if (candidate.isExcluded) continue
+                    if (candidate.socSpanPercent < minSpanPercent) continue
+                    if (candidate.qualityScore * 100.0 < minCoveragePercent) continue
+                    if (startCondition != null && !startCondition.isSatisfied(candidate.startSoc)) continue
+                } else {
+                    if (span < minSpanPercent) continue
+                    if (startCondition != null && !startCondition.isSatisfied(startSocLvl)) continue
+                }
+
+                val trendPoints = record.parseTrendPointsList()
+                if (trendPoints.size < 2) continue
+
+                val samples = toCapacitySamples(trendPoints)
+                val screenOnPhysicalCount = samples.count { it.isScreenOn && it.currentAmp != null && it.currentAmp > 0.0 }
+                if (screenOnPhysicalCount < 2) continue
+                if (isPeakDownsampledDistorted(record.screenOnEnergyWh, trendPoints.size, samples)) continue
+
+                completedRanges.add(trendPoints.first().timestamp..trendPoints.last().timestamp)
+                learner.absorbDischargeSession(samples)
+                absorbedHistoryCount++
+            }
+
+            if (isCurrentlyCharging) return
+
+            val runningDraft = records.firstOrNull { !it.isCompleted }
+            val effectiveSessionId = if (activeSessionId > 0L) activeSessionId else (runningDraft?.id ?: 0L)
+            if (effectiveSessionId > 0L && (effectiveSessionId in completedIds || effectiveSessionId in excludedIds)) {
+                return
+            }
+
+            if (inFlightSamples.size >= 2) {
+                val alignedInFlight = inFlightSamples
+                    .filter { effectiveSessionId <= 0L || it.timestamp >= effectiveSessionId - 5_000L }
+                    .sortedBy { it.timestamp }
+                if (alignedInFlight.size >= 2) {
+                    val inFlightSpan = abs(alignedInFlight.first().batteryLevel - alignedInFlight.last().batteryLevel)
+                    val isAlreadyCovered = effectiveSessionId <= 0L && completedRanges.any { range ->
+                        alignedInFlight.first().timestamp in range && alignedInFlight.last().timestamp in range
+                    }
+                    if (!isAlreadyCovered && inFlightSpan >= minSpanPercent) {
+                        val samples = toCapacitySamples(alignedInFlight)
+                        val screenOnPhysicalCount = samples.count { it.isScreenOn && it.currentAmp != null && it.currentAmp > 0.0 }
+                        if (screenOnPhysicalCount >= 2) {
+                            learner.absorbDischargeSession(samples)
+                        }
+                    }
+                }
+                return
+            }
+
+            if (runningDraft != null && runningDraft.id !in excludedIds) {
+                val draftPoints = runningDraft.parseTrendPointsList()
+                if (draftPoints.size >= 2) {
+                    val samples = toCapacitySamples(draftPoints)
+                    val screenOnPhysicalCount = samples.count { it.isScreenOn && it.currentAmp != null && it.currentAmp > 0.0 }
+                    if (screenOnPhysicalCount >= 2 && !isPeakDownsampledDistorted(runningDraft.screenOnEnergyWh, draftPoints.size, samples)) {
+                        learner.absorbDischargeSession(samples)
+                    }
+                }
+            }
+        }
+
+        /**
+         * 按照工业级可信度分级策略确定最终有效 FCC 基准、来源层级与成熟度等级。
+         * 当放电通道暂为 0 条样本但充电通道已充分收敛（>= 3 条且累计跨度 >= 80%）时，
+         * 优先采用充电通道自学习容量，不被 sysfs charge_full 静态/未标定节点反超覆盖。
+         *
+         * @param unifiedEstimate 双向融合统一容量评估结果 [FccUnifiedEstimate]
+         * @param hardwareFccMah 底层硬件直读电量计满充容量（mAh，可空）
+         * @param designCapMah 出厂设计标称容量（mAh，可空）
+         * @return 三元组 (有效满充容量 mAh, 数据来源层级, 成熟度等级)
+         */
+        internal fun resolveEffectiveCapacityEstimate(
+            unifiedEstimate: FccUnifiedEstimate,
+            hardwareFccMah: Float?,
+            designCapMah: Double?
+        ): Triple<Double?, CapacitySourceTier, MaturityLevel> {
+            val isHardwareFccPlausible = hardwareFccMah?.let { hwFcc ->
+                if (hwFcc <= 0f) false
+                else if (designCapMah != null && designCapMah > 0.0) {
+                    // 与设计容量对比，必须处于合理物理区间（65% ~ 150%），排除单电芯上报（如 50%）或越界非法大值
+                    val ratio = hwFcc / designCapMah
+                    ratio in 0.65..1.50
+                } else {
+                    hwFcc in 1000f..15000f
+                }
+            } ?: false
+
+            val isModelConverged = unifiedEstimate.maturity == LearningMaturity.CONVERGED ||
+                    unifiedEstimate.maturity == LearningMaturity.STABLE
+            val isChargeOnlySufficient = (unifiedEstimate.dischargeChannel?.sampleCount ?: 0) == 0 &&
+                    (unifiedEstimate.chargeChannel?.sampleCount ?: 0) >= 3 &&
+                    (unifiedEstimate.chargeChannel?.totalSocSpan ?: 0.0) >= 0.80
+
+            return when {
+                // 分支 1：多次充放电会话自学习达到高置信度收敛，实测微积分结果优先
+                isModelConverged && unifiedEstimate.fccQMah != null && unifiedEstimate.fccQMah > 0.0 -> {
+                    Triple(
+                        unifiedEstimate.fccQMah,
+                        CapacitySourceTier.MULTI_SESSION_LEARNED,
+                        if (unifiedEstimate.maturity == LearningMaturity.STABLE) MaturityLevel.STABLE_TRACKING else MaturityLevel.CONVERGED
+                    )
+                }
+                // 分支 2：充放双通道出现分歧时，按仲裁引擎回退较充分通道并标记待核查
+                unifiedEstimate.maturity == LearningMaturity.DISAGREEMENT &&
+                        unifiedEstimate.fccQMah != null && unifiedEstimate.fccQMah > 0.0 -> {
+                    Triple(
+                        unifiedEstimate.fccQMah,
+                        CapacitySourceTier.MULTI_SESSION_LEARNED,
+                        MaturityLevel.INITIAL_OBSERVATION
+                    )
+                }
+                // 分支 3：放电通道暂无可用样本，但充电通道已积累足够样本，优先采纳充电学习容量待放电交叉校验
+                isChargeOnlySufficient && unifiedEstimate.fccQMah != null && unifiedEstimate.fccQMah > 0.0 -> {
+                    Triple(
+                        unifiedEstimate.fccQMah,
+                        CapacitySourceTier.MULTI_SESSION_LEARNED,
+                        MaturityLevel.INITIAL_OBSERVATION
+                    )
+                }
+                // 分支 4：硬件具备合理且经过物理区间校验的直读电量计 FCC
+                isHardwareFccPlausible && hardwareFccMah != null -> {
+                    Triple(
+                        hardwareFccMah.toDouble(),
+                        CapacitySourceTier.HARDWARE_VERIFIED,
+                        MaturityLevel.CONVERGED
+                    )
+                }
+                // 分支 5：自学习初步观察阶段（1~2 次样本）
+                unifiedEstimate.fccQMah != null && unifiedEstimate.fccQMah > 0.0 -> {
+                    Triple(
+                        unifiedEstimate.fccQMah,
+                        CapacitySourceTier.MULTI_SESSION_LEARNED,
+                        if (unifiedEstimate.maturity == LearningMaturity.INITIAL) MaturityLevel.INITIAL_OBSERVATION else MaturityLevel.PENDING
+                    )
+                }
+                // 分支 6：出厂设计规格底线参考
+                designCapMah != null && designCapMah > 0.0 -> {
+                    Triple(
+                        designCapMah,
+                        CapacitySourceTier.DESIGN_SPEC_PROFILE,
+                        MaturityLevel.PENDING
+                    )
+                }
+                // 均不可用时忠实返回 null
+                else -> {
+                    Triple(null, CapacitySourceTier.DESIGN_SPEC_PROFILE, MaturityLevel.PENDING)
+                }
+            }
+        }
+
         @Volatile
         private var instance: BatteryCapacityManager? = null
 
@@ -202,10 +448,9 @@ class BatteryCapacityManager private constructor(private val context: Context) {
     }
 
     init {
-        // 先迁移升级为 FCC-v2.0 默认推荐筛选条件，再异步回溯历史记录并刷新估算
+        // 先迁移升级为 FCC-v2.0 默认推荐筛选条件，再在后台按顺序同步重算历史记录并刷新状态流（杜绝并发竞态读取未迁移样本）
         migrateV2FilterDefaultsIfNeeded()
         syncHistoricalRecordsIfNeeded()
-        refreshEstimateAsync()
     }
 
     /**
@@ -351,53 +596,6 @@ class BatteryCapacityManager private constructor(private val context: Context) {
     }
 
     /**
-     * 将放电原始采样轨迹点统一转换为纯物理领域样本序列 [List<CapacitySample>]。
-     *
-     * 严格遵循零伪造物理真值原则：
-     * - 明确隔离并拒收 [DischargeDataProvenance.LEGACY_ESTIMATED_POWER] 与 [DischargeDataProvenance.STANDBY_COMPENSATED_POWER]；
-     * - 严禁使用 powerWatts / voltageVolts 反推估算电流；
-     * - 同步保留每个采样点真实的硬件库仑计 [chargeCounterUah]，以支持轨道 A 全周期硬件差分学习。
-     *
-     * @param points 放电轨迹采样点列表
-     * @return 转换后的领域物理采样序列 [List<CapacitySample>]
-     */
-    private fun toCapacitySamples(points: List<PowerDischargePoint>): List<CapacitySample> {
-        return points.map { pt ->
-            val isSyntheticOrLegacy = pt.provenance == DischargeDataProvenance.LEGACY_ESTIMATED_POWER ||
-                pt.provenance == DischargeDataProvenance.STANDBY_COMPENSATED_POWER
-
-            val currentAmp = if (isSyntheticOrLegacy) {
-                null
-            } else {
-                when {
-                    pt.dischargeCurrentMa != null && pt.dischargeCurrentMa.isFinite() && pt.dischargeCurrentMa > 0.0 -> {
-                        pt.dischargeCurrentMa / 1000.0
-                    }
-                    pt.batteryCurrentUa != null && pt.batteryCurrentUa != 0 -> {
-                        val normMa = BatteryUnitNormalizer.normalizeCurrentMa(
-                            pt.batteryCurrentUa.toLong(),
-                            isCharging = false
-                        )
-                        if (normMa > 0f) (normMa / 1000.0).toDouble() else null
-                    }
-                    else -> null
-                }
-            }
-
-            CapacitySample(
-                timestampMs = pt.timestamp,
-                socFraction = pt.batteryLevel / 100.0,
-                currentAmp = currentAmp,
-                voltageVolt = pt.voltageVolts.toDouble().takeIf { it > 0.0 },
-                temperatureC = pt.temperature.toDouble(),
-                isScreenOn = pt.isScreenOn,
-                chargingStatus = ChargingStatus.DISCHARGING,
-                chargeCounterUah = pt.chargeCounterUah
-            )
-        }
-    }
-
-    /**
      * 判断放电采样序列是否至少具备一种可审计的物理数据源（连续物理电流或硬件库仑计读数）。
      *
      * @param samples 领域物理采样序列
@@ -495,47 +693,47 @@ class BatteryCapacityManager private constructor(private val context: Context) {
     }
 
     /**
-     * 从本地历史放电记录中重构 20 段 SOC 能量曲线自学习器。
+     * 从本地历史放电记录与当前在途全分辨率放电采样中重构 20 段 SOC 能量曲线自学习器。
      *
      * 遵循物理独立学习与纯亮屏真实采样铁律：
-     * 1. 彻底清空内存状态，消除重复吸收入账；
+     * 1. 先在外部收集数据库记录与在途采样快照，再对学习器加锁重置与写入，杜绝跨单例锁嵌套；
      * 2. 严格排除已标记异常或实证受老版“波峰优先”抽稀破坏的失真记录；
-     * 3. 仅吸收存在有效亮屏物理电流积分的放电记录（息屏区间与未闭合悬停由 [SocEnergyCurveLearner] 隔离）。
+     * 3. 同时吸收已完结历史记录与当前进行中的全分辨率在途放电序列（未闭合掉电悬停与息屏间隔由 [SocEnergyCurveLearner] 隔离）。
      *
      * @param candidates 可选的候选样本集，用于跳过已被排除（isExcluded）的失真或缺陷记录
      */
-    @Synchronized
     fun rebuildSocEnergyCurveLearner(candidates: List<CapacityCandidate>? = null) {
-        socEnergyCurveLearner.reset()
-        val dischargeDb = PowerUsageDbHelper.getInstance(context)
         val excludedIds = candidates
             ?.filter { it.sessionType == CandidateSessionType.DISCHARGE && it.isExcluded }
             ?.map { it.id }
             ?.toSet() ?: emptySet()
 
-        val allRecords = dischargeDb.getAllRecords()
-        val targetRecords = if (excludedIds.isNotEmpty()) {
-            allRecords.filter { it.id !in excludedIds }
-        } else {
-            allRecords
-        }
+        val allRecords = PowerUsageDbHelper.getInstance(context).getAllRecords()
+        val powerManager = PowerUsageManager.getInstance(context)
+        val isCharging = powerManager.isDeviceCharging()
+        val activeSessionId = powerManager.getLastUnplugTime()
+        val inFlightSamples = if (!isCharging) powerManager.getDischargeRealtimeSamples() else emptyList()
 
-        for (record in targetRecords) {
-            if (!record.isCompleted) continue
-            val startSocLvl = record.getStartBatteryLevel()
-            val endSocLvl = record.levelPercent
-            val span = abs(startSocLvl - endSocLvl)
-            if (span < MIN_SOC_SPAN_THRESHOLD) continue
+        val threshold = getEffectiveSocSpanThreshold()
+        val countLimit = getEffectiveSampleCountLimit()
+        val startCondition = getStartDischargeCondition()
+        val purityCondition = getDataPurityCondition()
+        val candidateById = (candidates ?: emptyList()).associateBy { it.id }
 
-            val trendPoints = record.parseTrendPointsList()
-            if (trendPoints.size < 2) continue
-
-            val samples = toCapacitySamples(trendPoints)
-            val screenOnPhysicalCount = samples.count { it.isScreenOn && it.currentAmp != null && it.currentAmp > 0.0 }
-            if (screenOnPhysicalCount < 2) continue
-            if (isPeakDownsampledDistorted(record.screenOnEnergyWh, trendPoints.size, samples)) continue
-
-            socEnergyCurveLearner.absorbDischargeSession(samples)
+        synchronized(socEnergyCurveLearner) {
+            rebuildSocEnergyCurveFromSources(
+                learner = socEnergyCurveLearner,
+                records = allRecords,
+                excludedIds = excludedIds,
+                inFlightSamples = inFlightSamples,
+                isCurrentlyCharging = isCharging,
+                activeSessionId = activeSessionId,
+                minSpanPercent = threshold,
+                maxHistoryRecords = countLimit,
+                minCoveragePercent = purityCondition.minMeasuredCoveragePercent,
+                startCondition = startCondition,
+                candidateById = candidateById
+            )
         }
     }
 
@@ -615,6 +813,11 @@ class BatteryCapacityManager private constructor(private val context: Context) {
             } else {
                 DischargeEvidenceSource.NONE
             }
+            val parsedEndpointQuality = try {
+                FullEndpointQuality.valueOf(c.endpointQuality)
+            } catch (_: Exception) {
+                FullEndpointQuality.UNKNOWN
+            }
             FccCandidateSample(
                 sessionId = c.id.toString(),
                 channel = channel,
@@ -630,6 +833,7 @@ class BatteryCapacityManager private constructor(private val context: Context) {
                 maxTemperatureC = c.maxTemperatureCelsius.toDouble(),
                 durationSec = c.durationMs / 1000.0,
                 coverageRatio = c.qualityScore.coerceIn(0.0, 1.0),
+                endpointQuality = parsedEndpointQuality,
                 isExcluded = c.isExcluded,
                 exclusionReason = c.exclusionReason,
                 evidenceSource = evidenceSource
@@ -663,68 +867,11 @@ class BatteryCapacityManager private constructor(private val context: Context) {
         }
 
         // 5. 按照工业级可信度分级策略确定基准 FCC 与数据来源等级
-        // 关键物理防御：防范厂商 sysfs charge_full 节点仅为单电芯或固定未标定的静态值
-        val isHardwareFccPlausible = capability.hardwareFccMah?.let { hwFcc ->
-            if (hwFcc <= 0f) false
-            else if (designCapMah != null && designCapMah > 0.0) {
-                // 与设计容量对比，必须处于合理物理区间（65% ~ 150%），排除单电芯上报（如 50%）或越界非法大值
-                val ratio = hwFcc / designCapMah
-                ratio in 0.65..1.50
-            } else {
-                hwFcc in 1000f..15000f
-            }
-        } ?: false
-
-        val isModelConverged = unifiedEstimate.maturity == LearningMaturity.CONVERGED ||
-                unifiedEstimate.maturity == LearningMaturity.STABLE
-
-        val (effectiveFcc, sourceTier, maturity) = when {
-            // 分支 1：多次充放电会话自学习达到高置信度收敛，实测微积分结果优先
-            isModelConverged && unifiedEstimate.fccQMah != null && unifiedEstimate.fccQMah > 0.0 -> {
-                Triple(
-                    unifiedEstimate.fccQMah,
-                    CapacitySourceTier.MULTI_SESSION_LEARNED,
-                    if (unifiedEstimate.maturity == LearningMaturity.STABLE) MaturityLevel.STABLE_TRACKING else MaturityLevel.CONVERGED
-                )
-            }
-            // 分支 2：充放双通道出现分歧时，回退保留有效放电主通道真实物理估计并标记待核查
-            unifiedEstimate.maturity == LearningMaturity.DISAGREEMENT &&
-                    unifiedEstimate.fccQMah != null && unifiedEstimate.fccQMah > 0.0 -> {
-                Triple(
-                    unifiedEstimate.fccQMah,
-                    CapacitySourceTier.MULTI_SESSION_LEARNED,
-                    MaturityLevel.INITIAL_OBSERVATION
-                )
-            }
-            // 分支 3：硬件具备合理且经过物理区间校验的直读电量计 FCC
-            isHardwareFccPlausible && capability.hardwareFccMah != null -> {
-                Triple(
-                    capability.hardwareFccMah.toDouble(),
-                    CapacitySourceTier.HARDWARE_VERIFIED,
-                    MaturityLevel.CONVERGED
-                )
-            }
-            // 分支 4：自学习初步观察阶段（1~2 次样本）
-            unifiedEstimate.fccQMah != null && unifiedEstimate.fccQMah > 0.0 -> {
-                Triple(
-                    unifiedEstimate.fccQMah,
-                    CapacitySourceTier.MULTI_SESSION_LEARNED,
-                    if (unifiedEstimate.maturity == LearningMaturity.INITIAL) MaturityLevel.INITIAL_OBSERVATION else MaturityLevel.PENDING
-                )
-            }
-            // 分支 5：出厂设计规格底线参考
-            designCapMah != null && designCapMah > 0.0 -> {
-                Triple(
-                    designCapMah,
-                    CapacitySourceTier.DESIGN_SPEC_PROFILE,
-                    MaturityLevel.PENDING
-                )
-            }
-            // 均不可用时忠实返回 null
-            else -> {
-                Triple(null, CapacitySourceTier.DESIGN_SPEC_PROFILE, MaturityLevel.PENDING)
-            }
-        }
+        val (effectiveFcc, sourceTier, maturity) = resolveEffectiveCapacityEstimate(
+            unifiedEstimate = unifiedEstimate,
+            hardwareFccMah = capability.hardwareFccMah,
+            designCapMah = designCapMah
+        )
 
         // 6. 重新以当前即时 safeSoc 评估最终剩余能量与剩余电荷
         val finalFullWh = unifiedEstimate.fccEWh ?: effectiveFcc?.let { (it * NOMINAL_VOLTAGE_VOLTS) / 1000.0 }
@@ -826,11 +973,16 @@ class BatteryCapacityManager private constructor(private val context: Context) {
         val startSoc = startSocLvl / 100.0
         val endSoc = endSocLvl / 100.0
 
-        val samples = points.map { pt ->
+        val samples = points.mapIndexed { idx, pt ->
             val currentA = if (pt.currentMa > 0f) {
                 (pt.currentMa / 1000.0).toDouble()
             } else {
                 0.0
+            }
+            val pointStatus = if (idx == points.lastIndex && endSocLvl >= 100) {
+                ChargingStatus.FULL
+            } else {
+                ChargingStatus.CHARGING
             }
             CapacitySample(
                 timestampMs = pt.timestamp,
@@ -839,7 +991,7 @@ class BatteryCapacityManager private constructor(private val context: Context) {
                 voltageVolt = pt.voltageVolts.toDouble(),
                 temperatureC = pt.temperature.toDouble(),
                 isScreenOn = pt.isScreenOn,
-                chargingStatus = ChargingStatus.CHARGING
+                chargingStatus = pointStatus
             )
         }
 
@@ -882,7 +1034,8 @@ class BatteryCapacityManager private constructor(private val context: Context) {
             energyWh = candidateSample.energyWh,
             avgVoltageVolts = candidateSample.avgVoltageVolts?.toFloat() ?: 0f,
             algorithmVersion = CURRENT_DISCHARGE_ALGO_VERSION,
-            dataSchemaVersion = CURRENT_CANDIDATE_SCHEMA_VERSION
+            dataSchemaVersion = CURRENT_CANDIDATE_SCHEMA_VERSION,
+            endpointQuality = candidateSample.endpointQuality.name
         )
     }
 
@@ -963,7 +1116,9 @@ class BatteryCapacityManager private constructor(private val context: Context) {
                     val isCandidateDeviated = if (existingCandidate != null && authChargeMah != null && authChargeMah > 0.0) {
                         kotlin.math.abs(existingCandidate.netBatteryChargeMah - authChargeMah) / authChargeMah > 0.05
                     } else false
-                    val isOutdatedCharge = existingCandidate != null && existingCandidate.algorithmVersion != CURRENT_DISCHARGE_ALGO_VERSION
+                    val isOutdatedCharge = existingCandidate != null &&
+                        (existingCandidate.algorithmVersion != CURRENT_DISCHARGE_ALGO_VERSION ||
+                            existingCandidate.dataSchemaVersion < CURRENT_CANDIDATE_SCHEMA_VERSION)
 
                     if (existingCandidate != null && !isCandidateDeviated && !isOutdatedCharge) continue
                     val candidate = buildChargeCandidateFromRecord(record, isDualCell) ?: continue
@@ -981,7 +1136,9 @@ class BatteryCapacityManager private constructor(private val context: Context) {
 
                     val existingCandidate = existingCandidates.firstOrNull { it.id == record.id }
                     val isOutdatedAlgo = existingCandidate != null &&
-                        (existingCandidate.algorithmVersion != CURRENT_DISCHARGE_ALGO_VERSION || existingCandidate.dataSchemaVersion < CURRENT_CANDIDATE_SCHEMA_VERSION)
+                        (existingCandidate.algorithmVersion != CURRENT_DISCHARGE_ALGO_VERSION ||
+                            existingCandidate.dataSchemaVersion < CURRENT_CANDIDATE_SCHEMA_VERSION ||
+                            existingCandidate.dischargeEvidenceSource == DischargeEvidenceSource.HARDWARE_COUNTER.name)
                     val isCandidateZero = existingCandidate != null && !existingCandidate.isExcluded &&
                         (existingCandidate.netBatteryChargeMah <= 0.0 || existingCandidate.fccObservedMah <= 0.0)
 
@@ -1028,25 +1185,43 @@ class BatteryCapacityManager private constructor(private val context: Context) {
 
             val isDualCell = CurrentCalibrationManager.isDualCellEnabled(context)
 
-            // 1. 扫描迁移放电候选样本（清理旧版本波峰抽稀失真与息屏唤醒污染记录）
+            // 1. 扫描迁移放电候选样本（清理旧版本硬件库仑计轨道 A、波峰抽稀失真与息屏唤醒污染记录）
             for (c in candidates.filter { it.sessionType == CandidateSessionType.DISCHARGE }) {
-                if (c.algorithmVersion == CURRENT_DISCHARGE_ALGO_VERSION && c.dataSchemaVersion >= CURRENT_CANDIDATE_SCHEMA_VERSION) {
+                val isHardwareCounterSample = c.dischargeEvidenceSource == DischargeEvidenceSource.HARDWARE_COUNTER.name
+                if (c.algorithmVersion == CURRENT_DISCHARGE_ALGO_VERSION &&
+                    c.dataSchemaVersion >= CURRENT_CANDIDATE_SCHEMA_VERSION &&
+                    !isHardwareCounterSample
+                ) {
                     continue
                 }
 
-                val record = powerDbHelper.getRecordById(c.id) ?: continue
-                val trendPoints = record.parseTrendPointsList()
-                if (trendPoints.size < 2) continue
-
-                val samples = toCapacitySamples(trendPoints)
-                val updatedCandidate = buildAuditedDischargeCandidate(record, trendPoints, samples, isDualCell)
-                candidateDbHelper.insertCandidate(updatedCandidate)
-                correctedCount++
+                val record = powerDbHelper.getRecordById(c.id)
+                val trendPoints = record?.parseTrendPointsList()
+                if (record != null && trendPoints != null && trendPoints.size >= 2) {
+                    val samples = toCapacitySamples(trendPoints)
+                    val updatedCandidate = buildAuditedDischargeCandidate(record, trendPoints, samples, isDualCell)
+                    candidateDbHelper.insertCandidate(updatedCandidate)
+                    correctedCount++
+                } else if (isHardwareCounterSample) {
+                    val invalidated = c.copy(
+                        isExcluded = true,
+                        exclusionReason = "已禁用硬件库仑计差分且缺少可用原始采样轨迹",
+                        dischargeEvidenceSource = DischargeEvidenceSource.NONE.name,
+                        algorithmVersion = CURRENT_DISCHARGE_ALGO_VERSION,
+                        dataSchemaVersion = CURRENT_CANDIDATE_SCHEMA_VERSION
+                    )
+                    candidateDbHelper.insertCandidate(invalidated)
+                    correctedCount++
+                }
             }
 
-            // 2. 扫描校准充电候选样本（回收连续慢充被低估的历史记录，并清理连续覆盖率不足的历史样本）
+            // 2. 扫描校准充电候选样本（回收连续慢充被低估的历史记录，并回填端点质量与数据结构版本）
             for (c in candidates.filter { it.sessionType == CandidateSessionType.CHARGE }) {
-                if (c.algorithmVersion == CURRENT_DISCHARGE_ALGO_VERSION && c.netBatteryChargeMah > 0.0 && c.fccObservedMah > 0.0) {
+                if (c.algorithmVersion == CURRENT_DISCHARGE_ALGO_VERSION &&
+                    c.dataSchemaVersion >= CURRENT_CANDIDATE_SCHEMA_VERSION &&
+                    c.netBatteryChargeMah > 0.0 &&
+                    c.fccObservedMah > 0.0
+                ) {
                     continue
                 }
 
@@ -1061,7 +1236,9 @@ class BatteryCapacityManager private constructor(private val context: Context) {
                 val needsUpdate = diffRatio > 0.05 ||
                     rebuilt.isExcluded != c.isExcluded ||
                     kotlin.math.abs(rebuilt.qualityScore - c.qualityScore) > 0.05 ||
-                    c.algorithmVersion != CURRENT_DISCHARGE_ALGO_VERSION
+                    rebuilt.endpointQuality != c.endpointQuality ||
+                    c.algorithmVersion != CURRENT_DISCHARGE_ALGO_VERSION ||
+                    c.dataSchemaVersion < CURRENT_CANDIDATE_SCHEMA_VERSION
 
                 if (needsUpdate) {
                     val updatedCandidate = c.copy(
@@ -1073,7 +1250,8 @@ class BatteryCapacityManager private constructor(private val context: Context) {
                         qualityScore = rebuilt.qualityScore,
                         avgVoltageVolts = rebuilt.avgVoltageVolts.takeIf { it > 0f } ?: c.avgVoltageVolts,
                         algorithmVersion = CURRENT_DISCHARGE_ALGO_VERSION,
-                        dataSchemaVersion = CURRENT_CANDIDATE_SCHEMA_VERSION
+                        dataSchemaVersion = CURRENT_CANDIDATE_SCHEMA_VERSION,
+                        endpointQuality = rebuilt.endpointQuality
                     )
                     candidateDbHelper.insertCandidate(updatedCandidate)
                     correctedCount++

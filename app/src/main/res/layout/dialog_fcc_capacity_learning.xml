@@ -273,7 +273,7 @@
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
                         android:singleLine="true"
-                        android:text="主估计容量 (放电通道)"
+                        android:text="高纯度估计 (放电通道)"
                         android:textColor="?android:attr/textColorSecondary"
                         android:textSize="11sp" />
 
@@ -435,7 +435,7 @@
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
                         android:singleLine="true"
-                        android:text="表观估计 (充电通道)"
+                        android:text="稳定基准 (充电通道)"
                         android:textColor="?android:attr/textColorSecondary"
                         android:textSize="11sp" />
 

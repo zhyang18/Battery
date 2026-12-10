@@ -405,6 +405,29 @@ data class ChargingHistoryRecord(
     }
 
     /**
+     * 基于本次充电会话的真实净充入电荷量与校准后电量变化比例，推算单次满电电量（FCC，单位：mAh）。
+     * 严格沿用容量自学习物理门限（变化跨度 ≥ 10%、无主账本时连续覆盖率 ≥ 60%、结果处于 500~25000 mAh 合理区间）；
+     * 不满足条件或数据缺失时如实返回 null，绝不捏造或使用兜底假数据。
+     *
+     * @return 本次充电会话推算的满电电量（单位：mAh），条件不足或数据缺失时返回 null
+     */
+    fun getEstimatedFullChargeMah(): Float? {
+        val stats = getChargeContinuityStats(screenOffOnly = false)
+        val netMah = stats.integratedMah ?: return null
+        if (!netMah.isFinite() || netMah <= 0f) return null
+        if (!stats.hasAuthoritativeLedger && minOf(stats.timeCoverageRatio, stats.socCoverageRatio) < MIN_COVERAGE_RATIO_FOR_FCC) {
+            return null
+        }
+        val effectiveGain = getEffectiveLevelGain()
+        if (effectiveGain < MIN_SOC_SPAN_FOR_FCC) return null
+        val estimatedMah = netMah.toDouble() / (effectiveGain / 100.0)
+        if (!estimatedMah.isFinite() || estimatedMah !in MIN_PLAUSIBLE_FCC_MAH..MAX_PLAUSIBLE_FCC_MAH) {
+            return null
+        }
+        return estimatedMah.toFloat()
+    }
+
+    /**
      * 获取符合当前系统或界面语言环境的充电连接类型本地化显示文本。
      *
      * @param context Android 应用程序上下文
@@ -420,6 +443,18 @@ data class ChargingHistoryRecord(
 
         /** 序列化持久化的充电采样点上限（兼顾长时低功率慢充时序密度与数据库体积） */
         private const val DEFAULT_PERSISTED_POINTS_LIMIT = 360
+
+        /** 推算满电电量所需的最小充电电量变化跨度（百分比，与容量自学习门限一致） */
+        private const val MIN_SOC_SPAN_FOR_FCC = 10
+
+        /** 无实时主账本时，推算满电电量所需的最小时间/SOC 连续采样覆盖率 */
+        private const val MIN_COVERAGE_RATIO_FOR_FCC = 0.60
+
+        /** 推算满电电量的最小物理合理下限（mAh） */
+        private const val MIN_PLAUSIBLE_FCC_MAH = 500.0
+
+        /** 推算满电电量的最大物理合理上限（mAh） */
+        private const val MAX_PLAUSIBLE_FCC_MAH = 25000.0
 
         /**
          * 按时间跨度分层防断层抽稀算法：

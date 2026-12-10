@@ -2,17 +2,21 @@ package com.battery.analysis.ui
 
 import android.graphics.Color
 import android.os.Bundle
+import android.text.SpannableStringBuilder
+import android.text.Spanned
+import android.text.style.ForegroundColorSpan
 import android.view.KeyEvent
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
+import android.view.WindowManager
 import android.widget.ImageView
 import android.widget.TextView
-import android.widget.Toast
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
 import com.battery.analysis.R
-import com.battery.analysis.domain.capacity.model.DataPurityCondition
-import com.battery.analysis.domain.capacity.model.StartDischargeCondition
-import com.battery.analysis.domain.capacity.model.StartDischargePolicy
+import com.battery.analysis.domain.capacity.model.FullEndpointQuality
 import com.battery.analysis.manager.BatteryCapacityManager
 import com.battery.analysis.model.CapacityEstimateResult
 import com.battery.analysis.model.MaturityLevel
@@ -20,19 +24,13 @@ import com.google.android.material.bottomsheet.BottomSheetBehavior
 import com.google.android.material.bottomsheet.BottomSheetDialog
 import com.google.android.material.bottomsheet.BottomSheetDialogFragment
 import com.google.android.material.button.MaterialButton
-import android.text.SpannableStringBuilder
-import android.text.Spanned
-import android.text.style.ForegroundColorSpan
-import java.util.regex.Pattern
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.lifecycleScope
-import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.launch
 import java.util.Locale
+import java.util.regex.Pattern
 
 /**
  * 电池容量科学诊断与学习档案底部抽屉弹窗控制器（CapacityDiagnosisBottomSheetDialog）。
- * 负责呈现真实的电荷微积分模型结果、自学习样本档案统计、平稳充电观测相对差异率 D 及零假数据工况声明。
+ * 负责呈现纯充电物理库仑积分模型结果、自学习样本档案统计、满充端点质量、硬件源交叉校验及容量边界声明。
  */
 class CapacityDiagnosisBottomSheetDialog : BottomSheetDialogFragment() {
 
@@ -56,18 +54,16 @@ class CapacityDiagnosisBottomSheetDialog : BottomSheetDialogFragment() {
      * 生命周期启动回调，用于配置底部抽屉的高度与行为属性。
      * 1. 彻底清除系统底层容器的默认不透明直角背景，消除下方圆角边缘外露出的深色直角衬底；
      * 2. 将底部弹窗的最大高度约束在屏幕物理高度的 80% 以内，防止内容过多时顶满全屏；
-     * 3. 统一点击外部遮罩、按键返回的退出动效为平滑向下下划滑出。
+     * 3. 统一点击外部遮罩、按键返回的退出动效为平滑向下滑出。
      */
     override fun onStart() {
         super.onStart()
         val dialog = dialog as? BottomSheetDialog ?: return
         val bottomSheet = dialog.findViewById<View>(com.google.android.material.R.id.design_bottom_sheet) ?: return
 
-        // 1. 彻底清除系统底层容器的默认不透明直角背景，消除下方圆角边缘外露出的深色直角衬底
         bottomSheet.background = null
         bottomSheet.setBackgroundColor(Color.TRANSPARENT)
 
-        // 2. 配置高度限制在屏幕 80%
         val screenHeight = resources.displayMetrics.heightPixels
         val maxHeight = (screenHeight * 0.80).toInt()
         val behavior = BottomSheetBehavior.from(bottomSheet)
@@ -77,7 +73,6 @@ class CapacityDiagnosisBottomSheetDialog : BottomSheetDialogFragment() {
         behavior.skipCollapsed = true
         behavior.isHideable = true
 
-        // 3. 监听状态：滑动到屏幕下方完全隐藏时再解构弹窗
         behavior.addBottomSheetCallback(object : BottomSheetBehavior.BottomSheetCallback() {
             override fun onStateChanged(bottomSheet: View, newState: Int) {
                 if (newState == BottomSheetBehavior.STATE_HIDDEN) {
@@ -89,14 +84,12 @@ class CapacityDiagnosisBottomSheetDialog : BottomSheetDialogFragment() {
             }
         })
 
-        // 4. 接管外部遮罩点击，关闭系统原生 cancel 竞争，统一使用向下滑出取消动画
         dialog.setCanceledOnTouchOutside(false)
         val touchOutside = dialog.findViewById<View>(com.google.android.material.R.id.touch_outside)
         touchOutside?.setOnClickListener {
             dismissWithSlideDownAnimation()
         }
 
-        // 5. 拦截返回键，同样统一使用向下滑出取消动画
         dialog.setOnKeyListener { _, keyCode, event ->
             if (keyCode == KeyEvent.KEYCODE_BACK && event.action == KeyEvent.ACTION_UP) {
                 dismissWithSlideDownAnimation()
@@ -109,8 +102,6 @@ class CapacityDiagnosisBottomSheetDialog : BottomSheetDialogFragment() {
 
     /**
      * 以与手势向下滑动完全一致的平滑下落动画退出底部弹窗。
-     * 当处于已附加状态时，触发 [BottomSheetBehavior.STATE_HIDDEN]，驱动弹窗顺畅滑出屏幕；
-     * 待滑出完成并在回调中安全解构，确保全场景动画质感 100% 统一。
      */
     private fun dismissWithSlideDownAnimation() {
         val dialog = dialog as? BottomSheetDialog
@@ -133,7 +124,6 @@ class CapacityDiagnosisBottomSheetDialog : BottomSheetDialogFragment() {
     override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
         super.onViewCreated(view, savedInstanceState)
 
-        // 绑定关闭按钮与确认按钮：统一触发平滑向下滑出退出动效
         view.findViewById<ImageView>(R.id.btn_close_diagnosis)?.setOnClickListener {
             dismissWithSlideDownAnimation()
         }
@@ -141,41 +131,25 @@ class CapacityDiagnosisBottomSheetDialog : BottomSheetDialogFragment() {
             dismissWithSlideDownAnimation()
         }
 
-        // 绑定自学习会话明细列表点击入口
         view.findViewById<View>(R.id.layout_diag_session_counts)?.setOnClickListener {
             val listDialog = CapacitySessionListBottomSheetDialog()
             listDialog.show(parentFragmentManager, "CapacitySessionListBottomSheetDialog")
         }
 
-        // 绑定有效数据电量跨度门限设置项点击事件
-        val thresholdClickListener = View.OnClickListener {
+        view.findViewById<View>(R.id.tv_diag_threshold_selector)?.setOnClickListener {
             showThresholdPickerDialog(view)
         }
-        view.findViewById<View>(R.id.tv_diag_threshold_selector)?.setOnClickListener(thresholdClickListener)
 
-        // 绑定有效数据条数时效窗口设置项点击事件
-        val countClickListener = View.OnClickListener {
+        view.findViewById<View>(R.id.tv_diag_count_selector)?.setOnClickListener {
             showCountPickerDialog(view)
         }
-        view.findViewById<View>(R.id.tv_diag_count_selector)?.setOnClickListener(countClickListener)
 
-        // 绑定起始放电政策设置项点击事件
-        val startSocClickListener = View.OnClickListener {
-            showStartDischargePolicyPickerDialog(view)
-        }
-        view.findViewById<View>(R.id.tv_diag_start_soc_selector)?.setOnClickListener(startSocClickListener)
-
-        // 绑定数据纯度门限设置项点击事件
-        val purityClickListener = View.OnClickListener {
-            showDataPurityPickerDialog(view)
-        }
-        view.findViewById<View>(R.id.tv_diag_purity_selector)?.setOnClickListener(purityClickListener)
-
-        // 获取并动态观察最新的容量状态结果流，自动刷新诊断视图
         val context = view.context ?: return
+        val manager = BatteryCapacityManager.getInstance(context)
+        manager.refreshEstimateAsync()
         viewLifecycleOwner.lifecycleScope.launch {
             viewLifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
-                BatteryCapacityManager.getInstance(context).capacityState.collect { result ->
+                manager.capacityState.collect { result ->
                     bindDataToViews(view, result)
                 }
             }
@@ -184,7 +158,6 @@ class CapacityDiagnosisBottomSheetDialog : BottomSheetDialogFragment() {
 
     /**
      * 弹出与科学诊断主界面设计风格一致的自学习有效数据门限选择底部抽屉弹窗。
-     * 从屏幕底部向上平滑滑入，采用与主诊断弹窗完全一致的现代化暗黑卡片风格，确定后即刻更新界面显示。
      *
      * @param rootView 触发弹窗的根视图对象，用于定位并局部刷新门限指示器文本
      */
@@ -199,7 +172,6 @@ class CapacityDiagnosisBottomSheetDialog : BottomSheetDialogFragment() {
 
     /**
      * 弹出与科学诊断主界面设计风格一致的自学习有效数据条数时效窗口选择底部抽屉弹窗。
-     * 从屏幕底部向上平滑滑入，采用与主诊断弹窗完全一致的现代化暗黑卡片风格，确定后即刻更新界面显示。
      *
      * @param rootView 触发弹窗的根视图对象，用于定位并局部刷新条数指示器文本
      */
@@ -210,33 +182,6 @@ class CapacityDiagnosisBottomSheetDialog : BottomSheetDialogFragment() {
             rootView.findViewById<TextView>(R.id.tv_diag_count_selector)?.text = labelText
         }
         pickerDialog.show(parentFragmentManager, "CapacityCountPickerBottomSheetDialog")
-    }
-
-    /**
-     * 弹出起始放电政策选择底部抽屉弹窗。
-     */
-    private fun showStartDischargePolicyPickerDialog(rootView: View) {
-        val pickerDialog = StartDischargePolicyBottomSheetDialog()
-        pickerDialog.setOnPolicySelectedListener { condition ->
-            val labelText = when (condition.policy) {
-                StartDischargePolicy.START_FROM_100_FULL -> "起始: ≥${condition.minStartSocPercent}% ▾"
-                StartDischargePolicy.ANY_SOC -> "起始: 任意 ▾"
-            }
-            rootView.findViewById<TextView>(R.id.tv_diag_start_soc_selector)?.text = labelText
-        }
-        pickerDialog.show(parentFragmentManager, "StartDischargePolicyBottomSheetDialog")
-    }
-
-    /**
-     * 弹出数据纯度门限选择底部抽屉弹窗。
-     */
-    private fun showDataPurityPickerDialog(rootView: View) {
-        val pickerDialog = DataPurityPickerBottomSheetDialog()
-        pickerDialog.setOnPuritySelectedListener { condition ->
-            val labelText = "纯度: ≥${condition.minMeasuredCoveragePercent.toInt()}% ▾"
-            rootView.findViewById<TextView>(R.id.tv_diag_purity_selector)?.text = labelText
-        }
-        pickerDialog.show(parentFragmentManager, "DataPurityPickerBottomSheetDialog")
     }
 
     /**
@@ -260,26 +205,17 @@ class CapacityDiagnosisBottomSheetDialog : BottomSheetDialogFragment() {
         val tvSocSpan = root.findViewById<TextView>(R.id.tv_diag_soc_span)
         val tvDispersion = root.findViewById<TextView>(R.id.tv_diag_dispersion)
         val tvConfidenceInterval = root.findViewById<TextView>(R.id.tv_diag_confidence_interval)
-        val tvConflictD = root.findViewById<TextView>(R.id.tv_diag_conflict_d)
+        val tvEndpointQuality = root.findViewById<TextView>(R.id.tv_diag_endpoint_quality)
+        val tvHardwareCheck = root.findViewById<TextView>(R.id.tv_diag_hardware_check)
 
-        val threshold = BatteryCapacityManager.getInstance(root.context).getEffectiveSocSpanThreshold()
+        val manager = BatteryCapacityManager.getInstance(root.context)
+        val threshold = manager.getEffectiveSocSpanThreshold()
         val tvThresholdSelector = root.findViewById<TextView>(R.id.tv_diag_threshold_selector)
         tvThresholdSelector?.text = if (threshold == 100) "门限: 100% ▾" else "门限: > ${threshold}% ▾"
 
-        val countLimit = BatteryCapacityManager.getInstance(root.context).getEffectiveSampleCountLimit()
+        val countLimit = manager.getEffectiveSampleCountLimit()
         val tvCountSelector = root.findViewById<TextView>(R.id.tv_diag_count_selector)
         tvCountSelector?.text = if (countLimit <= 0) "全部数据 ▾" else "最近 $countLimit 条 ▾"
-
-        val startCondition = BatteryCapacityManager.getInstance(root.context).getStartDischargeCondition()
-        val tvStartSocSelector = root.findViewById<TextView>(R.id.tv_diag_start_soc_selector)
-        tvStartSocSelector?.text = when (startCondition.policy) {
-            StartDischargePolicy.START_FROM_100_FULL -> "起始: ≥${startCondition.minStartSocPercent}% ▾"
-            StartDischargePolicy.ANY_SOC -> "起始: 任意 ▾"
-        }
-
-        val purityCondition = BatteryCapacityManager.getInstance(root.context).getDataPurityCondition()
-        val tvPuritySelector = root.findViewById<TextView>(R.id.tv_diag_purity_selector)
-        tvPuritySelector?.text = "纯度: ≥${purityCondition.minMeasuredCoveragePercent.toInt()}% ▾"
 
         if (result == null) {
             tvRemainingCharge?.text = "-- mAh"
@@ -291,12 +227,13 @@ class CapacityDiagnosisBottomSheetDialog : BottomSheetDialogFragment() {
             tvMaturityBadge?.text = getString(R.string.capacity_maturity_pending)
             tvMaturityBadge?.setTextColor(pendingColor)
             tvMaturityBadge?.let { setRoundedBadgeBackground(it, pendingColor, 6f) }
-            val zeroText = getString(R.string.capacity_diag_counts_format, 0, 0)
+            val zeroText = getString(R.string.capacity_diag_counts_charge_only, 0)
             tvSessionCounts?.text = formatSessionCountsWithColor(zeroText, pendingColor)
             tvSocSpan?.text = "0%"
             tvDispersion?.text = "--"
             tvConfidenceInterval?.text = "--"
-            tvConflictD?.text = getString(R.string.capacity_diag_accumulating)
+            tvEndpointQuality?.text = getString(R.string.capacity_endpoint_quality_unknown)
+            tvHardwareCheck?.text = getString(R.string.capacity_diag_accumulating)
             return
         }
 
@@ -321,7 +258,7 @@ class CapacityDiagnosisBottomSheetDialog : BottomSheetDialogFragment() {
         tvMaturityBadge?.text = result.maturityLevel.getDisplayName(requireContext())
         tvMaturityBadge?.setTextColor(badgeColor)
         tvMaturityBadge?.let { setRoundedBadgeBackground(it, badgeColor, 6f) }
-        val countsText = getString(R.string.capacity_diag_counts_format, result.chargeSessionCount, result.dischargeSessionCount)
+        val countsText = getString(R.string.capacity_diag_counts_charge_only, result.chargeSessionCount)
         tvSessionCounts?.text = formatSessionCountsWithColor(countsText, badgeColor)
         tvSocSpan?.text = "${result.totalSocSpanCovered}%"
         tvDispersion?.text = result.dispersionCoefficientPercent?.let {
@@ -331,14 +268,60 @@ class CapacityDiagnosisBottomSheetDialog : BottomSheetDialogFragment() {
             String.format(Locale.getDefault(), "±%.0f mAh", it)
         } ?: "--"
 
-        // 3. 板块三：观测相对差异率 D
-        tvConflictD?.text = result.conflictRateDPercent?.let {
-            if (it < 10.0) {
-                String.format(Locale.getDefault(), getString(R.string.capacity_diag_consistency_good), it)
-            } else {
-                String.format(Locale.getDefault(), getString(R.string.capacity_diag_consistency_diff), it)
+        // 3. 板块三：数据源审计与交叉校验（满充端点质量 + 硬件源交叉校验）
+        bindEndpointQualityView(tvEndpointQuality, result.endpointQuality)
+        bindHardwareCrossCheckView(tvHardwareCheck, result)
+    }
+
+    /**
+     * 绑定满充端点质量评级文本及状态颜色。
+     *
+     * @param tvEndpointQuality 目标文本视图（可空）
+     * @param endpointQuality 满充端点质量枚举 [FullEndpointQuality]
+     */
+    private fun bindEndpointQualityView(tvEndpointQuality: TextView?, endpointQuality: FullEndpointQuality?) {
+        if (tvEndpointQuality == null) return
+        val (textRes, colorHex) = when (endpointQuality) {
+            FullEndpointQuality.EXCELLENT -> R.string.capacity_endpoint_quality_excellent to "#10b981"
+            FullEndpointQuality.GOOD -> R.string.capacity_endpoint_quality_good to "#10b981"
+            FullEndpointQuality.FAIR -> R.string.capacity_endpoint_quality_fair to "#3b82f6"
+            FullEndpointQuality.POOR -> R.string.capacity_endpoint_quality_poor to "#f59e0b"
+            FullEndpointQuality.UNKNOWN, null -> R.string.capacity_endpoint_quality_unknown to "#64748b"
+        }
+        tvEndpointQuality.text = getString(textRes)
+        tvEndpointQuality.setTextColor(Color.parseColor(colorHex))
+    }
+
+    /**
+     * 绑定硬件电量计直读 FCC 与充电自学习容量的交叉校验展示。
+     *
+     * @param tvHardwareCheck 目标文本视图（可空）
+     * @param result 容量估计结果实体 [CapacityEstimateResult]
+     */
+    private fun bindHardwareCrossCheckView(tvHardwareCheck: TextView?, result: CapacityEstimateResult) {
+        if (tvHardwareCheck == null) return
+        val devPercent = result.getHardwareDeviationPercent()
+        val hwFcc = result.hardwareFccMah
+        val learnedFcc = result.learnedChargeFccMah
+        when {
+            devPercent != null && hwFcc != null -> {
+                tvHardwareCheck.text = getString(R.string.capacity_diag_hardware_diff_format, devPercent, hwFcc)
+                val color = if (devPercent < 10.0) "#10b981" else "#f59e0b"
+                tvHardwareCheck.setTextColor(Color.parseColor(color))
             }
-        } ?: getString(R.string.capacity_diag_no_conflict)
+            learnedFcc != null -> {
+                tvHardwareCheck.text = getString(R.string.capacity_diag_hardware_single_source)
+                tvHardwareCheck.setTextColor(Color.parseColor("#3b82f6"))
+            }
+            hwFcc != null -> {
+                tvHardwareCheck.text = getString(R.string.capacity_diag_hardware_only_format, hwFcc)
+                tvHardwareCheck.setTextColor(Color.parseColor("#10b981"))
+            }
+            else -> {
+                tvHardwareCheck.text = getString(R.string.capacity_diag_accumulating)
+                tvHardwareCheck.setTextColor(Color.parseColor("#64748b"))
+            }
+        }
     }
 
     /**
@@ -362,7 +345,7 @@ class CapacityDiagnosisBottomSheetDialog : BottomSheetDialogFragment() {
     /**
      * 将格式化后的会话次数字符串中的数字部分渲染为指定的高亮主题色。
      *
-     * @param text 包含会话次数的原始文本（如 "3 次平稳充电会话" 或 "0 次平稳充电会话"）
+     * @param text 包含会话次数的原始文本（如 "3 次平稳充电会话"）
      * @param highlightColor 用于高亮展示数字的颜色值
      * @return 包含颜色样式区间的 [CharSequence]
      */

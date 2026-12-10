@@ -796,25 +796,6 @@ data class LearnedSocEnergyCurve(
         )
 
         /**
-         * 依据放电积分切片（BinEnergyDelta）实际走过的有效电量跨度，精确累加对应的电化学形态理论权重。
-         * 彻底消除跨越长时息屏断层时首尾直接推算导致的形态权重虚高失真。
-         *
-         * @param binDeltas 放电积分器输出的有效区间切片集合
-         * @return 真实对应的理论电化学形态权重和（0.0 ~ 1.0）
-         */
-        fun calculateActualShapeWeight(binDeltas: Collection<com.battery.analysis.domain.estimator.DischargeEnergyIntegrator.BinEnergyDelta>): Double {
-            if (binDeltas.isEmpty()) return 0.0
-            var weightSum = 0.0
-            for (delta in binDeltas) {
-                if (delta.binIndex in 0 until BIN_COUNT && delta.coveredSocSpan > 0f) {
-                    val fraction = (delta.coveredSocSpan / BIN_SOC_STEP).toDouble()
-                    weightSum += fraction * SOC_ENERGY_SHAPE_WEIGHTS[delta.binIndex]
-                }
-            }
-            return weightSum
-        }
-
-        /**
          * 计算任意指定 SOC 范围在锂电池无量纲电化学形态向量中的理论权重占比。
          *
          * @param minSoc 起始下界电量百分比（0.0f ~ 100.0f）

@@ -1,13 +1,16 @@
 package com.battery.analysis.model
 
+import com.battery.analysis.domain.capacity.model.FullEndpointQuality
+import kotlin.math.abs
+
 /**
  * 电池容量数据来源等级枚举。
  */
 enum class CapacitySourceTier(val displayName: String) {
     /** 硬件驱动层直接读取并校验通过的电量计真实 FCC */
     HARDWARE_VERIFIED("硬件电量计直读"),
-    /** 基于多次日常充放电历史会话高精微积分稳健学习收敛所得 */
-    MULTI_SESSION_LEARNED("充放电会话自学习"),
+    /** 基于多次日常平稳充电历史会话高精微积分稳健学习收敛所得 */
+    MULTI_SESSION_LEARNED("充电会话自学习"),
     /** 系统出厂内置 PowerProfile 标称设计规格底线参考 */
     DESIGN_SPEC_PROFILE("出厂设计规格参考");
 
@@ -30,10 +33,6 @@ enum class CapacitySourceTier(val displayName: String) {
  * 电池物理能量数据来源等级枚举。
  */
 enum class EnergySourceTier(val displayName: String) {
-    /** 20 段 SOC 历史独立放电会话端电压与电流微积分全量覆盖实测 */
-    MEASURED_LEARNED("实测放电能量"),
-    /** 基于实测微积分、平台相邻插值与物理先验模型的三层混合高精估算 */
-    HYBRID_MODEL("混合学习建模"),
     /** 硬件电量计原生能量计数器直读（BATTERY_PROPERTY_ENERGY_COUNTER） */
     HARDWARE_NATIVE("硬件电量计直读"),
     /** 基于满充容量 FCC 与标称工作电压平台（默认 3.85V）物理折算 */
@@ -47,8 +46,6 @@ enum class EnergySourceTier(val displayName: String) {
      */
     fun getDisplayName(context: android.content.Context): String {
         return when (this) {
-            MEASURED_LEARNED -> context.getString(com.battery.analysis.R.string.energy_source_tier_measured)
-            HYBRID_MODEL -> context.getString(com.battery.analysis.R.string.energy_source_tier_hybrid_short)
             HARDWARE_NATIVE -> context.getString(com.battery.analysis.R.string.energy_source_tier_hardware)
             NOMINAL_VOLTAGE -> context.getString(com.battery.analysis.R.string.energy_source_tier_nominal)
         }
@@ -94,20 +91,22 @@ enum class MaturityLevel(val displayName: String) {
  * @property designCapacityMah 电池出厂额定设计容量（单位：mAh，无可靠依据时为 null）
  * @property fullEnergyWh 当前满充可用总物理能量（单位：Wh，多级融合自适应获取，若无法获取则为 null）
  * @property energySourceTier 能量数据来源等级 [EnergySourceTier]
- * @property energyCoveragePercent 放电微积分学习曲线覆盖率（0.0 ~ 1.0，可选）
  * @property sohPercent 真实电池容量健康度百分比（FCC ÷ 设计容量，无可靠依据时为 null）
  * @property currentSoc 当前电池电量百分比（0 至 100，未获取到系统广播时为 null）
  * @property sourceTier 当前采用的数据来源等级 [CapacitySourceTier]
  * @property maturityLevel 当前自学习模型的成熟度等级 [MaturityLevel]
- * @property validSessionCount 参与当前学习的有效会话总数（充放电合计）
+ * @property validSessionCount 参与当前学习的有效充电会话总数
  * @property chargeSessionCount 其中包含的有效充电会话数
- * @property dischargeSessionCount 其中包含的有效放电会话数
  * @property totalSocSpanCovered 累计覆盖的电量变化百分比总和（如 245% 表示累计跨度达到 2.45 个完整循环）
  * @property dispersionCoefficientPercent 样本加权离散度变异系数 CV（例如 1.82 表示 ±1.82%，越小代表自洽度越高）
- * @property conflictRateDPercent 充放电跨方向相对冲突差异率 D（百分比，若小于 10% 表明充放电一致性良好）
- * @property confidenceIntervalMah 基于样本方差计算的模型内部估计区间半径（单位：mAh，如 ±35 mAh，单样本或数据不足时为 null）
+ * @property confidenceIntervalMah 基于样本方差计算的模型内部估计区间半径（单位：mAh，如 ±35 mAh，数据不足时为 null）
  * @property updateTimestampMs 本次估计的更新时间戳（毫秒）
  * @property isTemperatureModelCalibrated 当前设备电化学温度模型是否经过实测台架标定（默认 false，如实声明）
+ * @property fullEnergyWh 当前满充可用总物理能量（单位：Wh，基于 FCC 与标称电压折算，若无法获取则为 null）
+ * @property energySourceTier 能量数据来源等级 [EnergySourceTier]
+ * @property endpointQuality 代表性充电满充端点质量评级 [FullEndpointQuality]
+ * @property hardwareFccMah 底层硬件直读并通过物理校验的 FCC（单位：mAh，未上报或无效时为 null）
+ * @property learnedChargeFccMah 充电自学习通道计算得到的 FCC（单位：mAh，无有效充电样本时为 null）
  */
 data class CapacityEstimateResult(
     val remainingChargeMah: Double?,
@@ -120,16 +119,16 @@ data class CapacityEstimateResult(
     val maturityLevel: MaturityLevel,
     val validSessionCount: Int,
     val chargeSessionCount: Int,
-    val dischargeSessionCount: Int,
     val totalSocSpanCovered: Int,
     val dispersionCoefficientPercent: Double?,
-    val conflictRateDPercent: Double?,
     val confidenceIntervalMah: Double?,
     val updateTimestampMs: Long = System.currentTimeMillis(),
     val isTemperatureModelCalibrated: Boolean = false,
     val fullEnergyWh: Double? = null,
     val energySourceTier: EnergySourceTier = EnergySourceTier.NOMINAL_VOLTAGE,
-    val energyCoveragePercent: Float? = null
+    val endpointQuality: FullEndpointQuality? = null,
+    val hardwareFccMah: Double? = null,
+    val learnedChargeFccMah: Double? = null
 ) {
     /**
      * 判断当前是否具备向用户呈现有效数值的最低可信条件。
@@ -163,25 +162,30 @@ data class CapacityEstimateResult(
     }
 
     /**
+     * 计算充电自学习容量与硬件电量计直读 FCC 之间的相对偏差百分比。
+     * 当二者均有效且大于 0 时返回对称相对差异百分比，否则如实返回 null。
+     *
+     * @return 相对偏差百分比（0.0 ~ 100.0+），任一数据源缺失时返回 null
+     */
+    fun getHardwareDeviationPercent(): Double? {
+        val learned = learnedChargeFccMah ?: return null
+        val hw = hardwareFccMah ?: return null
+        if (learned <= 0.0 || hw <= 0.0) return null
+        val mean = (learned + hw) / 2.0
+        return if (mean > 0.0) (abs(learned - hw) / mean) * 100.0 else null
+    }
+
+    /**
      * 格式化输出可用剩余能量的数据源副标题描述。
      *
      * @param context 应用程序上下文
-     * @return 本地化的副标题文本（如 "实测放电可用能量"、"混合学习估算 (覆盖率 65%)"、"标称基准能量 (3.85V)"）
+     * @return 本地化的副标题文本（如 "标称基准能量 (3.85V)"）
      */
     fun getFormattedRemainingEnergySubtitle(context: android.content.Context): String {
         if (remainingEnergyWh == null) {
             return context.getString(com.battery.analysis.R.string.capacity_nominal_voltage)
         }
         return when (energySourceTier) {
-            EnergySourceTier.MEASURED_LEARNED -> context.getString(com.battery.analysis.R.string.energy_source_tier_measured)
-            EnergySourceTier.HYBRID_MODEL -> {
-                val cov = energyCoveragePercent?.let { it * 100f }
-                if (cov != null && cov > 0f) {
-                    context.getString(com.battery.analysis.R.string.energy_source_tier_hybrid, cov)
-                } else {
-                    context.getString(com.battery.analysis.R.string.energy_source_tier_hybrid_short)
-                }
-            }
             EnergySourceTier.HARDWARE_NATIVE -> context.getString(com.battery.analysis.R.string.energy_source_tier_hardware)
             EnergySourceTier.NOMINAL_VOLTAGE -> context.getString(com.battery.analysis.R.string.energy_source_tier_nominal)
         }

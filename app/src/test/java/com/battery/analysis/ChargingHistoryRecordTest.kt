@@ -3,6 +3,8 @@ package com.battery.analysis
 import com.battery.analysis.model.ChargingHistoryRecord
 import com.battery.analysis.model.ChargingSamplePoint
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -758,6 +760,71 @@ class ChargingHistoryRecordTest {
         val stats = brokenRecord.getChargeContinuityStats()
         assertTrue("存在 2.5h 断层的残缺记录时间覆盖率必须小于 0.60 (实测 ${stats.timeCoverageRatio})", stats.timeCoverageRatio < 0.60)
         assertTrue("存在 2.5h 断层的残缺记录 SOC 覆盖率必须小于 0.60 (实测 ${stats.socCoverageRatio})", stats.socCoverageRatio < 0.60)
+        assertNull("残缺低覆盖记录不得推算输出满电电量", brokenRecord.getEstimatedFullChargeMah())
+    }
+
+    /**
+     * 测试满电电量推算逻辑：高跨度完整充电会话应按净充入电量与变化比例准确推算满电容量（mAh），
+     * 小跨度（< 10%）、缺失净电量或越界异常样本均如实返回 null，绝不捏造兜底数值。
+     */
+    @Test
+    fun testEstimatedFullChargeMahCalculationAndGuards() {
+        val baseTime = 1700000000000L
+
+        // 1. 正常高跨度充电（22% -> 100%，净充入 5166 mAh，预期 5166 / 0.78 ≈ 6623.08 mAh）
+        val normalRecord = ChargingHistoryRecord(
+            id = baseTime,
+            recordTime = "2026-12-09 20:34:00",
+            startTimestamp = baseTime,
+            endTimestamp = baseTime + 75 * 60_000L,
+            durationMs = 75 * 60_000L,
+            startLevel = 22,
+            endLevel = 100,
+            levelGain = 78,
+            chargedEnergyWh = 22.20f,
+            avgPowerWatts = 17.62f,
+            maxPowerWatts = 32.68f,
+            maxTemperature = 40.0f,
+            chargeType = "交流快充",
+            chargedMah = 5166f
+        )
+        val estimated = normalRecord.getEstimatedFullChargeMah()
+        assertNotNull("满足门限的高跨度充电记录应返回有效满电电量", estimated)
+        assertEquals(5166f / 0.78f, estimated!!, 0.1f)
+
+        // 2. 跨度不足 10%（85% -> 92%，变化 7%）必须返回 null
+        val smallSpanRecord = normalRecord.copy(
+            startLevel = 85,
+            endLevel = 92,
+            levelGain = 7,
+            chargedMah = 450f
+        )
+        assertNull("电量变化小于 10% 的记录不得推算满电电量", smallSpanRecord.getEstimatedFullChargeMah())
+
+        // 3. 缺失净充入电量数据时必须返回 null
+        val missingChargeRecord = normalRecord.copy(
+            chargedMah = 0f,
+            chargeCounterDeltaMah = 0f,
+            samplePointsJson = ""
+        )
+        assertNull("缺失净充入电量数据的记录应如实返回 null", missingChargeRecord.getEstimatedFullChargeMah())
+
+        // 4. 推算结果超出物理合理范围（> 25000 mAh 或 < 500 mAh）必须返回 null
+        val oversizedRecord = normalRecord.copy(
+            startLevel = 40,
+            endLevel = 50,
+            levelGain = 10,
+            chargedMah = 3000f // 3000 / 0.10 = 30000 mAh > 25000
+        )
+        assertNull("超出物理上限的推算满电电量应被过滤返回 null", oversizedRecord.getEstimatedFullChargeMah())
+
+        val undersizedRecord = normalRecord.copy(
+            startLevel = 20,
+            endLevel = 70,
+            levelGain = 50,
+            chargedMah = 200f // 200 / 0.50 = 400 mAh < 500
+        )
+        assertNull("低于物理下限的推算满电电量应被过滤返回 null", undersizedRecord.getEstimatedFullChargeMah())
     }
 }
 

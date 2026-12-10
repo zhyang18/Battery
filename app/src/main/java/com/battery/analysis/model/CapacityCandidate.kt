@@ -5,9 +5,7 @@ package com.battery.analysis.model
  */
 enum class CandidateSessionType {
     /** 充电会话产生的候选样本 */
-    CHARGE,
-    /** 放电会话产生的候选样本 */
-    DISCHARGE
+    CHARGE
 }
 
 /**

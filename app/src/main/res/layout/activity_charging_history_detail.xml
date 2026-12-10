@@ -85,7 +85,7 @@
                     android:orientation="vertical"
                     android:padding="10dp">
 
-                    <!-- 1. 顶部 Header：充电类型与时段 -->
+                    <!-- 1. 顶部 Header：充电类型与时段 + 电量变化值 -->
                     <LinearLayout
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
@@ -109,13 +109,30 @@
                             android:layout_height="0dp"
                             android:layout_weight="1" />
 
-                        <TextView
-                            android:id="@+id/tv_detail_time_range"
+                        <LinearLayout
                             android:layout_width="wrap_content"
                             android:layout_height="wrap_content"
-                            android:textColor="?android:attr/textColorSecondary"
-                            android:textSize="13sp"
-                            tools:text="2026/09/07 11:28 ~ 11:53" />
+                            android:gravity="end"
+                            android:orientation="vertical">
+
+                            <TextView
+                                android:id="@+id/tv_detail_time_range"
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:textColor="?android:attr/textColorSecondary"
+                                android:textSize="13sp"
+                                tools:text="2026/09/07 11:28 ~ 11:53" />
+
+                            <TextView
+                                android:id="@+id/tv_level_change"
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:layout_marginTop="4dp"
+                                android:textColor="#00C853"
+                                android:textSize="14sp"
+                                android:textStyle="bold"
+                                tools:text="20% → 85% (+65%)" />
+                        </LinearLayout>
                     </LinearLayout>
 
                     <View
@@ -124,14 +141,14 @@
                         android:layout_marginVertical="12dp"
                         android:background="#14888888" />
 
-                    <!-- 2. 电量与充入能量（拆分为：电量变化、充入电量、充入能量三列网格） -->
+                    <!-- 2. 充入电量、充入能量与满电电量三列网格 -->
                     <LinearLayout
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
                         android:gravity="center_vertical"
                         android:orientation="horizontal">
 
-                        <!-- 左列：电量变化 -->
+                        <!-- 左列：充入电量 (纯物理净电荷，安时微积分) -->
                         <LinearLayout
                             android:layout_width="0dp"
                             android:layout_height="wrap_content"
@@ -141,22 +158,22 @@
                             <TextView
                                 android:layout_width="wrap_content"
                                 android:layout_height="wrap_content"
-                                android:text="@string/charging_detail_level_change"
+                                android:text="@string/charging_detail_charged_charge"
                                 android:textColor="?android:attr/textColorSecondary"
                                 android:textSize="12sp" />
 
                             <TextView
-                                android:id="@+id/tv_level_change"
+                                android:id="@+id/tv_charged_charge"
                                 android:layout_width="wrap_content"
                                 android:layout_height="wrap_content"
                                 android:layout_marginTop="4dp"
-                                android:textColor="#00C853"
+                                android:textColor="?android:attr/textColorPrimary"
                                 android:textSize="16sp"
                                 android:textStyle="bold"
-                                tools:text="20% → 85% (+65%)" />
+                                tools:text="+3235 mAh" />
                         </LinearLayout>
 
-                        <!-- 中列：充入电量 (纯物理净电荷，安时微积分) -->
+                        <!-- 中列：充入能量 (电源实际做功，瓦时微积分) -->
                         <LinearLayout
                             android:layout_width="0dp"
                             android:layout_height="wrap_content"
@@ -168,12 +185,12 @@
                                 android:layout_width="wrap_content"
                                 android:layout_height="wrap_content"
                                 android:gravity="center"
-                                android:text="@string/charging_detail_charged_charge"
+                                android:text="@string/charging_detail_charged_energy"
                                 android:textColor="?android:attr/textColorSecondary"
                                 android:textSize="12sp" />
 
                             <TextView
-                                android:id="@+id/tv_charged_charge"
+                                android:id="@+id/tv_charged_energy"
                                 android:layout_width="wrap_content"
                                 android:layout_height="wrap_content"
                                 android:layout_marginTop="4dp"
@@ -181,10 +198,10 @@
                                 android:textColor="?android:attr/textColorPrimary"
                                 android:textSize="16sp"
                                 android:textStyle="bold"
-                                tools:text="+3235 mAh" />
+                                tools:text="+6.85 Wh" />
                         </LinearLayout>
 
-                        <!-- 右列：充入能量 (电源实际做功，瓦时微积分) -->
+                        <!-- 右列：满电电量 (基于本次充电净电荷与电量变化推算) -->
                         <LinearLayout
                             android:layout_width="0dp"
                             android:layout_height="wrap_content"
@@ -195,19 +212,19 @@
                             <TextView
                                 android:layout_width="wrap_content"
                                 android:layout_height="wrap_content"
-                                android:text="@string/charging_detail_charged_energy"
+                                android:text="@string/charging_detail_full_charge_capacity"
                                 android:textColor="?android:attr/textColorSecondary"
                                 android:textSize="12sp" />
 
                             <TextView
-                                android:id="@+id/tv_charged_energy"
+                                android:id="@+id/tv_full_charge_capacity"
                                 android:layout_width="wrap_content"
                                 android:layout_height="wrap_content"
                                 android:layout_marginTop="4dp"
                                 android:textColor="?android:attr/textColorPrimary"
                                 android:textSize="16sp"
                                 android:textStyle="bold"
-                                tools:text="+6.85 Wh" />
+                                tools:text="6623 mAh" />
                         </LinearLayout>
                     </LinearLayout>
 

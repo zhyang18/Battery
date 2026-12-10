@@ -18,7 +18,7 @@ class CapacityCandidateDbHelper private constructor(context: Context) :
 
     companion object {
         private const val DATABASE_NAME = "battery_capacity_candidates.db"
-        private const val DATABASE_VERSION = 5
+        private const val DATABASE_VERSION = 6
         private const val TABLE_NAME = "capacity_candidates"
 
         private const val COL_ID = "id"
@@ -161,6 +161,13 @@ class CapacityCandidateDbHelper private constructor(context: Context) :
                 e.printStackTrace()
             }
         }
+        if (oldVersion < 6) {
+            try {
+                db.delete(TABLE_NAME, "$COL_SESSION_TYPE != ?", arrayOf(CandidateSessionType.CHARGE.name))
+            } catch (e: Exception) {
+                e.printStackTrace()
+            }
+        }
     }
 
     /**
@@ -226,8 +233,8 @@ class CapacityCandidateDbHelper private constructor(context: Context) :
             val cursor = db.query(
                 TABLE_NAME,
                 null,
-                null,
-                null,
+                "$COL_SESSION_TYPE = ?",
+                arrayOf(CandidateSessionType.CHARGE.name),
                 null,
                 null,
                 "$COL_END_TIME DESC"
@@ -358,7 +365,7 @@ class CapacityCandidateDbHelper private constructor(context: Context) :
     fun deleteDischargeCandidates(): Int {
         return try {
             val db = writableDatabase
-            db.delete(TABLE_NAME, "$COL_SESSION_TYPE = ?", arrayOf(CandidateSessionType.DISCHARGE.name))
+            db.delete(TABLE_NAME, "$COL_SESSION_TYPE != ?", arrayOf(CandidateSessionType.CHARGE.name))
         } catch (e: Exception) {
             e.printStackTrace()
             0

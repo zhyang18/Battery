@@ -176,6 +176,15 @@ class ChargingHistoryDetailActivity : AppCompatActivity() {
         val energyText = String.format(Locale.getDefault(), "+%.2f Wh", record.chargedEnergyWh)
         binding.tvChargedEnergy.setUnitText(energyText)
 
+        // 满电电量（基于本次净充入电荷量与电量变化比例推算，沿用容量自学习门限）
+        val estimatedFullMah = record.getEstimatedFullChargeMah()
+        val fullCapText = if (estimatedFullMah != null) {
+            String.format(Locale.getDefault(), "%.0f mAh", estimatedFullMah)
+        } else {
+            "--"
+        }
+        binding.tvFullChargeCapacity.setUnitText(fullCapText)
+
         binding.tvAvgPower.setUnitText(String.format(
             Locale.getDefault(),
             "%.2f W",

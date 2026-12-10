@@ -8,19 +8,19 @@ import com.battery.analysis.domain.capacity.model.Confidence
 import com.battery.analysis.domain.capacity.model.FccCandidateSample
 import com.battery.analysis.domain.capacity.model.FccChannelEstimate
 import com.battery.analysis.domain.capacity.model.FullEndpointQuality
+import com.battery.analysis.domain.capacity.model.LearningMaturity
 import kotlin.math.abs
 import kotlin.math.pow
 import kotlin.math.sqrt
 
 /**
- * 充电容量辅助估计通道（ChargeCapacityEstimator）。
+ * 充电容量主估计通道（ChargeCapacityEstimator）。
  *
- * 遵循技术方案规范：
- * 1. 对电池侧净充入电流进行库仑积分；
- * 2. 估计充电表观容量 FCC_apparent = Q_chg / Δz_chg；
- * 3. 库仑效率未校准前保留表观值与较大不确定度，严禁硬编码固定效率；
- * 4. 严谨审计满充端点质量（电压平台、电流锥形递减、系统状态 FULL）；
- * 5. 跨度门限与方差评估。
+ * 遵循纯物理电流积分估计规范：
+ * 1. 对电池侧净充入电流进行库仑积分（优先采用全分辨率实时充电账本）；
+ * 2. 基于无量纲相对精度 WLS 权重估计算法拟合满充容量 FCC_Q = Q_chg / Δz_chg；
+ * 3. 按充电样本数量与累计 SOC 跨度独立推进模型成熟度（INITIAL -> CONVERGED -> STABLE）；
+ * 4. 严谨审计满充端点质量（电压平台、电流锥形递减、系统状态 FULL）。
  */
 object ChargeCapacityEstimator {
 
@@ -32,7 +32,11 @@ object ChargeCapacityEstimator {
     const val MIN_ELIGIBLE_SOC_SPAN: Double = 0.10
 
     /**
-     * 计算充电单次候选样本方差。
+     * 计算充电单次候选样本的一阶泰勒展开方差（mAh^2）。
+     *
+     * @param chargeMah 有效区间测得的净充入物理电荷量（mAh）
+     * @param deltaSoc 有效区间对应的 SOC 变化跨度比例（0.0 ~ 1.0）
+     * @return 方差估计值（mAh^2）
      */
     fun calculateSampleVariance(chargeMah: Double, deltaSoc: Double): Double {
         val dz = deltaSoc.coerceIn(0.01, 1.0)
@@ -190,7 +194,10 @@ object ChargeCapacityEstimator {
     }
 
     /**
-     * 执行充电辅助通道独立估计。
+     * 执行充电容量主通道独立估计。
+     *
+     * @param candidates 充电候选样本列表
+     * @return 充电通道独立估计结果 [FccChannelEstimate]
      */
     fun estimateChannel(candidates: List<FccCandidateSample>): FccChannelEstimate {
         val valid = candidates.filter { !it.isExcluded && it.fccObservedMah > 0.0 && it.channel == CapacityChannel.CHARGE }
@@ -202,7 +209,6 @@ object ChargeCapacityEstimator {
                 sampleCount = 0,
                 totalSocSpan = 0.0,
                 confidence = Confidence.LOW,
-                apparentOnly = true,
                 details = "暂无合格充电样本"
             )
         }
@@ -257,9 +263,25 @@ object ChargeCapacityEstimator {
             totalSocSpan = totalSpan,
             avgTemperatureC = avgTemp,
             confidence = confidence,
-            apparentOnly = true,
             endpointQuality = predominantQuality,
-            details = String.format(java.util.Locale.US, "充电表观样本: %d 条, 跨度: %.0f%% (库仑效率未校准)", valid.size, totalSpan * 100.0)
+            details = String.format(java.util.Locale.US, "有效充电样本: %d 条, 累计跨度: %.0f%%", valid.size, totalSpan * 100.0)
         )
+    }
+
+    /**
+     * 根据纯充电通道估计结果判定当前自学习成熟度状态。
+     *
+     * @param estimate 充电容量通道独立估计结果 [FccChannelEstimate]
+     * @return 当前模型成熟度枚举 [LearningMaturity]
+     */
+    fun evaluateMaturity(estimate: FccChannelEstimate): LearningMaturity {
+        if (estimate.fccQMah == null || estimate.fccQMah <= 0.0 || estimate.sampleCount <= 0) {
+            return LearningMaturity.PENDING
+        }
+        return when {
+            estimate.sampleCount >= 6 && estimate.totalSocSpan >= 2.0 -> LearningMaturity.STABLE
+            estimate.sampleCount >= 3 && estimate.totalSocSpan >= 0.80 -> LearningMaturity.CONVERGED
+            else -> LearningMaturity.INITIAL
+        }
     }
 }

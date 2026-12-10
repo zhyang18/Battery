@@ -630,6 +630,7 @@
     <string name="charging_detail_level_change">电量变化</string>
     <string name="charging_detail_charged_charge">充入电量</string>
     <string name="charging_detail_charged_energy">充入能量</string>
+    <string name="charging_detail_full_charge_capacity">满电电量</string>
     <string name="charging_detail_power_section">充电功率与温度</string>
     <string name="charging_detail_avg_power">平均功率</string>
     <string name="charging_detail_peak_power">峰值功率</string>
@@ -826,9 +827,6 @@
     <string name="capacity_physical_charge_format">物理电荷 · %d%%</string>
     <string name="capacity_physical_charge">物理电荷</string>
     <string name="capacity_nominal_energy">标称基准能量 (3.85V)</string>
-    <string name="energy_source_tier_measured">实测放电可用能量</string>
-    <string name="energy_source_tier_hybrid">混合学习估算 (覆盖率 %.0f%%)</string>
-    <string name="energy_source_tier_hybrid_short">混合学习估算</string>
     <string name="energy_source_tier_hardware">硬件电量计直读</string>
     <string name="energy_source_tier_nominal">标称基准能量 (3.85V)</string>
     <string name="capacity_status_converged">🛡️ 收敛</string>
@@ -844,11 +842,7 @@
     <string name="capacity_session_subtitle_format">共 %1$d 次 · %2$d 次达标 (跨度 &gt; %3$d%%)</string>
     <string name="capacity_session_filter_meets_threshold">🎯 仅看达标</string>
     <string name="capacity_session_filter_meets_threshold_active">✓ 仅看达标</string>
-    <string name="capacity_session_tab_all_format">全部 (%d)</string>
-    <string name="capacity_session_tab_charge_format">⚡ 充电 (%d)</string>
-    <string name="capacity_session_tab_discharge_format">🔋 放电 (%d)</string>
     <string name="capacity_session_badge_charge">⚡ 充电</string>
-    <string name="capacity_session_badge_discharge">🔋 放电</string>
     <string name="capacity_session_status_outlier">离群排除</string>
     <string name="capacity_session_status_below_threshold">未达门限</string>
     <string name="capacity_session_status_exceeded_window">超出时效</string>
@@ -856,100 +850,31 @@
     <string name="capacity_session_subtitle_format_with_limit">共 %1$d 次 · %2$d 次达标 (纳入最新 %3$d 条 · 跨度 &gt; %4$d%%)</string>
     <string name="capacity_session_status_included">✓ 纳入模型</string>
     <string name="capacity_session_net_charge">净充入</string>
-    <string name="capacity_session_net_discharge">净放出</string>
     <string name="capacity_session_avg_temp_format">均温: %.1f℃</string>
     <string name="capacity_diag_zero_times">0 次</string>
     <string name="capacity_diag_accumulating">数据积累中</string>
     <string name="capacity_diag_source_format">来源: %s</string>
-    <string name="capacity_diag_counts_format">充电 %1$d 次 ｜ 放电 %2$d 次</string>
     <string name="capacity_diag_counts_charge_only">%1$d 次平稳充电会话</string>
-    <string name="capacity_diag_consistency_good">%.2f%% (一致性良好)</string>
-    <string name="capacity_diag_consistency_diff">%.2f%% (差异偏大 · 观察中)</string>
-    <string name="capacity_diag_no_conflict">已遵循纯净平稳充电标定</string>
 
     <!-- 门限设置项副标题 -->
-    <string name="capacity_thresh_desc_10">极速建模 · 容纳浅充浅放</string>
+    <string name="capacity_thresh_desc_10">极速建模 · 容纳浅度充电</string>
     <string name="capacity_thresh_desc_15">推荐 · 兼顾日常捕获率与统计收敛精度</string>
     <string name="capacity_thresh_desc_20">均衡模式 · 精度与收敛平衡</string>
-    <string name="capacity_thresh_desc_25">常态充放跨度</string>
+    <string name="capacity_thresh_desc_25">常态充电跨度</string>
     <string name="capacity_thresh_desc_30">高精度 · 减少量化离散</string>
     <string name="capacity_thresh_desc_40">深度自学习</string>
     <string name="capacity_thresh_desc_50">半程以上 · 高置信度</string>
-    <string name="capacity_thresh_desc_60">大跨度充放验证</string>
+    <string name="capacity_thresh_desc_60">大跨度充电验证</string>
     <string name="capacity_thresh_desc_70">极限全量程校准</string>
-    <string name="capacity_thresh_desc_80">深度充放 · 极高精度</string>
-    <string name="capacity_thresh_desc_90">超深度充放循环</string>
-    <string name="capacity_thresh_desc_95">超深放电 · 接近全量程</string>
-    <string name="capacity_thresh_desc_100" formatted="false">完整 0%~100% 深度充放</string>
+    <string name="capacity_thresh_desc_80">深度充电 · 极高精度</string>
+    <string name="capacity_thresh_desc_90">超深度充电循环</string>
+    <string name="capacity_thresh_desc_95">超深充电 · 接近全量程</string>
+    <string name="capacity_thresh_desc_100" formatted="false">完整 0%~100% 深度充电</string>
 
-    <!-- 放电双重条件选择器与说明 -->
+    <!-- 学习条件设置 -->
     <string name="discharge_filter_label">学习条件设置</string>
     <string name="capacity_diag_filter_data_label">数据筛选</string>
-    <string name="capacity_diag_filter_discharge_label">放电准入</string>
-    <string name="discharge_threshold_picker_title">设置放电单次周期百分比门限</string>
-    <string name="discharge_threshold_picker_hint">仅纳入单次掉电达到门限的放电周期，过滤碎片化浅充浅放</string>
-    <string name="discharge_count_picker_title">设置放电自学习有效数据条数</string>
-    <string name="discharge_count_picker_hint">仅取时间最新的有效放电周期，淘汰过往陈旧数据以追踪当前健康度</string>
-
-    <!-- 起始放电政策与数据纯度选择器 -->
-    <string name="start_discharge_policy_picker_title">设置起始放电政策</string>
-    <string name="start_discharge_policy_picker_hint">设置放电样本准入起始电量政策，默认不限起点（ANY_SOC）以提升真实放电样本捕获率</string>
-    <string name="start_discharge_policy_opt_95">满电起步 (≥95%)</string>
-    <string name="start_discharge_policy_desc_95">严格满电 · 抑制浅放起点偏差</string>
-    <string name="start_discharge_policy_opt_90">满电起步 (≥90%)</string>
-    <string name="start_discharge_policy_desc_90">宽松满电 · 包容 90%+ 拔线</string>
-    <string name="start_discharge_policy_opt_85">高电量起步 (≥85%)</string>
-    <string name="start_discharge_policy_desc_85">高电量 · 提升样本纳入率</string>
-    <string name="start_discharge_policy_opt_50">中电量起步 (≥50%)</string>
-    <string name="start_discharge_policy_desc_50">半程起步 · 包容中电量放电</string>
-    <string name="start_discharge_policy_opt_30">低电量起步 (≥30%)</string>
-    <string name="start_discharge_policy_desc_30">低门槛 · 纳入中低电量起步</string>
-    <string name="start_discharge_policy_opt_any">任意电量起步 (推荐)</string>
-    <string name="start_discharge_policy_desc_any">推荐 · 不限起点，全电量放电周期均可参与</string>
-    <string name="toast_start_discharge_policy_updated">已更新起始放电政策为: %s</string>
-
-    <string name="data_purity_picker_title">设置数据纯度门限</string>
-    <string name="data_purity_picker_hint">设置放电自学习有效区间实测覆盖率门限，默认 ≥80%</string>
-    <string name="data_purity_opt_80">实测纯度 ≥80%</string>
-    <string name="data_purity_desc_80">推荐标准 · 最高数据纯度</string>
-    <string name="data_purity_opt_70">实测纯度 ≥70%</string>
-    <string name="data_purity_desc_70">兼顾纯度 · 允许偶发休眠断层</string>
-    <string name="data_purity_opt_60">实测纯度 ≥60%</string>
-    <string name="data_purity_desc_60">包容断层 · 适合长待机设备</string>
-    <string name="data_purity_opt_50">实测纯度 ≥50%</string>
-    <string name="data_purity_desc_50">宽松门限 · 半数实测即纳入</string>
-    <string name="data_purity_opt_40">实测纯度 ≥40%</string>
-    <string name="data_purity_desc_40">较宽松 · 适合息屏较多场景</string>
-    <string name="data_purity_opt_30">实测纯度 ≥30%</string>
-    <string name="data_purity_desc_30">低门限 · 容忍长时休眠断层</string>
-    <string name="data_purity_opt_10">实测纯度 ≥10%</string>
-    <string name="data_purity_desc_10">极宽松 · 几乎不拦截断层</string>
-    <string name="toast_data_purity_updated">已更新数据纯度门限为: %s</string>
     <string name="capacity_session_conditions_title">准入条件 ▾</string>
-    <string name="discharge_count_desc_3">极速追踪 · 适合新电芯或突变检测</string>
-    <string name="discharge_count_desc_5">高灵敏平滑 · 快速追踪近期性能</string>
-    <string name="discharge_count_desc_10">推荐 · 兼顾稳健性与时效性</string>
-    <string name="discharge_count_desc_15">大样本平滑 · 减少日常多场景波动</string>
-    <string name="discharge_count_desc_20">长周期平滑 · 覆盖多周使用工况</string>
-    <string name="discharge_count_desc_30">月度平滑 · 覆盖长期使用习惯</string>
-    <string name="discharge_count_desc_all">全量累计 · 纳入全部放电周期</string>
-    <string name="toast_discharge_condition_updated">已更新放电自学习条件并即时重算</string>
-
-    <!-- 能量覆盖推算门限设置 -->
-    <string name="energy_curve_coverage_picker_title">能量覆盖推算门限</string>
-    <string name="energy_curve_coverage_picker_hint">实测分箱达到设定覆盖率时，按比例推算满电可用能量 (FCC_E)</string>
-    <string name="energy_curve_coverage_title">能量覆盖门限</string>
-    <string name="energy_curve_coverage_opt_80">≥ 80% (16/20段) · 推荐</string>
-    <string name="energy_curve_coverage_desc_80">兼顾实用与置信度 · 适合日常用至 20% 即充</string>
-    <string name="energy_curve_coverage_opt_85">≥ 85% (17/20段)</string>
-    <string name="energy_curve_coverage_desc_85">高置信度 · 适合日常用至 15% 充电</string>
-    <string name="energy_curve_coverage_opt_90">≥ 90% (18/20段)</string>
-    <string name="energy_curve_coverage_desc_90">极高精度 · 适合偶尔用至 10% 电量</string>
-    <string name="energy_curve_coverage_opt_70">≥ 70% (14/20段)</string>
-    <string name="energy_curve_coverage_desc_70">宽松模式 · 适合随充随用的浅充放习惯</string>
-    <string name="energy_curve_coverage_opt_100">100% (20/20段) · 严格实测</string>
-    <string name="energy_curve_coverage_desc_100">必须全部分箱实测学满 · 需放电至 0% 关机</string>
-    <string name="toast_energy_curve_coverage_updated">已更新能量覆盖推算门限为: %s</string>
 
 
     <!-- 耗电与充电卡片提示 -->
@@ -1073,97 +998,9 @@
     <string name="capacity_remaining_charge_title">当前剩余可用电荷</string>
     <string name="capacity_remaining_energy_title">可用剩余能量</string>
     <string name="capacity_fcc_baseline_label">基准满充(FCC): </string>
-    <string name="capacity_open_energy_model">FCC 双向学习 ›</string>
-    <string name="capacity_open_fcc_learning">FCC 双向学习 ›</string>
-    <string name="fcc_diag_title">FCC 充放双向学习与 SOH 估算</string>
-    <string name="fcc_diag_subtitle">充电稳定主基准 + 纯净放电交叉校验 + 独立能量学习 + 鲁棒融合</string>
-    <string name="fcc_overview_title">双向容量与健康度总览</string>
-    <string name="fcc_discharge_channel_title">放电容量学习通道 (纯净放电交叉校验)</string>
-    <string name="fcc_discharge_channel_desc">电池侧高纯度连续亮屏放电库仑积分 · 严防息屏断层污染</string>
-    <string name="fcc_charge_channel_title">充电容量学习通道 (日常稳定主基准)</string>
-    <string name="fcc_charge_channel_desc">电池侧净充入电流连续积分 · 日常稳定基准与满充端点质量检验</string>
-    <string name="fcc_fusion_title">双向鲁棒融合与冲突状态</string>
-    <string name="fcc_energy_channel_title">SOC 分段能量曲线</string>
-    <string name="fcc_energy_channel_desc">20 段 5% 分箱做功 · 历史与当前放电独立拼图累计 · 达门限外推满电能量</string>
-    <string name="fcc_boundary_statement_title">容量边界与健康度口径说明</string>
-    <string name="fcc_boundary_statement_desc">本应用默认输出与当前手机工作区间对应的【系统可用容量健康度】(SOH_usable)。仅靠用户态数据无法分离电芯实际化学老化与系统预留锁容，因此未确认边界匹配前不宣称电芯物理健康度，杜绝将系统锁容误判为电池老化。</string>
-    <string name="fcc_channel_conflict_warning">⚠️ 充放电两通道差异超过各自不确定度可解释范围，进入 DISAGREEMENT 状态，暂停融合更新。</string>
-    <string name="fcc_channel_conflict_normal">充放两通道数据自洽，已加权融合</string>
-    <string name="energy_model_dialog_title">放电能量模型与实测学习档案</string>
-    <string name="energy_model_dialog_subtitle" formatted="false">基于端电压与电流微积分 · 满电做功预测与 5% SOC 学习档案</string>
-    <string name="energy_model_overview_title">能量模型预测与实时对比</string>
-    <string name="energy_model_learned_energy_label" formatted="false">实测学习满充可用能量 (5% SOC 曲线积分)</string>
-    <string name="energy_model_hardware_energy_label">硬件电量计满充推算 (ENERGY_COUNTER)</string>
-    <string name="energy_model_nominal_energy_label">出厂标称额定满电 (3.85V 标压)</string>
-    <string name="energy_model_coverage_label">SOC 曲线学习覆盖率</string>
-    <string name="energy_model_sessions_label">累计放电学习会话样本</string>
-    <string name="energy_model_maturity_cold_start">冷启动</string>
-    <string name="energy_model_maturity_developing">学习中</string>
-    <string name="energy_model_maturity_converged">已收敛</string>
-    <string name="energy_model_theory_title">核心物理原理与放电测量建模</string>
-    <string name="energy_model_theory_p1">独立能量数值微积分：系统基于电量计上报的电池端电压 V(t) 与瞬时放电电流 I(t) 实施梯形数值微积分与时间边界插值，真实统计外部释放电能，摆脱单一固定标称电压粗算限制。</string>
-    <string name="energy_model_theory_p2" formatted="false">动态放电平台自适应学习：针对锂电池放电电压平台随 SOC 和负载动态变化的物理特性，算法将 0%~100% 细分为 20 个 5% SOC 微分区间，结合历史独立放电会话持续校准各区间可用能量。</string>
-    <string name="energy_model_theory_p3" formatted="false">无量纲形态自举补全（Shape Bootstrapping）：未学习的 SOC 区间彻底脱离容量先验推算；系统基于锂电池无量纲电化学形态权重向量，通过已实测区间的单位做功自举反推整机做功标尺，并在看板中对各区间来源（实测/插值/自举/待采集）实施多色透明溯源。</string>
-    <string name="energy_source_badge_measured">实测</string>
-    <string name="energy_badge_screen_on_anchored">实测锚定 (高置信)</string>
-    <string name="energy_badge_screen_on_anchored_deep_ref">实测锚定 (单次参考)</string>
-    <string name="energy_badge_macro_historical_anchored">历史实测锚定 (高置信)</string>
-    <string name="energy_badge_macro_single_deep_ref">深度实测 (单次参考)</string>
-    <string name="energy_badge_macro_dual_deep_check">深度实测 (双次校验)</string>
-    <string name="energy_badge_macro_mid_confidence">历史实测 (中置信)</string>
-    <string name="energy_badge_macro_low_coverage_extrapolated">局部实测 (大量外推)</string>
-    <string name="energy_badge_macro_dispersed">历史实测 (工况离散)</string>
-    <string name="energy_badge_macro_single_ref">历史实测 (单次参考)</string>
-    <string name="energy_badge_unreliable">未建立实测档案</string>
-    <string name="energy_source_badge_screen_on_anchored">锚定</string>
-    <string name="energy_source_screen_on_anchored_desc">亮屏实测展开</string>
-    <string name="energy_source_sessions_anchored">亮屏连续高频实测锚定</string>
-    <string name="energy_source_badge_interpolated">插值</string>
-    <string name="energy_source_badge_bootstrap">自举</string>
-    <string name="energy_source_bootstrap_desc">实测形态自举</string>
-    <string name="energy_source_badge_model">模型</string>
-    <string name="energy_source_badge_unknown">待采集</string>
-    <string name="energy_model_bins_title" formatted="false">20 段 SOC (5% Bin) 实测能量释放分布</string>
-    <string name="energy_model_bin_unlearned">待采集</string>
-    <string name="energy_model_statement_title">⚠️ 零假数据与工况声明</string>
-    <string name="energy_model_statement_desc">未产生放电样本的 SOC 区间忠实展示“待采集”，绝不凭空捏造或硬编码补齐；息屏休眠断层自适应融合待机底噪微积分，确保能量与电量严格守恒，杜绝虚夸与漏记。</string>
-    <!-- 三源满电能量对比看板标签 -->
-    <string name="energy_col_learned_label">实测学习满充预测</string>
-    <string name="energy_source_learned_hint">实测满充做功</string>
-        <string name="energy_source_learned_health_title">能量健康度</string>
-    <string name="energy_source_learned_health_val">%1$.1f%% (折合 %2$d mAh)</string>
-    <string name="energy_source_learned_health_hint">能量健康度 %1$.1f%% (折合 %2$d mAh)</string>
-    <string name="energy_source_learned_efficiency_hint">实测满充做功 · 转化率 %.1f%%</string>
-    <string name="energy_source_learned_efficiency_dual_hint">实测满充做功 · 转化率 %.1f%% (健康基准)</string>
-        <string name="energy_col_remaining_label">当前剩余能量</string>
-    <string name="energy_col_remaining_source_learned">当前电量 %1$d%% · 实测微积分推算</string>
-    <string name="energy_col_remaining_source_hardware">当前电量 %1$d%% · 硬件电量计直读</string>
-    <string name="energy_col_remaining_source_nominal">当前电量 %1$d%% · 标称基准推算</string>
-    <string name="energy_col_remaining_equiv_mah">折合 %1$d mAh</string>
-    <string name="energy_col_hardware_label">硬件电量计满充推算</string>
-    <string name="energy_col_hardware_source">ENERGY_COUNTER 寄存器</string>
-    <string name="energy_col_hardware_unsupported">底层硬件不支持</string>
-    <string name="energy_col_hardware_supported">电量计原生积分推算</string>
-    <string name="energy_col_nominal_label">出厂设计标称满电</string>
-    <string name="energy_col_design_label">出厂设计标称满电</string>
-    <string name="energy_col_health_nominal_label">健康预估标称满电</string>
-    <string name="energy_col_nominal_source">基准容量 × 3.85V 额定满电</string>
-    <string name="energy_col_design_with_health_desc">设计 %1$d mAh · 当前健康基准 %2$.2f Wh (%3$d mAh)</string>
-    <string name="energy_col_design_with_capacity_model_desc">出厂设计 %1$d mAh · 容量模型 %2$.1f%% (%3$d mAh | %4$.2f Wh)</string>
-        <string name="energy_col_capacity_model_health_title">容量模型健康度</string>
-    <string name="energy_col_capacity_model_health_val">%1$.1f%% (%2$d mAh | %3$.2f Wh)</string>
-    <string name="energy_col_capacity_model_health_line">容量模型健康度 %1$.1f%% (%2$d mAh | %3$.2f Wh)</string>
-    <string name="energy_col_design_base_line">出厂设计 %1$d mAh · 理论无损基准</string>
-    <string name="energy_col_nominal_desc">理论无损理想值</string>
-    <!-- 放电能量学习模型重置相关 -->
-    <string name="energy_model_reset_btn">重置模型</string>
-    <string name="energy_model_reset_title">重置放电能量学习模型？</string>
-    <string name="energy_model_reset_message">确定要清空已学习的 20 段 SOC 放电能量微积分曲线与历史样本吗？\n\n重置后系统将进入初始冷启动状态，并在后续放电过程中重新采集各电量区间的真实做功。出厂额定基准容量不受影响。</string>
-    <string name="energy_model_reset_confirm">确认重置</string>
-    <string name="energy_model_reset_toast">放电能量学习模型已重置为初始状态</string>
     <string name="capacity_open_diagnosis">诊断档案 ›</string>
     <string name="capacity_diag_title">电池容量科学诊断与学习档案</string>
-    <string name="capacity_diag_subtitle">基于电荷微积分与充电会话自学习 · 预估数据</string>
+    <string name="capacity_diag_subtitle">基于电池侧充电微积分自学习 · 预估数据</string>
     <string name="capacity_diag_overview_title">容量与健康度全景</string>
     <string name="capacity_diag_remaining_charge_label">当前剩余电荷量</string>
     <string name="capacity_diag_method_diff">测定: 物理差分</string>
@@ -1193,13 +1030,23 @@
     <string name="capacity_diag_dispersion_label">加权样本离散度(CV)</string>
     <string name="capacity_diag_confidence_interval_label">模型置信区间</string>
     <string name="capacity_diag_audit_title">数据源审计与交叉校验</string>
-    <string name="capacity_diag_conflict_d_label">充电观测相对差异率 D</string>
+    <string name="capacity_diag_endpoint_quality_label">满充端点质量</string>
+    <string name="capacity_endpoint_quality_excellent">优秀 (满电稳压锥形截止)</string>
+    <string name="capacity_endpoint_quality_good">良好 (达到满充电压平台)</string>
+    <string name="capacity_endpoint_quality_fair">一般 (系统满充状态)</string>
+    <string name="capacity_endpoint_quality_poor">较差 (未充满提前拔线)</string>
+    <string name="capacity_endpoint_quality_unknown">待标定 (暂无满充端点)</string>
+    <string name="capacity_diag_hardware_check_label">硬件源交叉校验</string>
+    <string name="capacity_diag_hardware_diff_format">偏差 %1$.2f%% (硬件 %2$.0f mAh)</string>
+    <string name="capacity_diag_hardware_single_source">单源充电自学习 (未上报硬件 FCC)</string>
+    <string name="capacity_diag_hardware_only_format">硬件直读 %.0f mAh (等待充电样本)</string>
     <string name="capacity_diag_cycle_protection_label">循环校准防护</string>
     <string name="capacity_diag_cycle_protection_desc">纯物理净电量 (已隔离功耗模型)</string>
     <string name="capacity_diag_statement_title">⚠️ 严谨物理与工况声明</string>
     <string name="capacity_diag_statement_1">1. 本机型电化学温度与内阻模型未进行外部硬件测试台架标定，系统忠实展示电芯基准物理容量，杜绝未经实测的硬编码折减。</string>
     <string name="capacity_diag_statement_2">2. 模型置信度与离散度仅代表多次采样在统计模型内部的数据自洽度，不作为绝对测量精度的商业担保。</string>
     <string name="capacity_diag_statement_3" formatted="false">3. 可用剩余能量基于锂电池行业 0.2C/25℃ 标称放电平台（3.85V）基准推算。实际放电做功能量受负载大小（重载内阻压降发热增加，有效输出能量略低；轻载待机接近标称值）与电芯温度影响呈现动态浮动；且因充电输入时端电压较高（~4.18V），充入能量通常高于释放能量，此为电池充放电能量循环效率（约 88%~92%）的物理必然规律。</string>
+    <string name="capacity_diag_statement_4">4. 容量边界与健康度口径：本应用默认输出与当前手机工作区间对应的【系统可用容量健康度】(SOH_usable)。仅靠用户态数据无法分离电芯实际化学老化与系统预留锁容，因此未确认边界匹配前不宣称电芯物理健康度，杜绝将系统锁容误判为电池老化。</string>
     <string name="capacity_diag_guide_title">💡 日常使用与自学习校准指南</string>
     <string name="capacity_diag_guide_desc" formatted="false">无需刻意进行 0%~100% 深度充电。在日常使用中，只要产生 1~2 次单次电量跨度达到有效门限的自然平稳充电，系统将自动增量更新档案。</string>
     <string name="capacity_session_list_title">自学习会话样本明细</string>

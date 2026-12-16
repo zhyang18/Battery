@@ -1454,39 +1454,30 @@ object PowerDischargeMetricsViewBinder {
 
         val showAwake = awakePct > 0f
         val showDeep = deepPct > 0f
-        val gapPx = (1f * context.resources.displayMetrics.density).roundToInt().coerceAtLeast(1)
 
         updateSleepBarSegment(
             view = binding.viewSleepBarAwake,
             visible = showAwake,
-            weight = awakePct,
-            marginStartPx = 0,
-            marginEndPx = if (showAwake && showDeep) gapPx else 0
+            weight = awakePct
         )
         updateSleepBarSegment(
             view = binding.viewSleepBarDeep,
             visible = showDeep,
-            weight = deepPct,
-            marginStartPx = if (showAwake && showDeep) gapPx else 0,
-            marginEndPx = 0
+            weight = deepPct
         )
     }
 
     /**
-     * 按实际权重更新双色构成条单个分段视图的可见性、布局权重与段间缝隙。
+     * 按实际权重更新双色构成条单个分段视图的可见性与布局权重，两段之间无缝相连。
      *
      * @param view 待更新的分段视图
      * @param visible 是否展示该分段
      * @param weight 对应的百分比布局权重（0f ~ 100f）
-     * @param marginStartPx 左侧间隙像素值
-     * @param marginEndPx 右侧间隙像素值
      */
     private fun updateSleepBarSegment(
         view: View,
         visible: Boolean,
-        weight: Float,
-        marginStartPx: Int,
-        marginEndPx: Int
+        weight: Float
     ) {
         val targetVis = if (visible) View.VISIBLE else View.GONE
         if (view.visibility != targetVis) {
@@ -1495,11 +1486,11 @@ object PowerDischargeMetricsViewBinder {
         if (!visible) return
         val lp = view.layoutParams as? LinearLayout.LayoutParams ?: return
         val weightChanged = kotlin.math.abs(lp.weight - weight) > 0.05f
-        val marginChanged = lp.marginStart != marginStartPx || lp.marginEnd != marginEndPx
+        val marginChanged = lp.marginStart != 0 || lp.marginEnd != 0
         if (weightChanged || marginChanged) {
             lp.weight = weight
-            lp.marginStart = marginStartPx
-            lp.marginEnd = marginEndPx
+            lp.marginStart = 0
+            lp.marginEnd = 0
             view.layoutParams = lp
         }
     }

@@ -74,6 +74,6 @@
     <color name="power_summary_icon_on_bg">#120F172A</color>
     <color name="power_summary_icon_off_bg">#1A64748B</color>
     <color name="power_remaining_status_low_stroke">#3DDC2626</color>
-    <color name="power_sleep_awake_accent">#C25934</color>
-    <color name="power_sleep_deep_accent">#0284C7</color>
+    <color name="power_sleep_awake_accent">#D97706</color>
+    <color name="power_sleep_deep_accent">#4F46E5</color>
 </resources>

@@ -834,6 +834,28 @@ object BatteryEnergyCalculator {
         }
     }
     /**
+     * 格式化三时间尺度自适应权重融合比例子项文案。
+     * 精简展示“实测/历史/即时”三项权重占比，确保在气泡弹窗中单行紧凑呈现。
+     *
+     * @param context 界面上下文对象（可选，用于读取本地化字符串资源；为 null 时使用中文回退文案）
+     * @param weights 三时间尺度动态加权融合权重三元组（first=即时, second=滑动实测, third=历史）
+     * @return 格式化后的权重融合比例子项文本
+     */
+    private fun formatAdaptiveWeightsSubItem(
+        context: Context?,
+        weights: Triple<Double, Double, Double>
+    ): String {
+        val wf = kotlin.math.round(weights.first * 100.0).toInt()
+        val wm = kotlin.math.round(weights.second * 100.0).toInt()
+        val wl = (100 - wf - wm).coerceAtLeast(0)
+        return if (context != null) {
+            context.getString(R.string.prediction_adaptive_weights, wm, wl, wf)
+        } else {
+            "权重融合比例：实测 ${wm}% · 历史 ${wl}% · 即时 ${wf}%"
+        }
+    }
+
+    /**
      * 根据行分类（亮屏、息屏、全局）与真实物理统计量构建放电速度卡片详细分析弹窗说明文案。
      * 严格遵循真实客观数据准则，未获取或缺失数据时如实呈现未知或基准，严禁捏造假数据。
      *
@@ -964,16 +986,8 @@ object BatteryEnergyCalculator {
                                 appendSubItem("预测放电功耗：$pStr$eSuffix$rateSuffix")
                             }
 
-                            val weights = remainingEstimate.adaptiveWeights
-                            if (weights != null) {
-                                val wf = kotlin.math.round(weights.first * 100.0).toInt()
-                                val wm = kotlin.math.round(weights.second * 100.0).toInt()
-                                val wl = (100 - wf - wm).coerceAtLeast(0)
-                                if (context != null) {
-                                    appendSubItem(context.getString(R.string.prediction_adaptive_weights, wm, wl, wf))
-                                } else {
-                                    appendSubItem("权重融合比例：滑动实测 ${wm}% · 历史大盘 ${wl}% · 即时 ${wf}%")
-                                }
+                            remainingEstimate.adaptiveWeights?.let { weights ->
+                                appendSubItem(formatAdaptiveWeightsSubItem(context, weights))
                             }
 
                             val actWatts = remainingEstimate.actualFastPowerWatts
@@ -1171,16 +1185,8 @@ object BatteryEnergyCalculator {
                                 appendSubItem("预测待机功耗：$pStr$eSuffix$rateSuffix")
                             }
 
-                            val weights = remainingEstimate.adaptiveWeights
-                            if (weights != null) {
-                                val wf = kotlin.math.round(weights.first * 100.0).toInt()
-                                val wm = kotlin.math.round(weights.second * 100.0).toInt()
-                                val wl = (100 - wf - wm).coerceAtLeast(0)
-                                if (context != null) {
-                                    appendSubItem(context.getString(R.string.prediction_adaptive_weights, wm, wl, wf))
-                                } else {
-                                    appendSubItem("权重融合比例：滑动实测 ${wm}% · 历史大盘 ${wl}% · 即时 ${wf}%")
-                                }
+                            remainingEstimate.adaptiveWeights?.let { weights ->
+                                appendSubItem(formatAdaptiveWeightsSubItem(context, weights))
                             }
 
                             val actWatts = remainingEstimate.actualFastPowerWatts
@@ -1375,16 +1381,8 @@ object BatteryEnergyCalculator {
                                 appendSubItem("预测综合功耗：$pStr$eSuffix$rateSuffix")
                             }
 
-                            val weights = remainingEstimate.adaptiveWeights
-                            if (weights != null) {
-                                val wf = kotlin.math.round(weights.first * 100.0).toInt()
-                                val wm = kotlin.math.round(weights.second * 100.0).toInt()
-                                val wl = (100 - wf - wm).coerceAtLeast(0)
-                                if (context != null) {
-                                    appendSubItem(context.getString(R.string.prediction_adaptive_weights, wm, wl, wf))
-                                } else {
-                                    appendSubItem("权重融合比例：滑动实测 ${wm}% · 历史大盘 ${wl}% · 即时 ${wf}%")
-                                }
+                            remainingEstimate.adaptiveWeights?.let { weights ->
+                                appendSubItem(formatAdaptiveWeightsSubItem(context, weights))
                             }
 
                             val actWatts = remainingEstimate.actualFastPowerWatts

@@ -10,6 +10,7 @@
     <com.google.android.material.card.MaterialCardView
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
+        android:layout_marginBottom="2dp"
         app:cardBackgroundColor="#14888888"
         app:cardCornerRadius="14dp"
         app:cardElevation="0dp"
@@ -209,7 +210,8 @@
         android:id="@+id/card_power_metrics"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:layout_marginTop="5dp"
+        android:layout_marginTop="2dp"
+        android:layout_marginBottom="2dp"
         app:cardBackgroundColor="#14888888"
         app:cardCornerRadius="14dp"
         app:cardElevation="0dp"
@@ -616,7 +618,8 @@
     <com.google.android.material.card.MaterialCardView
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:layout_marginTop="5dp"
+        android:layout_marginTop="2dp"
+        android:layout_marginBottom="2dp"
         app:cardBackgroundColor="#14888888"
         app:cardCornerRadius="14dp"
         app:cardElevation="0dp"
@@ -650,7 +653,7 @@
     <com.google.android.material.card.MaterialCardView
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:layout_marginTop="5dp"
+        android:layout_marginTop="2dp"
         app:cardBackgroundColor="#14888888"
         app:shapeAppearanceOverlay="@style/ShapeAppearance_SceneHeader"
         app:cardElevation="0dp"

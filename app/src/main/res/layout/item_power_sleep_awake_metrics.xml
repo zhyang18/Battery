@@ -5,8 +5,8 @@
     android:id="@+id/layout_sleep_awake_root"
     android:layout_width="match_parent"
     android:layout_height="wrap_content"
-    android:layout_marginTop="3dp"
-    android:layout_marginBottom="3dp"
+    android:layout_marginTop="2dp"
+    android:layout_marginBottom="2dp"
     app:cardBackgroundColor="#14888888"
     app:cardCornerRadius="14dp"
     app:cardElevation="0dp"
@@ -17,8 +17,7 @@
         android:layout_height="wrap_content"
         android:orientation="vertical"
         android:paddingHorizontal="6dp"
-        android:paddingTop="10dp"
-        android:paddingBottom="9dp">
+        android:paddingVertical="7dp">
 
         <!-- 顶部：息屏时间构成标题行 + 唤醒/深睡双色图例 -->
         <LinearLayout
@@ -86,11 +85,11 @@
             </LinearLayout>
         </LinearLayout>
 
-        <!-- 3dp 双色胶囊占比条（唤醒暖陶橙 vs 深睡静谧天青） -->
+        <!-- 2dp 双色胶囊占比条（唤醒暖琥珀橙 vs 深睡午夜靛蓝） -->
         <LinearLayout
             android:id="@+id/layout_sleep_composition_bar"
             android:layout_width="match_parent"
-            android:layout_height="3dp"
+            android:layout_height="2dp"
             android:layout_marginTop="6dp"
             android:layout_marginBottom="8dp"
             android:background="@drawable/bg_power_sleep_bar_track"
@@ -100,7 +99,6 @@
                 android:id="@+id/view_sleep_bar_awake"
                 android:layout_width="0dp"
                 android:layout_height="match_parent"
-                android:layout_marginEnd="1dp"
                 android:layout_weight="30.8"
                 android:background="@drawable/bg_power_sleep_bar_awake" />
 
@@ -108,7 +106,6 @@
                 android:id="@+id/view_sleep_bar_deep"
                 android:layout_width="0dp"
                 android:layout_height="match_parent"
-                android:layout_marginStart="1dp"
                 android:layout_weight="69.2"
                 android:background="@drawable/bg_power_sleep_bar_deep" />
         </LinearLayout>
@@ -126,7 +123,7 @@
                 android:id="@+id/card_screen_off"
                 android:layout_width="0dp"
                 android:layout_height="wrap_content"
-                android:layout_marginEnd="1.5dp"
+                android:layout_marginEnd="2dp"
                 android:layout_weight="1"
                 app:cardBackgroundColor="#14888888"
                 app:cardCornerRadius="10dp"
@@ -138,7 +135,7 @@
                     android:layout_height="wrap_content"
                     android:orientation="vertical"
                     android:paddingHorizontal="5dp"
-                    android:paddingVertical="8dp">
+                    android:paddingVertical="5dp">
 
                     <LinearLayout
                         android:layout_width="match_parent"
@@ -244,13 +241,13 @@
                 </LinearLayout>
             </com.google.android.material.card.MaterialCardView>
 
-            <!-- 卡片 2：唤醒时间与能耗（暖陶橙专属低冲突色系） -->
+            <!-- 卡片 2：唤醒时间与能耗（暖琥珀橙专属低冲突色系） -->
             <com.google.android.material.card.MaterialCardView
                 android:id="@+id/card_awake"
                 android:layout_width="0dp"
                 android:layout_height="wrap_content"
-                android:layout_marginStart="1.5dp"
-                android:layout_marginEnd="1.5dp"
+                android:layout_marginStart="2dp"
+                android:layout_marginEnd="2dp"
                 android:layout_weight="1"
                 app:cardBackgroundColor="#14888888"
                 app:cardCornerRadius="10dp"
@@ -262,7 +259,7 @@
                     android:layout_height="wrap_content"
                     android:orientation="vertical"
                     android:paddingHorizontal="5dp"
-                    android:paddingVertical="8dp">
+                    android:paddingVertical="5dp">
 
                     <LinearLayout
                         android:layout_width="match_parent"
@@ -277,7 +274,7 @@
                             android:layout_weight="1"
                             android:fontFeatureSettings="tnum"
                             android:gravity="start|center_vertical"
-                            android:textColor="?android:attr/textColorPrimary"
+                            android:textColor="@color/power_sleep_awake_accent"
                             android:textSize="16sp"
                             android:textStyle="bold"
                             tools:text="1.1%" />
@@ -376,12 +373,12 @@
                 </LinearLayout>
             </com.google.android.material.card.MaterialCardView>
 
-            <!-- 卡片 3：深度睡眠时间与能耗（静谧天青专属低冲突色系） -->
+            <!-- 卡片 3：深度睡眠时间与能耗（午夜靛蓝专属低冲突色系） -->
             <com.google.android.material.card.MaterialCardView
                 android:id="@+id/card_deep_sleep"
                 android:layout_width="0dp"
                 android:layout_height="wrap_content"
-                android:layout_marginStart="1.5dp"
+                android:layout_marginStart="2dp"
                 android:layout_weight="1"
                 app:cardBackgroundColor="#14888888"
                 app:cardCornerRadius="10dp"
@@ -393,7 +390,7 @@
                     android:layout_height="wrap_content"
                     android:orientation="vertical"
                     android:paddingHorizontal="5dp"
-                    android:paddingVertical="8dp">
+                    android:paddingVertical="5dp">
 
                     <LinearLayout
                         android:layout_width="match_parent"
@@ -408,7 +405,7 @@
                             android:layout_weight="1"
                             android:fontFeatureSettings="tnum"
                             android:gravity="start|center_vertical"
-                            android:textColor="?android:attr/textColorPrimary"
+                            android:textColor="@color/power_sleep_deep_accent"
                             android:textSize="16sp"
                             android:textStyle="bold"
                             tools:text="0.6%" />

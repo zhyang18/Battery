@@ -19,7 +19,9 @@ import android.view.MotionEvent
 import android.view.ScaleGestureDetector
 import android.view.View
 import android.view.ViewConfiguration
+import androidx.core.content.ContextCompat
 
+import com.battery.analysis.R
 import com.battery.analysis.model.PowerDisplayUnit
 import com.battery.analysis.timeline.domain.AppTimelineEvent
 import com.battery.analysis.timeline.domain.BatterySample
@@ -263,6 +265,18 @@ class BatteryTimelineView @JvmOverloads constructor(
     }
 
     /**
+     * 根据当前系统深浅色主题同步更新底部时间轴屏幕状态条（息屏唤醒与深度睡眠）的画笔颜色，
+     * 保持与「息屏时间构成」卡片所使用的 `@color/power_sleep_awake_accent` 与 `@color/power_sleep_deep_accent` 完全一致。
+     */
+    private fun applyScreenStateBarTheme() {
+        val awakeColor = ContextCompat.getColor(context, R.color.power_sleep_awake_accent)
+        val deepSleepColor = ContextCompat.getColor(context, R.color.power_sleep_deep_accent)
+        screenOffBarPaint.color = awakeColor
+        screenOffAwakeBarPaint.color = awakeColor
+        screenOffDeepSleepBarPaint.color = deepSleepColor
+    }
+
+    /**
      * 曲线关键节点小数字标签数据载体。
      *
      * @property x 物理绘制横坐标（像素）
@@ -284,17 +298,17 @@ class BatteryTimelineView @JvmOverloads constructor(
 
     private val screenOffBarPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.FILL
-        color = Color.parseColor("#FFA4A4") // 息屏唤醒浅红（兼容引用）
+        color = ContextCompat.getColor(context, R.color.power_sleep_awake_accent) // 息屏唤醒暖琥珀橙（兼容引用）
     }
 
     private val screenOffAwakeBarPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.FILL
-        color = Color.parseColor("#FFA4A4") // 息屏唤醒浅红（精确到秒，柔和浅红）
+        color = ContextCompat.getColor(context, R.color.power_sleep_awake_accent) // 息屏唤醒暖琥珀橙（与卡片统一）
     }
 
     private val screenOffDeepSleepBarPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.FILL
-        color = Color.parseColor("#B71C1C") // 息屏深度睡眠暗红（精确到秒，经典暗红）
+        color = ContextCompat.getColor(context, R.color.power_sleep_deep_accent) // 息屏深度睡眠午夜靛蓝（与卡片统一）
     }
 
     private val iconBadgeBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -912,6 +926,7 @@ class BatteryTimelineView @JvmOverloads constructor(
         super.onConfigurationChanged(newConfig)
         isCurveCacheValid = false
         applyMetricLabelTheme(isNightMode)
+        applyScreenStateBarTheme()
         invalidate()
     }
 
@@ -993,7 +1008,7 @@ class BatteryTimelineView @JvmOverloads constructor(
             drawVoltageCurve(canvas, cachedVoltCurve)
         }
 
-        // 5. 绘制横贯全宽的固定底图时间轴屏幕状态实线条（亮屏绿 / 息屏红）
+        // 5. 绘制横贯全宽的固定底图时间轴屏幕状态实线条（亮屏绿 / 唤醒暖琥珀橙 / 深睡午夜靛蓝）
         drawScreenStateBar(canvas, contentLeft, contentRight, screenBarTop, screenBarBottom, visibleStart, visibleEnd)
 
         // 6. 在图表上方固定常驻绘制读数指示看板（默认显示当前刷新时间，触摸时实时更新为游标时刻数据）
@@ -1295,6 +1310,7 @@ class BatteryTimelineView @JvmOverloads constructor(
         val sharedOccupiedRects = mutableListOf<RectF>()
         val metrics = timelineState.selectedMetrics
         applyMetricLabelTheme(isNightMode)
+        applyScreenStateBarTheme()
         val shouldLayoutMarkers = !isInteractingFastPath
         if (metrics.contains(TimelineMetric.BATTERY)) {
             buildBatteryCurveCache(cachedBatteryCurve, contentLeft, contentWidth, topPadding, availableH, visibleStart, visibleEnd, rawSamples)
@@ -2230,7 +2246,7 @@ class BatteryTimelineView @JvmOverloads constructor(
     }
 
     /**
-     * 绘制横贯全宽的固定时间轴屏幕状态条（亮屏绿色，息屏红色，精确到秒）。
+     * 绘制横贯全宽的固定时间轴屏幕状态条（亮屏绿、息屏唤醒暖琥珀橙、深度睡眠午夜靛蓝，精确到秒）。
      *
      * @param canvas 绘图画布 [Canvas]
      * @param contentLeft 图表内容区域左边界 X 坐标（像素）
@@ -2259,11 +2275,11 @@ class BatteryTimelineView @JvmOverloads constructor(
             return
         }
 
-        // 1. 底层先绘制完整圆角底条（默认全铺深度睡眠深红）
+        // 1. 底层先绘制完整圆角底条（默认全铺深度睡眠午夜靛蓝）
         tempRectF.set(contentLeft, top, contentRight, bottom)
         canvas.drawRoundRect(tempRectF, dp1_5, dp1_5, screenOffDeepSleepBarPaint)
 
-        // 2. 依次精确绘制亮屏（亮绿）、息屏深度睡眠（深红）与息屏唤醒（浅红）三色段
+        // 2. 依次精确绘制亮屏（亮绿）、息屏深度睡眠（午夜靛蓝）与息屏唤醒（暖琥珀橙）三色段
         for (event in mergedScreens) {
             if (event.endTime < visibleStart || event.startTime > visibleEnd) continue
 

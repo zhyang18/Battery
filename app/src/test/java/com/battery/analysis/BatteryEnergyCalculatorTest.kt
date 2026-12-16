@@ -1692,4 +1692,40 @@ class BatteryEnergyCalculatorTest {
         )
         assertTrue("全局主标题满电综合必须展示大盘稳态时长 20h00m00s", msgGlobal.contains("• 满电综合续航：20h00m00s"))
     }
+
+    /**
+     * 验证亮屏、息屏与全局三种续航详情弹窗中的三时间尺度权重融合比例行均已精简为单行紧凑格式。
+     */
+    @Test
+    fun testAdaptiveWeightsSingleLineFormatInDetailMessages() {
+        val remEst = com.battery.analysis.domain.estimator.model.RuntimeEstimate(
+            remainingMs = 5 * 3600_000L,
+            predictedPowerWatts = 2.0,
+            remainingEnergyWh = 10.0,
+            confidence = 0.80,
+            modelType = com.battery.analysis.domain.estimator.model.RuntimeModelType.MULTI_TIMESCALE,
+            benchmarkPowerWatts = 2.0,
+            adaptiveWeights = Triple(0.23, 0.54, 0.23)
+        )
+
+        val rowTypes = listOf(
+            BatteryEnergyCalculator.ROW_SCREEN_ON,
+            BatteryEnergyCalculator.ROW_SCREEN_OFF,
+            BatteryEnergyCalculator.ROW_GLOBAL
+        )
+        for (rowType in rowTypes) {
+            val msg = BatteryEnergyCalculator.formatDischargeSpeedCardDetailMessage(
+                rowType = rowType,
+                currentRatePercentPerHour = 10.0f,
+                sevenDaysRatePercentPerHour = 9.0f,
+                sevenDaysDurationMs = 7 * 86400 * 1000L,
+                fullDurationMs = 10 * 3600_000L,
+                predictedCapacityWh = 20.0f,
+                remainingEstimate = remEst
+            )
+            assertTrue("rowType=$rowType 应包含精简后的单行权重融合比例文案", msg.contains("  权重融合比例：实测 54% · 历史 23% · 即时 23%"))
+            assertFalse("rowType=$rowType 不应再包含旧版冗余词“滑动实测”", msg.contains("滑动实测"))
+            assertFalse("rowType=$rowType 不应再包含旧版冗余词“历史大盘”", msg.contains("历史大盘"))
+        }
+    }
 }

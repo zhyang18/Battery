@@ -43,6 +43,9 @@
     <string name="power_metric_screen_off">息屏</string>
     <string name="power_metric_awake">唤醒</string>
     <string name="power_metric_deep_sleep">深度睡眠</string>
+    <string name="power_metric_deep_sleep_short">深睡</string>
+    <string name="power_sleep_composition_title">息屏时间构成 (%1$s)</string>
+    <string name="power_sleep_composition_empty">息屏时间构成</string>
     <string name="power_metric_no_record">暂无记录</string>
     <string name="power_discharge_full_label">满电续航</string>
     <string name="power_discharge_remaining_label">剩余续航</string>

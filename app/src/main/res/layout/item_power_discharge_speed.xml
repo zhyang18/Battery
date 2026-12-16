@@ -16,8 +16,8 @@
         android:id="@+id/card_screen_on_speed"
         android:layout_width="0dp"
         android:layout_height="wrap_content"
+        android:layout_marginEnd="1.5dp"
         android:layout_weight="1"
-        android:layout_marginEnd="2dp"
         android:clickable="true"
         android:focusable="true"
         android:foreground="?attr/selectableItemBackground"
@@ -31,26 +31,26 @@
             android:layout_height="wrap_content"
             android:orientation="vertical"
             android:paddingHorizontal="5dp"
-            android:paddingVertical="8dp">
+            android:paddingVertical="10dp">
 
-            <!-- 第一行：放电速度百分比数值（靠左） + 亮屏标签文字（靠右） -->
+            <!-- 第一行：放电速度百分比数值（靠左） + 亮屏标签文字（靠右，无固定类别色点干扰） -->
             <LinearLayout
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:gravity="center_vertical"
                 android:orientation="horizontal">
 
-                <!-- 每小时放电占比百分比数值 (如 5.6%/h) -->
                 <TextView
                     android:id="@+id/tv_screen_on_speed"
                     android:layout_width="0dp"
                     android:layout_height="wrap_content"
                     android:layout_weight="1"
+                    android:fontFeatureSettings="tnum"
                     android:gravity="start|center_vertical"
                     android:textColor="?android:attr/textColorPrimary"
-                    android:textSize="16sp"
+                    android:textSize="16.5sp"
                     android:textStyle="bold"
-                    tools:text="5.6%/h" />
+                    tools:text="7.7%/h" />
 
                 <TextView
                     android:id="@+id/tv_screen_on_title"
@@ -61,14 +61,14 @@
                     android:singleLine="true"
                     android:text="@string/power_header_screen_on"
                     android:textColor="?android:attr/textColorSecondary"
-                    android:textSize="12sp" />
+                    android:textSize="11sp" />
             </LinearLayout>
 
-            <!-- 第二行：剩余续航 / 满电预测续航时间（居中斜杠分割符，两侧数值样式完全一致） -->
+            <!-- 第二行：剩余续航 / 满电预测续航时间 -->
             <LinearLayout
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="3dp"
+                android:layout_marginTop="5dp"
                 android:gravity="center_vertical"
                 android:orientation="horizontal">
 
@@ -78,13 +78,14 @@
                     android:layout_height="wrap_content"
                     android:layout_weight="1"
                     android:ellipsize="end"
+                    android:fontFeatureSettings="tnum"
                     android:gravity="start|center_vertical"
                     android:letterSpacing="-0.01"
                     android:singleLine="true"
                     android:textColor="?android:attr/textColorPrimary"
-                    android:textSize="11.5sp"
+                    android:textSize="11sp"
                     android:textStyle="bold"
-                    tools:text="04h37m" />
+                    tools:text="05h31m" />
 
                 <TextView
                     android:id="@+id/tv_screen_on_divider"
@@ -95,7 +96,7 @@
                     android:singleLine="true"
                     android:text="/"
                     android:textColor="?android:attr/textColorSecondary"
-                    android:textSize="11.5sp" />
+                    android:textSize="11sp" />
 
                 <TextView
                     android:id="@+id/tv_screen_on_remaining_label"
@@ -103,29 +104,29 @@
                     android:layout_height="wrap_content"
                     android:layout_weight="1"
                     android:ellipsize="end"
+                    android:fontFeatureSettings="tnum"
                     android:gravity="end|center_vertical"
                     android:letterSpacing="-0.01"
                     android:singleLine="true"
                     android:text="--"
-                    android:textColor="?android:attr/textColorPrimary"
-                    android:textSize="11.5sp"
-                    android:textStyle="bold"
-                    tools:text="15h40m" />
+                    android:textColor="?android:attr/textColorSecondary"
+                    android:textSize="11sp"
+                    tools:text="13h01m" />
             </LinearLayout>
 
-            <!-- 第三行：剩余续航与满电续航进度占比指示条 (高度 3dp) -->
+            <!-- 第三行：剩余续航与满电续航进度占比指示条 (高度 3.5dp) -->
             <com.google.android.material.progressindicator.LinearProgressIndicator
                 android:id="@+id/progress_screen_on_remaining"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="5dp"
+                android:layout_marginTop="6dp"
                 android:max="1000"
                 app:indicatorColor="@color/power_remaining_progress_indicator"
                 app:indicatorInset="0dp"
-                app:trackColor="#20888888"
-                app:trackCornerRadius="1.5dp"
-                app:trackThickness="3dp"
-                tools:progress="510" />
+                app:trackColor="@color/power_card_track_bg"
+                app:trackCornerRadius="2dp"
+                app:trackThickness="3.5dp"
+                tools:progress="424" />
         </LinearLayout>
     </com.google.android.material.card.MaterialCardView>
 
@@ -134,9 +135,9 @@
         android:id="@+id/card_screen_off_speed"
         android:layout_width="0dp"
         android:layout_height="wrap_content"
+        android:layout_marginStart="1.5dp"
+        android:layout_marginEnd="1.5dp"
         android:layout_weight="1"
-        android:layout_marginStart="2dp"
-        android:layout_marginEnd="2dp"
         android:clickable="true"
         android:focusable="true"
         android:foreground="?attr/selectableItemBackground"
@@ -150,7 +151,7 @@
             android:layout_height="wrap_content"
             android:orientation="vertical"
             android:paddingHorizontal="5dp"
-            android:paddingVertical="8dp">
+            android:paddingVertical="10dp">
 
             <!-- 第一行：放电速度百分比数值（靠左） + 息屏标签文字（靠右） -->
             <LinearLayout
@@ -159,17 +160,17 @@
                 android:gravity="center_vertical"
                 android:orientation="horizontal">
 
-                <!-- 每小时放电占比百分比数值 (如 0.0%/h) -->
                 <TextView
                     android:id="@+id/tv_screen_off_speed"
                     android:layout_width="0dp"
                     android:layout_height="wrap_content"
                     android:layout_weight="1"
+                    android:fontFeatureSettings="tnum"
                     android:gravity="start|center_vertical"
                     android:textColor="?android:attr/textColorPrimary"
-                    android:textSize="16sp"
+                    android:textSize="16.5sp"
                     android:textStyle="bold"
-                    tools:text="0.0%/h" />
+                    tools:text="0.9%/h" />
 
                 <TextView
                     android:id="@+id/tv_screen_off_title"
@@ -180,14 +181,14 @@
                     android:singleLine="true"
                     android:text="@string/power_header_screen_off"
                     android:textColor="?android:attr/textColorSecondary"
-                    android:textSize="12sp" />
+                    android:textSize="11sp" />
             </LinearLayout>
 
-            <!-- 第二行：剩余续航 / 满电预测续航时间（居中斜杠分割符，两侧数值样式完全一致） -->
+            <!-- 第二行：剩余续航 / 满电预测续航时间 -->
             <LinearLayout
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="3dp"
+                android:layout_marginTop="5dp"
                 android:gravity="center_vertical"
                 android:orientation="horizontal">
 
@@ -197,13 +198,14 @@
                     android:layout_height="wrap_content"
                     android:layout_weight="1"
                     android:ellipsize="end"
+                    android:fontFeatureSettings="tnum"
                     android:gravity="start|center_vertical"
                     android:letterSpacing="-0.01"
                     android:singleLine="true"
                     android:textColor="?android:attr/textColorPrimary"
-                    android:textSize="11.5sp"
+                    android:textSize="11sp"
                     android:textStyle="bold"
-                    tools:text="01d00h" />
+                    tools:text="21h37m" />
 
                 <TextView
                     android:id="@+id/tv_screen_off_divider"
@@ -214,7 +216,7 @@
                     android:singleLine="true"
                     android:text="/"
                     android:textColor="?android:attr/textColorSecondary"
-                    android:textSize="11.5sp" />
+                    android:textSize="11sp" />
 
                 <TextView
                     android:id="@+id/tv_screen_off_remaining_label"
@@ -222,29 +224,29 @@
                     android:layout_height="wrap_content"
                     android:layout_weight="1"
                     android:ellipsize="end"
+                    android:fontFeatureSettings="tnum"
                     android:gravity="end|center_vertical"
                     android:letterSpacing="-0.01"
                     android:singleLine="true"
                     android:text="--"
-                    android:textColor="?android:attr/textColorPrimary"
-                    android:textSize="11.5sp"
-                    android:textStyle="bold"
-                    tools:text="03d09h" />
+                    android:textColor="?android:attr/textColorSecondary"
+                    android:textSize="11sp"
+                    tools:text="04d13h" />
             </LinearLayout>
 
-            <!-- 第三行：剩余续航与满电续航进度占比指示条 (高度 3dp) -->
+            <!-- 第三行：剩余续航与满电续航进度占比指示条 (高度 3.5dp) -->
             <com.google.android.material.progressindicator.LinearProgressIndicator
                 android:id="@+id/progress_screen_off_remaining"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="5dp"
+                android:layout_marginTop="6dp"
                 android:max="1000"
                 app:indicatorColor="@color/power_remaining_progress_indicator"
                 app:indicatorInset="0dp"
-                app:trackColor="#20888888"
-                app:trackCornerRadius="1.5dp"
-                app:trackThickness="3dp"
-                tools:progress="650" />
+                app:trackColor="@color/power_card_track_bg"
+                app:trackCornerRadius="2dp"
+                app:trackThickness="3.5dp"
+                tools:progress="198" />
         </LinearLayout>
     </com.google.android.material.card.MaterialCardView>
 
@@ -253,8 +255,8 @@
         android:id="@+id/card_global_speed"
         android:layout_width="0dp"
         android:layout_height="wrap_content"
+        android:layout_marginStart="1.5dp"
         android:layout_weight="1"
-        android:layout_marginStart="2dp"
         android:clickable="true"
         android:focusable="true"
         android:foreground="?attr/selectableItemBackground"
@@ -268,7 +270,7 @@
             android:layout_height="wrap_content"
             android:orientation="vertical"
             android:paddingHorizontal="5dp"
-            android:paddingVertical="8dp">
+            android:paddingVertical="10dp">
 
             <!-- 第一行：放电速度百分比数值（靠左） + 全局标签文字（靠右） -->
             <LinearLayout
@@ -277,17 +279,17 @@
                 android:gravity="center_vertical"
                 android:orientation="horizontal">
 
-                <!-- 每小时放电占比百分比数值 (如 2.2%/h) -->
                 <TextView
                     android:id="@+id/tv_global_speed"
                     android:layout_width="0dp"
                     android:layout_height="wrap_content"
                     android:layout_weight="1"
+                    android:fontFeatureSettings="tnum"
                     android:gravity="start|center_vertical"
                     android:textColor="?android:attr/textColorPrimary"
-                    android:textSize="16sp"
+                    android:textSize="16.5sp"
                     android:textStyle="bold"
-                    tools:text="2.2%/h" />
+                    tools:text="4.2%/h" />
 
                 <TextView
                     android:id="@+id/tv_global_title"
@@ -298,14 +300,14 @@
                     android:singleLine="true"
                     android:text="@string/power_header_global"
                     android:textColor="?android:attr/textColorSecondary"
-                    android:textSize="12sp" />
+                    android:textSize="11sp" />
             </LinearLayout>
 
-            <!-- 第二行：剩余续航 / 满电预测续航时间（居中斜杠分割符，两侧数值样式完全一致） -->
+            <!-- 第二行：剩余续航 / 满电预测续航时间 -->
             <LinearLayout
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="3dp"
+                android:layout_marginTop="5dp"
                 android:gravity="center_vertical"
                 android:orientation="horizontal">
 
@@ -315,13 +317,14 @@
                     android:layout_height="wrap_content"
                     android:layout_weight="1"
                     android:ellipsize="end"
+                    android:fontFeatureSettings="tnum"
                     android:gravity="start|center_vertical"
                     android:letterSpacing="-0.01"
                     android:singleLine="true"
                     android:textColor="?android:attr/textColorPrimary"
-                    android:textSize="11.5sp"
+                    android:textSize="11sp"
                     android:textStyle="bold"
-                    tools:text="11h14m" />
+                    tools:text="09h55m" />
 
                 <TextView
                     android:id="@+id/tv_global_divider"
@@ -332,7 +335,7 @@
                     android:singleLine="true"
                     android:text="/"
                     android:textColor="?android:attr/textColorSecondary"
-                    android:textSize="11.5sp" />
+                    android:textSize="11sp" />
 
                 <TextView
                     android:id="@+id/tv_global_remaining_label"
@@ -340,29 +343,29 @@
                     android:layout_height="wrap_content"
                     android:layout_weight="1"
                     android:ellipsize="end"
+                    android:fontFeatureSettings="tnum"
                     android:gravity="end|center_vertical"
                     android:letterSpacing="-0.01"
                     android:singleLine="true"
                     android:text="--"
-                    android:textColor="?android:attr/textColorPrimary"
-                    android:textSize="11.5sp"
-                    android:textStyle="bold"
-                    tools:text="01d04h" />
+                    android:textColor="?android:attr/textColorSecondary"
+                    android:textSize="11sp"
+                    tools:text="23h57m" />
             </LinearLayout>
 
-            <!-- 第三行：剩余续航与满电续航进度占比指示条 (高度 3dp) -->
+            <!-- 第三行：剩余续航与满电续航进度占比指示条 (高度 3.5dp) -->
             <com.google.android.material.progressindicator.LinearProgressIndicator
                 android:id="@+id/progress_global_remaining"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="5dp"
+                android:layout_marginTop="6dp"
                 android:max="1000"
                 app:indicatorColor="@color/power_remaining_progress_indicator"
                 app:indicatorInset="0dp"
-                app:trackColor="#20888888"
-                app:trackCornerRadius="1.5dp"
-                app:trackThickness="3dp"
-                tools:progress="450" />
+                app:trackColor="@color/power_card_track_bg"
+                app:trackCornerRadius="2dp"
+                app:trackThickness="3.5dp"
+                tools:progress="414" />
         </LinearLayout>
     </com.google.android.material.card.MaterialCardView>
 </LinearLayout>

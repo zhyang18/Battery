@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+<com.google.android.material.card.MaterialCardView xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:app="http://schemas.android.com/apk/res-auto"
     xmlns:tools="http://schemas.android.com/tools"
     android:id="@+id/layout_sleep_awake_root"
@@ -7,365 +7,505 @@
     android:layout_height="wrap_content"
     android:layout_marginTop="3dp"
     android:layout_marginBottom="3dp"
-    android:baselineAligned="false"
-    android:orientation="horizontal"
-    android:weightSum="3">
+    app:cardBackgroundColor="#14888888"
+    app:cardCornerRadius="14dp"
+    app:cardElevation="0dp"
+    app:strokeWidth="0dp">
 
-    <!-- 卡片 1：息屏时间与能耗 -->
-    <com.google.android.material.card.MaterialCardView
-        android:id="@+id/card_screen_off"
-        android:layout_width="0dp"
+    <LinearLayout
+        android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:layout_weight="1"
-        android:layout_marginEnd="2dp"
-        app:cardBackgroundColor="#14888888"
-        app:cardCornerRadius="14dp"
-        app:cardElevation="0dp"
-        app:strokeWidth="0dp">
+        android:orientation="vertical"
+        android:paddingHorizontal="6dp"
+        android:paddingTop="10dp"
+        android:paddingBottom="9dp">
 
+        <!-- 顶部：息屏时间构成标题行 + 唤醒/深睡双色图例 -->
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:orientation="vertical"
-            android:paddingHorizontal="4dp"
-            android:paddingVertical="8dp">
+            android:gravity="center_vertical"
+            android:orientation="horizontal"
+            android:paddingHorizontal="2dp">
 
-            <!-- 第一行：百分比数值（靠左） + 息屏标签文字（靠右） -->
+            <TextView
+                android:id="@+id/tv_sleep_composition_title"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:ellipsize="end"
+                android:fontFeatureSettings="tnum"
+                android:singleLine="true"
+                android:text="@string/power_sleep_composition_empty"
+                android:textColor="?android:attr/textColorSecondary"
+                android:textSize="10.5sp"
+                tools:text="息屏时间构成 (01h03m)" />
+
             <LinearLayout
-                android:layout_width="match_parent"
+                android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:gravity="center_vertical"
                 android:orientation="horizontal">
 
+                <View
+                    android:layout_width="5dp"
+                    android:layout_height="5dp"
+                    android:layout_marginEnd="3dp"
+                    android:background="@drawable/bg_power_status_dot"
+                    android:backgroundTint="@color/power_sleep_awake_accent" />
+
                 <TextView
-                    android:id="@+id/tv_screen_off_percent"
-                    android:layout_width="0dp"
+                    android:id="@+id/tv_sleep_legend_awake"
+                    android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:layout_weight="1"
-                    android:gravity="start|center_vertical"
-                    android:textColor="?android:attr/textColorPrimary"
-                    android:textSize="16sp"
+                    android:fontFeatureSettings="tnum"
+                    android:singleLine="true"
+                    android:textColor="@color/power_sleep_awake_accent"
+                    android:textSize="10sp"
                     android:textStyle="bold"
-                    tools:text="6.3%" />
+                    tools:text="唤醒 30.8%" />
+
+                <View
+                    android:layout_width="5dp"
+                    android:layout_height="5dp"
+                    android:layout_marginStart="8dp"
+                    android:layout_marginEnd="3dp"
+                    android:background="@drawable/bg_power_status_dot"
+                    android:backgroundTint="@color/power_sleep_deep_accent" />
 
                 <TextView
-                    android:id="@+id/tv_screen_off_title"
+                    android:id="@+id/tv_sleep_legend_deep"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:layout_marginStart="2dp"
-                    android:gravity="end|center_vertical"
+                    android:fontFeatureSettings="tnum"
                     android:singleLine="true"
-                    android:text="@string/power_metric_screen_off"
-                    android:textColor="?android:attr/textColorSecondary"
-                    android:textSize="12sp" />
-            </LinearLayout>
-
-            <!-- 第二行：息屏时长（靠左）与消耗电量/能量（靠右） -->
-            <LinearLayout
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:gravity="center_vertical"
-                android:orientation="horizontal">
-
-                <TextView
-                    android:id="@+id/tv_screen_off_duration"
-                    android:layout_width="0dp"
-                    android:layout_height="wrap_content"
-                    android:layout_weight="1"
-                    android:ellipsize="end"
-                    android:gravity="start|center_vertical"
-                    android:letterSpacing="-0.01"
-                    android:singleLine="true"
-                    android:textColor="?android:attr/textColorSecondary"
-                    android:textSize="10.5sp"
-                    tools:text="45m20s" />
-
-                <TextView
-                    android:id="@+id/tv_screen_off_energy"
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:layout_marginStart="2dp"
-                    android:ellipsize="end"
-                    android:gravity="end|center_vertical"
-                    android:letterSpacing="-0.01"
-                    android:singleLine="true"
-                    android:textColor="?android:attr/textColorSecondary"
-                    android:textSize="10.5sp"
-                    tools:text="0.543Wh" />
-            </LinearLayout>
-
-            <!-- 第三行：息屏消耗能量/电荷量（靠左）与平均功耗（靠右） -->
-            <LinearLayout
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:gravity="center_vertical"
-                android:orientation="horizontal">
-
-                <TextView
-                    android:id="@+id/tv_screen_off_compare"
-                    android:layout_width="0dp"
-                    android:layout_height="wrap_content"
-                    android:layout_weight="1"
-                    android:ellipsize="end"
-                    android:gravity="start|center_vertical"
-                    android:letterSpacing="-0.01"
-                    android:singleLine="true"
-                    android:textColor="?android:attr/textColorSecondary"
-                    android:textSize="10.5sp"
-                    tools:text="141.0 mAh" />
-
-                <TextView
-                    android:id="@+id/tv_screen_off_power"
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:layout_marginStart="2dp"
-                    android:ellipsize="end"
-                    android:gravity="end|center_vertical"
-                    android:letterSpacing="-0.01"
-                    android:singleLine="true"
-                    android:textColor="?android:attr/textColorSecondary"
-                    android:textSize="10.5sp"
-                    tools:text="0.25W" />
+                    android:textColor="@color/power_sleep_deep_accent"
+                    android:textSize="10sp"
+                    android:textStyle="bold"
+                    tools:text="深睡 69.2%" />
             </LinearLayout>
         </LinearLayout>
-    </com.google.android.material.card.MaterialCardView>
 
-    <!-- 卡片 2：唤醒时间与能耗 -->
-    <com.google.android.material.card.MaterialCardView
-        android:id="@+id/card_awake"
-        android:layout_width="0dp"
-        android:layout_height="wrap_content"
-        android:layout_weight="1"
-        android:layout_marginStart="2dp"
-        android:layout_marginEnd="2dp"
-        app:cardBackgroundColor="#14888888"
-        app:cardCornerRadius="14dp"
-        app:cardElevation="0dp"
-        app:strokeWidth="0dp">
+        <!-- 3dp 双色胶囊占比条（唤醒暖陶橙 vs 深睡静谧天青） -->
+        <LinearLayout
+            android:id="@+id/layout_sleep_composition_bar"
+            android:layout_width="match_parent"
+            android:layout_height="3dp"
+            android:layout_marginTop="6dp"
+            android:layout_marginBottom="8dp"
+            android:background="@drawable/bg_power_sleep_bar_track"
+            android:orientation="horizontal">
 
+            <View
+                android:id="@+id/view_sleep_bar_awake"
+                android:layout_width="0dp"
+                android:layout_height="match_parent"
+                android:layout_marginEnd="1dp"
+                android:layout_weight="30.8"
+                android:background="@drawable/bg_power_sleep_bar_awake" />
+
+            <View
+                android:id="@+id/view_sleep_bar_deep"
+                android:layout_width="0dp"
+                android:layout_height="match_parent"
+                android:layout_marginStart="1dp"
+                android:layout_weight="69.2"
+                android:background="@drawable/bg_power_sleep_bar_deep" />
+        </LinearLayout>
+
+        <!-- 下方 3 列并排内嵌子卡片（10dp 圆角 + 1dp 分层微描边） -->
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:orientation="vertical"
-            android:paddingHorizontal="4dp"
-            android:paddingVertical="8dp">
+            android:baselineAligned="false"
+            android:orientation="horizontal"
+            android:weightSum="3">
 
-            <!-- 第一行：百分比数值（靠左） + 唤醒标签文字（靠右） -->
-            <LinearLayout
-                android:layout_width="match_parent"
+            <!-- 卡片 1：息屏时间与能耗 -->
+            <com.google.android.material.card.MaterialCardView
+                android:id="@+id/card_screen_off"
+                android:layout_width="0dp"
                 android:layout_height="wrap_content"
-                android:gravity="center_vertical"
-                android:orientation="horizontal">
+                android:layout_marginEnd="1.5dp"
+                android:layout_weight="1"
+                app:cardBackgroundColor="#14888888"
+                app:cardCornerRadius="10dp"
+                app:cardElevation="0dp"
+                app:strokeWidth="0dp">
 
-                <TextView
-                    android:id="@+id/tv_awake_percent"
-                    android:layout_width="0dp"
+                <LinearLayout
+                    android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:layout_weight="1"
-                    android:gravity="start|center_vertical"
-                    android:textColor="?android:attr/textColorPrimary"
-                    android:textSize="16sp"
-                    android:textStyle="bold"
-                    tools:text="2.2%" />
+                    android:orientation="vertical"
+                    android:paddingHorizontal="5dp"
+                    android:paddingVertical="8dp">
 
-                <TextView
-                    android:id="@+id/tv_awake_title"
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:layout_marginStart="2dp"
-                    android:gravity="end|center_vertical"
-                    android:singleLine="true"
-                    android:text="@string/power_metric_awake"
-                    android:textColor="?android:attr/textColorSecondary"
-                    android:textSize="12sp" />
-            </LinearLayout>
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:gravity="center_vertical"
+                        android:orientation="horizontal">
 
-            <!-- 第二行：唤醒时长（靠左）与消耗电量/能量（靠右，浅红高亮） -->
-            <LinearLayout
-                android:layout_width="match_parent"
+                        <TextView
+                            android:id="@+id/tv_screen_off_percent"
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_weight="1"
+                            android:fontFeatureSettings="tnum"
+                            android:gravity="start|center_vertical"
+                            android:textColor="?android:attr/textColorPrimary"
+                            android:textSize="16sp"
+                            android:textStyle="bold"
+                            tools:text="1.7%" />
+
+                        <TextView
+                            android:id="@+id/tv_screen_off_title"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:layout_marginStart="2dp"
+                            android:gravity="end|center_vertical"
+                            android:singleLine="true"
+                            android:text="@string/power_metric_screen_off"
+                            android:textColor="?android:attr/textColorSecondary"
+                            android:textSize="11sp" />
+                    </LinearLayout>
+
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="4dp"
+                        android:gravity="center_vertical"
+                        android:orientation="horizontal">
+
+                        <TextView
+                            android:id="@+id/tv_screen_off_duration"
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_weight="1"
+                            android:ellipsize="end"
+                            android:fontFeatureSettings="tnum"
+                            android:gravity="start|center_vertical"
+                            android:letterSpacing="-0.01"
+                            android:singleLine="true"
+                            android:textColor="?android:attr/textColorSecondary"
+                            android:textSize="9.8sp"
+                            tools:text="01h03m" />
+
+                        <TextView
+                            android:id="@+id/tv_screen_off_energy"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:layout_marginStart="2dp"
+                            android:ellipsize="end"
+                            android:fontFeatureSettings="tnum"
+                            android:gravity="end|center_vertical"
+                            android:letterSpacing="-0.01"
+                            android:singleLine="true"
+                            android:textColor="?android:attr/textColorSecondary"
+                            android:textSize="9.8sp"
+                            tools:text="0.440Wh" />
+                    </LinearLayout>
+
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="2dp"
+                        android:gravity="center_vertical"
+                        android:orientation="horizontal">
+
+                        <TextView
+                            android:id="@+id/tv_screen_off_compare"
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_weight="1"
+                            android:ellipsize="end"
+                            android:fontFeatureSettings="tnum"
+                            android:gravity="start|center_vertical"
+                            android:letterSpacing="-0.01"
+                            android:singleLine="true"
+                            android:textColor="?android:attr/textColorSecondary"
+                            android:textSize="9.8sp"
+                            tools:text="114.4mAh" />
+
+                        <TextView
+                            android:id="@+id/tv_screen_off_power"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:layout_marginStart="2dp"
+                            android:ellipsize="end"
+                            android:fontFeatureSettings="tnum"
+                            android:gravity="end|center_vertical"
+                            android:letterSpacing="-0.01"
+                            android:singleLine="true"
+                            android:textColor="?android:attr/textColorSecondary"
+                            android:textSize="9.8sp"
+                            tools:text="0.41W" />
+                    </LinearLayout>
+                </LinearLayout>
+            </com.google.android.material.card.MaterialCardView>
+
+            <!-- 卡片 2：唤醒时间与能耗（暖陶橙专属低冲突色系） -->
+            <com.google.android.material.card.MaterialCardView
+                android:id="@+id/card_awake"
+                android:layout_width="0dp"
                 android:layout_height="wrap_content"
-                android:gravity="center_vertical"
-                android:orientation="horizontal">
+                android:layout_marginStart="1.5dp"
+                android:layout_marginEnd="1.5dp"
+                android:layout_weight="1"
+                app:cardBackgroundColor="#14888888"
+                app:cardCornerRadius="10dp"
+                app:cardElevation="0dp"
+                app:strokeWidth="0dp">
 
-                <TextView
-                    android:id="@+id/tv_awake_duration"
-                    android:layout_width="0dp"
+                <LinearLayout
+                    android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:layout_weight="1"
-                    android:ellipsize="end"
-                    android:gravity="start|center_vertical"
-                    android:letterSpacing="-0.01"
-                    android:singleLine="true"
-                    android:textColor="#FFA4A4"
-                    android:textSize="10.5sp"
-                    tools:text="4m10s" />
+                    android:orientation="vertical"
+                    android:paddingHorizontal="5dp"
+                    android:paddingVertical="8dp">
 
-                <TextView
-                    android:id="@+id/tv_awake_energy"
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:layout_marginStart="2dp"
-                    android:ellipsize="end"
-                    android:gravity="end|center_vertical"
-                    android:letterSpacing="-0.01"
-                    android:singleLine="true"
-                    android:textColor="#FFA4A4"
-                    android:textSize="10.5sp"
-                    tools:text="0.123Wh" />
-            </LinearLayout>
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:gravity="center_vertical"
+                        android:orientation="horizontal">
 
-            <!-- 第三行：唤醒消耗能量/电荷量（靠左）与平均功耗（靠右，浅红高亮） -->
-            <LinearLayout
-                android:layout_width="match_parent"
+                        <TextView
+                            android:id="@+id/tv_awake_percent"
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_weight="1"
+                            android:fontFeatureSettings="tnum"
+                            android:gravity="start|center_vertical"
+                            android:textColor="?android:attr/textColorPrimary"
+                            android:textSize="16sp"
+                            android:textStyle="bold"
+                            tools:text="1.1%" />
+
+                        <View
+                            android:layout_width="5dp"
+                            android:layout_height="5dp"
+                            android:layout_marginStart="2dp"
+                            android:layout_marginEnd="3dp"
+                            android:background="@drawable/bg_power_status_dot"
+                            android:backgroundTint="@color/power_sleep_awake_accent" />
+
+                        <TextView
+                            android:id="@+id/tv_awake_title"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:gravity="end|center_vertical"
+                            android:singleLine="true"
+                            android:text="@string/power_metric_awake"
+                            android:textColor="@color/power_sleep_awake_accent"
+                            android:textSize="11sp"
+                            android:textStyle="bold" />
+                    </LinearLayout>
+
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="4dp"
+                        android:gravity="center_vertical"
+                        android:orientation="horizontal">
+
+                        <TextView
+                            android:id="@+id/tv_awake_duration"
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_weight="1"
+                            android:ellipsize="end"
+                            android:fontFeatureSettings="tnum"
+                            android:gravity="start|center_vertical"
+                            android:letterSpacing="-0.01"
+                            android:singleLine="true"
+                            android:textColor="@color/power_sleep_awake_accent"
+                            android:textSize="9.8sp"
+                            tools:text="19m39s" />
+
+                        <TextView
+                            android:id="@+id/tv_awake_energy"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:layout_marginStart="2dp"
+                            android:ellipsize="end"
+                            android:fontFeatureSettings="tnum"
+                            android:gravity="end|center_vertical"
+                            android:letterSpacing="-0.01"
+                            android:singleLine="true"
+                            android:textColor="@color/power_sleep_awake_accent"
+                            android:textSize="9.8sp"
+                            tools:text="0.285Wh" />
+                    </LinearLayout>
+
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="2dp"
+                        android:gravity="center_vertical"
+                        android:orientation="horizontal">
+
+                        <TextView
+                            android:id="@+id/tv_awake_compare"
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_weight="1"
+                            android:ellipsize="end"
+                            android:fontFeatureSettings="tnum"
+                            android:gravity="start|center_vertical"
+                            android:letterSpacing="-0.01"
+                            android:singleLine="true"
+                            android:textColor="@color/power_sleep_awake_accent"
+                            android:textSize="9.8sp"
+                            tools:text="74.1mAh" />
+
+                        <TextView
+                            android:id="@+id/tv_awake_power"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:layout_marginStart="2dp"
+                            android:ellipsize="end"
+                            android:fontFeatureSettings="tnum"
+                            android:gravity="end|center_vertical"
+                            android:letterSpacing="-0.01"
+                            android:singleLine="true"
+                            android:textColor="@color/power_sleep_awake_accent"
+                            android:textSize="9.8sp"
+                            tools:text="0.87W" />
+                    </LinearLayout>
+                </LinearLayout>
+            </com.google.android.material.card.MaterialCardView>
+
+            <!-- 卡片 3：深度睡眠时间与能耗（静谧天青专属低冲突色系） -->
+            <com.google.android.material.card.MaterialCardView
+                android:id="@+id/card_deep_sleep"
+                android:layout_width="0dp"
                 android:layout_height="wrap_content"
-                android:gravity="center_vertical"
-                android:orientation="horizontal">
+                android:layout_marginStart="1.5dp"
+                android:layout_weight="1"
+                app:cardBackgroundColor="#14888888"
+                app:cardCornerRadius="10dp"
+                app:cardElevation="0dp"
+                app:strokeWidth="0dp">
 
-                <TextView
-                    android:id="@+id/tv_awake_compare"
-                    android:layout_width="0dp"
+                <LinearLayout
+                    android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:layout_weight="1"
-                    android:ellipsize="end"
-                    android:gravity="start|center_vertical"
-                    android:letterSpacing="-0.01"
-                    android:singleLine="true"
-                    android:textColor="#FFA4A4"
-                    android:textSize="10.5sp"
-                    tools:text="32.0 mAh" />
+                    android:orientation="vertical"
+                    android:paddingHorizontal="5dp"
+                    android:paddingVertical="8dp">
 
-                <TextView
-                    android:id="@+id/tv_awake_power"
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:layout_marginStart="2dp"
-                    android:ellipsize="end"
-                    android:gravity="end|center_vertical"
-                    android:letterSpacing="-0.01"
-                    android:singleLine="true"
-                    android:textColor="#FFA4A4"
-                    android:textSize="10.5sp"
-                    tools:text="2.05W" />
-            </LinearLayout>
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:gravity="center_vertical"
+                        android:orientation="horizontal">
+
+                        <TextView
+                            android:id="@+id/tv_sleep_percent"
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_weight="1"
+                            android:fontFeatureSettings="tnum"
+                            android:gravity="start|center_vertical"
+                            android:textColor="?android:attr/textColorPrimary"
+                            android:textSize="16sp"
+                            android:textStyle="bold"
+                            tools:text="0.6%" />
+
+                        <View
+                            android:layout_width="5dp"
+                            android:layout_height="5dp"
+                            android:layout_marginStart="2dp"
+                            android:layout_marginEnd="3dp"
+                            android:background="@drawable/bg_power_status_dot"
+                            android:backgroundTint="@color/power_sleep_deep_accent" />
+
+                        <TextView
+                            android:id="@+id/tv_sleep_title"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:gravity="end|center_vertical"
+                            android:singleLine="true"
+                            android:text="@string/power_metric_deep_sleep_short"
+                            android:textColor="@color/power_sleep_deep_accent"
+                            android:textSize="11sp"
+                            android:textStyle="bold" />
+                    </LinearLayout>
+
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="4dp"
+                        android:gravity="center_vertical"
+                        android:orientation="horizontal">
+
+                        <TextView
+                            android:id="@+id/tv_sleep_duration"
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_weight="1"
+                            android:ellipsize="end"
+                            android:fontFeatureSettings="tnum"
+                            android:gravity="start|center_vertical"
+                            android:letterSpacing="-0.01"
+                            android:singleLine="true"
+                            android:textColor="@color/power_sleep_deep_accent"
+                            android:textSize="9.8sp"
+                            tools:text="44m04s" />
+
+                        <TextView
+                            android:id="@+id/tv_sleep_energy"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:layout_marginStart="2dp"
+                            android:ellipsize="end"
+                            android:fontFeatureSettings="tnum"
+                            android:gravity="end|center_vertical"
+                            android:letterSpacing="-0.01"
+                            android:singleLine="true"
+                            android:textColor="@color/power_sleep_deep_accent"
+                            android:textSize="9.8sp"
+                            tools:text="0.155Wh" />
+                    </LinearLayout>
+
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="2dp"
+                        android:gravity="center_vertical"
+                        android:orientation="horizontal">
+
+                        <TextView
+                            android:id="@+id/tv_sleep_compare"
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_weight="1"
+                            android:ellipsize="end"
+                            android:fontFeatureSettings="tnum"
+                            android:gravity="start|center_vertical"
+                            android:letterSpacing="-0.01"
+                            android:singleLine="true"
+                            android:textColor="@color/power_sleep_deep_accent"
+                            android:textSize="9.8sp"
+                            tools:text="40.3mAh" />
+
+                        <TextView
+                            android:id="@+id/tv_sleep_power"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:layout_marginStart="2dp"
+                            android:ellipsize="end"
+                            android:fontFeatureSettings="tnum"
+                            android:gravity="end|center_vertical"
+                            android:letterSpacing="-0.01"
+                            android:singleLine="true"
+                            android:textColor="@color/power_sleep_deep_accent"
+                            android:textSize="9.8sp"
+                            tools:text="0.21W" />
+                    </LinearLayout>
+                </LinearLayout>
+            </com.google.android.material.card.MaterialCardView>
         </LinearLayout>
-    </com.google.android.material.card.MaterialCardView>
-
-    <!-- 卡片 3：深度睡眠时间与能耗 -->
-    <com.google.android.material.card.MaterialCardView
-        android:id="@+id/card_deep_sleep"
-        android:layout_width="0dp"
-        android:layout_height="wrap_content"
-        android:layout_weight="1"
-        android:layout_marginStart="2dp"
-        app:cardBackgroundColor="#14888888"
-        app:cardCornerRadius="14dp"
-        app:cardElevation="0dp"
-        app:strokeWidth="0dp">
-
-        <LinearLayout
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:orientation="vertical"
-            android:paddingHorizontal="4dp"
-            android:paddingVertical="8dp">
-
-            <!-- 第一行：百分比数值（靠左） + 深度睡眠标签文字（靠右） -->
-            <LinearLayout
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:gravity="center_vertical"
-                android:orientation="horizontal">
-
-                <TextView
-                    android:id="@+id/tv_sleep_percent"
-                    android:layout_width="0dp"
-                    android:layout_height="wrap_content"
-                    android:layout_weight="1"
-                    android:gravity="start|center_vertical"
-                    android:textColor="?android:attr/textColorPrimary"
-                    android:textSize="16sp"
-                    android:textStyle="bold"
-                    tools:text="4.1%" />
-
-                <TextView
-                    android:id="@+id/tv_sleep_title"
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:layout_marginStart="2dp"
-                    android:gravity="end|center_vertical"
-                    android:singleLine="true"
-                    android:text="@string/power_metric_deep_sleep"
-                    android:textColor="?android:attr/textColorSecondary"
-                    android:textSize="12sp" />
-            </LinearLayout>
-
-            <!-- 第二行：深度睡眠时长（靠左）与消耗电量/能量（靠右，深红高亮） -->
-            <LinearLayout
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:gravity="center_vertical"
-                android:orientation="horizontal">
-
-                <TextView
-                    android:id="@+id/tv_sleep_duration"
-                    android:layout_width="0dp"
-                    android:layout_height="wrap_content"
-                    android:layout_weight="1"
-                    android:ellipsize="end"
-                    android:gravity="start|center_vertical"
-                    android:letterSpacing="-0.01"
-                    android:singleLine="true"
-                    android:textColor="#B71C1C"
-                    android:textSize="10.5sp"
-                    tools:text="41m10s" />
-
-                <TextView
-                    android:id="@+id/tv_sleep_energy"
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:layout_marginStart="2dp"
-                    android:ellipsize="end"
-                    android:gravity="end|center_vertical"
-                    android:letterSpacing="-0.01"
-                    android:singleLine="true"
-                    android:textColor="#B71C1C"
-                    android:textSize="10.5sp"
-                    tools:text="0.420Wh" />
-            </LinearLayout>
-
-            <!-- 第三行：深度睡眠消耗能量/电荷量（靠左）与平均功耗（靠右，深红高亮） -->
-            <LinearLayout
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:gravity="center_vertical"
-                android:orientation="horizontal">
-
-                <TextView
-                    android:id="@+id/tv_sleep_compare"
-                    android:layout_width="0dp"
-                    android:layout_height="wrap_content"
-                    android:layout_weight="1"
-                    android:ellipsize="end"
-                    android:gravity="start|center_vertical"
-                    android:letterSpacing="-0.01"
-                    android:singleLine="true"
-                    android:textColor="#B71C1C"
-                    android:textSize="10.5sp"
-                    tools:text="109.0 mAh" />
-
-                <TextView
-                    android:id="@+id/tv_sleep_power"
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:layout_marginStart="2dp"
-                    android:ellipsize="end"
-                    android:gravity="end|center_vertical"
-                    android:letterSpacing="-0.01"
-                    android:singleLine="true"
-                    android:textColor="#B71C1C"
-                    android:textSize="10.5sp"
-                    tools:text="0.07W" />
-            </LinearLayout>
-        </LinearLayout>
-    </com.google.android.material.card.MaterialCardView>
-</LinearLayout>
+    </LinearLayout>
+</com.google.android.material.card.MaterialCardView>

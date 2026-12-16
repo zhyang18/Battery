@@ -29,9 +29,11 @@
     <color name="dialog_badge_bg">#EFF6FF</color>
     <color name="dialog_badge_stroke">#DBEAFE</color>
 
-    <!-- 耗电统计卡片状态图标色彩体系（浅色模式） -->
+    <!-- 耗电统计卡片状态图标与摘要百分比色彩体系（浅色模式） -->
     <color name="power_icon_screen_on">#334155</color>
-    <color name="power_icon_screen_off">#94A3B8</color>
+    <color name="power_icon_screen_off">#64748B</color>
+    <color name="power_icon_global">#64748B</color>
+    <color name="power_summary_percent_text">#64748B</color>
 
     <!-- 已卸载应用通用图标颜色体系（浅色模式） -->
     <color name="uninstalled_icon_bg">#E2E8F0</color>
@@ -60,4 +62,18 @@
     <color name="power_remaining_status_high">#059669</color>
     <color name="power_remaining_status_medium">#D97706</color>
     <color name="power_remaining_status_low">#DC2626</color>
+
+    <!-- 耗电与续航核心卡片组（融合 A+B 方案：浅色模式分层表面、描边、轨道与待机专属低冲突色系） -->
+    <color name="power_card_surface_bg">#FFFFFF</color>
+    <color name="power_card_sub_bg">#F5F7FA</color>
+    <color name="power_card_stroke">#120F172A</color>
+    <color name="power_card_divider">#0F0F172A</color>
+    <color name="power_card_track_bg">#140F172A</color>
+    <color name="power_summary_on_bar">#475569</color>
+    <color name="power_summary_off_bar">#94A3B8</color>
+    <color name="power_summary_icon_on_bg">#120F172A</color>
+    <color name="power_summary_icon_off_bg">#1A64748B</color>
+    <color name="power_remaining_status_low_stroke">#3DDC2626</color>
+    <color name="power_sleep_awake_accent">#C25934</color>
+    <color name="power_sleep_deep_accent">#0284C7</color>
 </resources>

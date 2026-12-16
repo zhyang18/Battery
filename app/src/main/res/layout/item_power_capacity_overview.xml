@@ -19,7 +19,7 @@
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:orientation="vertical"
-        android:paddingHorizontal="8dp"
+        android:paddingHorizontal="12dp"
         android:paddingVertical="6dp">
 
         <!-- 1. 默认常驻首行：单行极简速览态（点击触发展开与收缩） -->
@@ -45,9 +45,8 @@
                     android:ellipsize="end"
                     android:maxLines="1"
                     android:singleLine="true"
-                    android:textColor="?android:attr/textColorPrimary"
+                    android:textColor="?android:attr/textColorSecondary"
                     android:textSize="12sp"
-                    android:textStyle="bold"
                     tools:text="预估满电容量: 学习中" />
 
                 <TextView
@@ -57,18 +56,19 @@
                     android:visibility="gone" />
             </LinearLayout>
 
-            <!-- 右侧：收敛/自学习成熟度圆角胶囊徽章（高度饱满增加） -->
+            <!-- 右侧：收敛/自学习成熟度圆角胶囊徽章 -->
             <TextView
                 android:id="@+id/tv_collapsed_badge"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
+                android:fontFeatureSettings="tnum"
                 android:gravity="center"
-                android:paddingHorizontal="6dp"
-                android:paddingVertical="3dp"
+                android:paddingHorizontal="8dp"
+                android:paddingVertical="2.5dp"
                 android:textColor="#10b981"
                 android:textSize="10.5sp"
                 android:textStyle="bold"
-                tools:text="自学习中(0/5)" />
+                tools:text="SOH 82.4%" />
 
             <!-- 展开/折叠指示箭头 -->
             <ImageView

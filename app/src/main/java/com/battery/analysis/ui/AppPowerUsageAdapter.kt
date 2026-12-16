@@ -38,6 +38,7 @@ import com.google.android.material.shape.CornerFamily
 import com.google.android.material.shape.ShapeAppearanceModel
 import android.graphics.Typeface
 import android.text.SpannableString
+import android.text.SpannableStringBuilder
 import android.text.Spanned
 import android.text.style.AbsoluteSizeSpan
 import android.text.style.ForegroundColorSpan
@@ -690,6 +691,12 @@ class AppPowerUsageAdapter : RecyclerView.Adapter<RecyclerView.ViewHolder>() {
                     fullText.length,
                     Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
                 )
+                setSpan(
+                    StyleSpan(Typeface.BOLD),
+                    prefix.length,
+                    fullText.length,
+                    Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
+                )
             }
             binding.tvCollapsedCharge.text = spannable
             binding.tvCollapsedEnergy.visibility = View.GONE
@@ -708,7 +715,7 @@ class AppPowerUsageAdapter : RecyclerView.Adapter<RecyclerView.ViewHolder>() {
             return
         }
 
-        // 首行速览数据渲染：按“预估满电容量：满电容量 | 满电能量（学习中则加颜色区分）”标准定制，且单位比数值小 2 号
+        // 首行速览数据渲染：按设计图分层配色（标签/单位为次要灰常规字重，主数值/圆点分隔符为主色加粗；学习中加颜色区分），且单位比数值小 2 号
         val isLearning = (result.maturityLevel == MaturityLevel.PENDING)
         if (isLearning) {
             val fullText = "$prefix${binding.root.context.getString(R.string.capacity_learning)}"
@@ -719,11 +726,22 @@ class AppPowerUsageAdapter : RecyclerView.Adapter<RecyclerView.ViewHolder>() {
                     fullText.length,
                     Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
                 )
+                setSpan(
+                    StyleSpan(Typeface.BOLD),
+                    prefix.length,
+                    fullText.length,
+                    Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
+                )
             }
             binding.tvCollapsedCharge.text = spannable
         } else {
-            val capacityText = "$prefix${result.getFormattedFcc()} | ${result.getFormattedFullEnergy()}"
-            binding.tvCollapsedCharge.setUnitText(capacityText)
+            val styledText = buildCapacityOverviewText(
+                context = binding.root.context,
+                prefix = prefix,
+                fccText = result.getFormattedFcc(),
+                energyText = result.getFormattedFullEnergy()
+            )
+            binding.tvCollapsedCharge.setUnitText(styledText)
         }
         binding.tvCollapsedEnergy.visibility = View.GONE
 
@@ -767,6 +785,67 @@ class AppPowerUsageAdapter : RecyclerView.Adapter<RecyclerView.ViewHolder>() {
         }
         binding.tvValFccBadge.setTextColor(badgeColor)
         setRoundedBadgeBackground(binding.tvValFccBadge, badgeColor, 5f)
+    }
+
+    /**
+     * 构建预估满电容量卡片首行速览的富文本样式：
+     * 标签前缀与物理单位保留 TextView 默认的次要文字色与常规字重，
+     * 主数值部分及中间的“•”分隔符应用主题主文字色与加粗字重。
+     *
+     * @param context 上下文环境，用于读取当前主题的 `android.R.attr.textColorPrimary` 颜色值
+     * @param prefix 标签前缀文案（如“预估满电容量: ”）
+     * @param fccText 格式化后的满充容量文本（如“6594 mAh”）
+     * @param energyText 格式化后的满充能量文本（如“25.39 Wh”）
+     * @return 已附加颜色与字重 Span 的富文本对象 [SpannableStringBuilder]
+     */
+    private fun buildCapacityOverviewText(
+        context: Context,
+        prefix: String,
+        fccText: String,
+        energyText: String
+    ): SpannableStringBuilder {
+        val typedArray = context.obtainStyledAttributes(intArrayOf(android.R.attr.textColorPrimary))
+        val primaryColor = try {
+            typedArray.getColor(0, Color.WHITE)
+        } finally {
+            typedArray.recycle()
+        }
+
+        val separator = " • "
+        val fullText = "$prefix$fccText$separator$energyText"
+        val builder = SpannableStringBuilder(fullText)
+
+        val applyHighlight: (Int, Int) -> Unit = { start, end ->
+            if (end > start) {
+                builder.setSpan(
+                    ForegroundColorSpan(primaryColor),
+                    start,
+                    end,
+                    Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
+                )
+                builder.setSpan(
+                    StyleSpan(Typeface.BOLD),
+                    start,
+                    end,
+                    Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
+                )
+            }
+        }
+
+        val fccStart = prefix.length
+        val fccSpaceIdx = fccText.indexOf(' ')
+        val fccNumEnd = fccStart + if (fccSpaceIdx >= 0) fccSpaceIdx else fccText.length
+        applyHighlight(fccStart, fccNumEnd)
+
+        val sepStart = fccStart + fccText.length
+        applyHighlight(sepStart + 1, sepStart + 2)
+
+        val energyStart = sepStart + separator.length
+        val energySpaceIdx = energyText.indexOf(' ')
+        val energyNumEnd = energyStart + if (energySpaceIdx >= 0) energySpaceIdx else energyText.length
+        applyHighlight(energyStart, energyNumEnd)
+
+        return builder
     }
 
     /**

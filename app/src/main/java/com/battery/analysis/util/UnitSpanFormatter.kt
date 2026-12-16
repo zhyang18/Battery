@@ -1,14 +1,18 @@
 package com.battery.analysis.util
 
 import android.content.res.Resources
+import android.graphics.Typeface
 import android.text.Spannable
 import android.text.SpannableStringBuilder
 import android.text.Spanned
 import android.text.TextPaint
 import android.text.style.AbsoluteSizeSpan
+import android.text.style.ForegroundColorSpan
 import android.text.style.MetricAffectingSpan
+import android.text.style.RelativeSizeSpan
 import android.util.TypedValue
 import android.widget.TextView
+import androidx.annotation.ColorInt
 import kotlin.math.roundToInt
 
 /**
@@ -27,6 +31,11 @@ object UnitSpanFormatter {
      * 允许缩小的最低字号下限（单位：sp），避免字号过小导致无法辨认。
      */
     const val MIN_UNIT_SP = 6f
+
+    /**
+     * 括号及内部百分比默认相对主数值字号的缩放比例（8 / 10 = 0.80）。
+     */
+    const val DEFAULT_PARENTHESIS_SCALE = 0.80f
 
     /**
      * 匹配紧跟在数字（允许存在 0 个或多个空格）后面的物理量、工程与时间单位。
@@ -69,6 +78,16 @@ object UnitSpanFormatter {
         for (match in matches) {
             val start = match.range.first
             val end = match.range.last + 1
+
+            // 0. 若当前单位区间已被显式设置了相对缩放 Span（例如括号占比区间），保留其整体缩放比例不作二次缩小
+            val relativeSpans = if (builder is Spanned) {
+                builder.getSpans(start, end, RelativeSizeSpan::class.java)
+            } else {
+                emptyArray()
+            }
+            if (relativeSpans.isNotEmpty()) {
+                continue
+            }
 
             // 1. 检查当前单位区间是否已存在显式绝对字号 Span
             val unitSpans = if (builder is Spanned) {
@@ -137,48 +156,67 @@ object UnitSpanFormatter {
     }
 
     /**
-     * 将包含前置主要数值与括号百分比的文本（如 "13m44s" 与 "45.1%" 或 "0.406Wh" 与 "45.1%"）
-     * 转换为复合图文混排富文本。
-     * 主文本中的物理单位比主数值缩小 2 号（默认 10sp），括号及其内部数值缩小为 8sp，
-     * 且括号内的百分比符号 '%' 进一步缩小至 6sp（比括号内数值再缩小 2 号），彻底解决括号内百分号符号突兀偏大的视觉问题。
+     * 拼接前置主要数值与括号百分比文本，供纯文本验证与富文本格式化共享同一拼接规范。
      *
-     * @param mainText 前置主要数值文本（如 "13m44s" 或 "0.406Wh"）
-     * @param percentText 括号内的百分比文本（如 "45.1%" 或 "100%"）
-     * @param parenthesisSp 括号及内部内容基准字号（单位：sp，默认 8sp）
-     * @param reduceSp 单位相对数值缩小的字号量（单位：sp，默认 2sp）
+     * @param mainText 前置主要数值文本（如 "02h27m" 或 "4.391Wh"）
+     * @param percentText 括号内的百分比文本（如 "69.8%" 或 "100%"）
+     * @return 带单个空格分隔的拼接字符串（如 "02h27m (69.8%)"）
+     */
+    fun buildValueWithPercentString(mainText: String, percentText: String): String {
+        return "$mainText ($percentText)"
+    }
+
+    /**
+     * 将包含前置主要数值与括号百分比的文本（如 "02h27m" 与 "69.8%" 或 "4.391Wh" 与 "17.3%"）
+     * 转换为复合图文混排富文本。
+     * 主数值与括号之间保留单个空格间隔；括号及其内部百分比文本（包含 '%' 符号）统一按 [parenthesisScale] 缩放，
+     * 并强制应用常规字重与次要灰阶色调 [percentColor]，使主数值加粗突出、括号占比清晰协调。
+     *
+     * @param mainText 前置主要数值文本（如 "02h27m" 或 "4.391Wh"）
+     * @param percentText 括号内的百分比文本（如 "69.8%" 或 "100%"）
+     * @param parenthesisScale 括号及内部内容相对主文本的缩放比例（默认 0.80f）
+     * @param percentColor 括号及内部百分比文本颜色（可选，为 null 时保留宿主 TextView 默认颜色）
+     * @param reduceSp 前置主文本单位相对数值缩小的字号量（单位：sp，默认 2sp）
      * @return 格式化后的富文本对象 [CharSequence]
      */
     fun formatValueWithSmallPercent(
         mainText: String,
         percentText: String,
-        parenthesisSp: Float = 8f,
+        parenthesisScale: Float = DEFAULT_PARENTHESIS_SCALE,
+        @ColorInt percentColor: Int? = null,
         reduceSp: Float = DEFAULT_REDUCE_SP
     ): CharSequence {
-        val fullText = "$mainText($percentText)"
+        val fullText = buildValueWithPercentString(mainText, percentText)
         val startIndex = mainText.length
         val spannable = SpannableStringBuilder(fullText)
 
-        // 1. 括号及内部内容基准字号缩小至 8sp
+        // 1. 空格、括号及内部所有字符（含 '%'）统一按比例缩小，保持数字与 '%' 尺寸一致
         spannable.setSpan(
-            AbsoluteSizeSpan(parenthesisSp.roundToInt(), true),
+            RelativeSizeSpan(parenthesisScale.coerceIn(0.5f, 1.0f)),
             startIndex,
             fullText.length,
             Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
         )
 
-        // 2. 括号内的百分比符号 '%' 单独缩小至 6sp（比括号内数值再缩小 2 号，杜绝突兀偏大）
-        val percentSymbolSp = (parenthesisSp - reduceSp).coerceAtLeast(MIN_UNIT_SP).roundToInt()
-        val percentIndex = fullText.lastIndexOf('%')
-        if (percentIndex >= startIndex) {
+        // 2. 清除宿主 TextView 的粗体样式，使括号及百分比保持常规字重
+        spannable.setSpan(
+            NormalWeightSpan(),
+            startIndex,
+            fullText.length,
+            Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
+        )
+
+        // 3. 应用次要灰阶前景颜色，弱化辅助占比以突出主数值
+        if (percentColor != null) {
             spannable.setSpan(
-                AbsoluteSizeSpan(percentSymbolSp, true),
-                percentIndex,
-                percentIndex + 1,
+                ForegroundColorSpan(percentColor),
+                startIndex,
+                fullText.length,
                 Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
             )
         }
 
-        // 3. 针对前置 mainText 中的物理与时间单位进行缩小排版（如 05h31m 中的 h、m）
+        // 4. 仅针对前置 mainText 中的物理与时间单位进行缩小排版（括号区间受 RelativeSizeSpan 保护不会被二次缩小）
         return format(spannable, reduceSp = reduceSp)
     }
 
@@ -240,6 +278,41 @@ object UnitSpanFormatter {
             val reducePx = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, reduceSp, metrics)
             val minPx = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, MIN_UNIT_SP, metrics)
             paint.textSize = (paint.textSize - reducePx).coerceAtLeast(minPx)
+        }
+    }
+
+    /**
+     * 强制常规字重 Span，用于覆盖粗体宿主 [TextView] 对局部辅助文本的加粗效果。
+     * 因原生 `StyleSpan(Typeface.NORMAL)` 内部采用按位或合并字形，无法清除已有粗体标记，故通过独立重置 [TextPaint.typeface] 实现常规字重渲染。
+     */
+    class NormalWeightSpan : MetricAffectingSpan() {
+
+        /**
+         * 更新文本测量状态，将画笔字重恢复为常规体。
+         *
+         * @param textPaint 用于文本测量的画笔对象
+         */
+        override fun updateMeasureState(textPaint: TextPaint) {
+            apply(textPaint)
+        }
+
+        /**
+         * 更新文本绘制状态，将画笔字重恢复为常规体。
+         *
+         * @param tp 用于文本绘制渲染的画笔对象
+         */
+        override fun updateDrawState(tp: TextPaint) {
+            apply(tp)
+        }
+
+        /**
+         * 将目标画笔的字体样式重置为 [Typeface.NORMAL] 并关闭伪粗体。
+         *
+         * @param paint 目标文字画笔对象
+         */
+        private fun apply(paint: TextPaint) {
+            paint.typeface = Typeface.create(paint.typeface, Typeface.NORMAL)
+            paint.isFakeBoldText = false
         }
     }
 }

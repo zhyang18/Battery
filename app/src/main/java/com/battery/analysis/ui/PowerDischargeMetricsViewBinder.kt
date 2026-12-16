@@ -8,6 +8,7 @@ import android.text.style.AbsoluteSizeSpan
 import android.text.style.ForegroundColorSpan
 import android.text.style.StyleSpan
 import android.view.View
+import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.annotation.ColorInt
 import androidx.core.content.ContextCompat
@@ -241,9 +242,24 @@ object PowerDischargeMetricsViewBinder {
             updateRuntimeProgressBar(progressGlobalRemaining, remGlobalMs, fullGlobalMs, animateProgress)
 
             // --- 4. 根据各维度剩余续航占比动态着色左侧剩余续航时间文本与进度条前景指示器 ---
-            applyRuntimeStatusColor(tvScreenOnRemaining, progressScreenOnRemaining, remOnMs, fullOnMs)
-            applyRuntimeStatusColor(tvScreenOffRemaining, progressScreenOffRemaining, remOffMs, fullOffMs)
-            applyRuntimeStatusColor(tvGlobalRemaining, progressGlobalRemaining, remGlobalMs, fullGlobalMs)
+            applyRuntimeStatusColor(
+                textView = tvScreenOnRemaining,
+                progressBar = progressScreenOnRemaining,
+                remainingMs = remOnMs,
+                fullMs = fullOnMs
+            )
+            applyRuntimeStatusColor(
+                textView = tvScreenOffRemaining,
+                progressBar = progressScreenOffRemaining,
+                remainingMs = remOffMs,
+                fullMs = fullOffMs
+            )
+            applyRuntimeStatusColor(
+                textView = tvGlobalRemaining,
+                progressBar = progressGlobalRemaining,
+                remainingMs = remGlobalMs,
+                fullMs = fullGlobalMs
+            )
 
             // 卡片点击事件监听
             if (onCardClick != null) {
@@ -294,9 +310,24 @@ object PowerDischargeMetricsViewBinder {
             updateRuntimeProgressBar(progressScreenOffRemaining, remOffMs, fullOffMs, animate = false)
             updateRuntimeProgressBar(progressGlobalRemaining, remGlobalMs, fullGlobalMs, animate = false)
 
-            applyRuntimeStatusColor(tvScreenOnRemaining, progressScreenOnRemaining, remOnMs, fullOnMs)
-            applyRuntimeStatusColor(tvScreenOffRemaining, progressScreenOffRemaining, remOffMs, fullOffMs)
-            applyRuntimeStatusColor(tvGlobalRemaining, progressGlobalRemaining, remGlobalMs, fullGlobalMs)
+            applyRuntimeStatusColor(
+                textView = tvScreenOnRemaining,
+                progressBar = progressScreenOnRemaining,
+                remainingMs = remOnMs,
+                fullMs = fullOnMs
+            )
+            applyRuntimeStatusColor(
+                textView = tvScreenOffRemaining,
+                progressBar = progressScreenOffRemaining,
+                remainingMs = remOffMs,
+                fullMs = fullOffMs
+            )
+            applyRuntimeStatusColor(
+                textView = tvGlobalRemaining,
+                progressBar = progressGlobalRemaining,
+                remainingMs = remGlobalMs,
+                fullMs = fullGlobalMs
+            )
         }
     }
 
@@ -382,8 +413,38 @@ object PowerDischargeMetricsViewBinder {
                 tvSleepEnergy.text = "--"
                 tvSleepCompare.text = "--"
                 tvSleepPower.text = "--"
+                updateSleepCompositionHeader(
+                    binding = binding,
+                    screenOffDurationMs = 0L,
+                    screenOffDurationText = null,
+                    awakeDurationMs = 0L,
+                    deepSleepDurationMs = 0L
+                )
                 return
             }
+
+            val resolvedOffDurationMs = if (overview.screenOffDurationMs > 0L) {
+                overview.screenOffDurationMs
+            } else {
+                parseDurationTextToMs(overview.screenOffDurationText)
+            }
+            val resolvedAwakeDurationMs = if (overview.screenOffAwakeDurationMs > 0L) {
+                overview.screenOffAwakeDurationMs
+            } else {
+                parseDurationTextToMs(overview.screenOffAwakeDurationText)
+            }
+            val resolvedDeepDurationMs = if (overview.screenOffDeepSleepDurationMs > 0L) {
+                overview.screenOffDeepSleepDurationMs
+            } else {
+                parseDurationTextToMs(overview.screenOffDeepSleepDurationText)
+            }
+            updateSleepCompositionHeader(
+                binding = binding,
+                screenOffDurationMs = resolvedOffDurationMs,
+                screenOffDurationText = overview.screenOffDurationText,
+                awakeDurationMs = resolvedAwakeDurationMs,
+                deepSleepDurationMs = resolvedDeepDurationMs
+            )
 
             // 1. 息屏卡片
             if (overview.screenOffDurationMs <= 0L && overview.screenOffEnergyWh <= 0f) {
@@ -1298,13 +1359,148 @@ object PowerDischargeMetricsViewBinder {
         if (remainingMs != null && remainingMs > 0L && (fullMs == null || fullMs <= 0L) && progressBar.progress > 0) {
             return
         }
+        val context = textView.context
         val level = resolveRuntimeColorLevel(remainingMs, fullMs)
-        val color = resolveRuntimeStatusColor(textView.context, level)
+        val color = resolveRuntimeStatusColor(context, level)
         if (textView.currentTextColor != color) {
             textView.setTextColor(color)
         }
         if (progressBar.indicatorColor.firstOrNull() != color) {
             progressBar.setIndicatorColor(color)
+        }
+    }
+
+    /**
+     * 计算毫秒级子时长占总时长的千分比进度值（0 ~ 1000），供顶部概览卡片时长占比微条使用。
+     * 严格遵循真实数据原则：当总时长小于等于 0 或子时长小于等于 0 时返回 0。
+     *
+     * @param durationMs 当前维度（亮屏或息屏）物理时长（单位：毫秒）
+     * @param totalDurationMs 总统计周期物理时长（单位：毫秒）
+     * @return 规范化后的进度整数值（范围 0 ~ 1000）
+     */
+    fun calculateDurationRatioProgress(durationMs: Long, totalDurationMs: Long): Int {
+        if (durationMs <= 0L || totalDurationMs <= 0L) return 0
+        return ((durationMs.toDouble() / totalDurationMs.toDouble()) * 1000.0)
+            .roundToInt()
+            .coerceIn(0, 1000)
+    }
+
+    /**
+     * 计算息屏时段内「唤醒」与「深度睡眠」的真实时长百分比构成，供待机双色胶囊条与图例展示。
+     * 严格遵循零假数据原则：当唤醒与深睡时长均小于等于 0 时返回 null。
+     *
+     * @param awakeDurationMs 息屏唤醒物理时长（单位：毫秒）
+     * @param deepSleepDurationMs 深度睡眠物理时长（单位：毫秒）
+     * @return 成对的百分比权重 `(唤醒占比, 深睡占比)`（总和为 100.0f），无有效数据时返回 null
+     */
+    fun calculateSleepCompositionWeights(
+        awakeDurationMs: Long,
+        deepSleepDurationMs: Long
+    ): Pair<Float, Float>? {
+        val safeAwake = awakeDurationMs.coerceAtLeast(0L)
+        val safeDeep = deepSleepDurationMs.coerceAtLeast(0L)
+        val total = safeAwake + safeDeep
+        if (total <= 0L) return null
+        val awakePct = ((safeAwake.toDouble() / total.toDouble()) * 100.0).toFloat().coerceIn(0f, 100f)
+        val deepPct = (100f - awakePct).coerceIn(0f, 100f)
+        return awakePct to deepPct
+    }
+
+    /**
+     * 刷新待机细化指标卡片顶部的「息屏时间构成」标题、唤醒/深睡双色图例与 3dp 双色占比条。
+     * 无有效分解数据时隐藏彩色填充段并显示 "--"，绝不填充假比例。
+     *
+     * @param binding 待机细化指标视图绑定对象 [ItemPowerSleepAwakeMetricsBinding]
+     * @param screenOffDurationMs 息屏总时长（单位：毫秒）
+     * @param screenOffDurationText 息屏总时长备用文本（可选）
+     * @param awakeDurationMs 息屏唤醒时长（单位：毫秒）
+     * @param deepSleepDurationMs 深度睡眠时长（单位：毫秒）
+     */
+    private fun updateSleepCompositionHeader(
+        binding: ItemPowerSleepAwakeMetricsBinding,
+        screenOffDurationMs: Long,
+        screenOffDurationText: String?,
+        awakeDurationMs: Long,
+        deepSleepDurationMs: Long
+    ) {
+        val context = binding.root.context
+        val hasDuration = screenOffDurationMs > 0L || !screenOffDurationText.isNullOrBlank()
+        binding.tvSleepCompositionTitle.text = if (hasDuration) {
+            val durStr = formatSleepAwakeCardDuration(screenOffDurationMs, screenOffDurationText ?: "")
+            context.getString(R.string.power_sleep_composition_title, durStr)
+        } else {
+            context.getString(R.string.power_sleep_composition_empty)
+        }
+
+        val awakeLabel = context.getString(R.string.power_metric_awake)
+        val deepLabel = context.getString(R.string.power_metric_deep_sleep_short)
+        val weights = calculateSleepCompositionWeights(awakeDurationMs, deepSleepDurationMs)
+
+        if (weights == null) {
+            binding.tvSleepLegendAwake.text = "$awakeLabel --"
+            binding.tvSleepLegendDeep.text = "$deepLabel --"
+            if (binding.viewSleepBarAwake.visibility != View.GONE) {
+                binding.viewSleepBarAwake.visibility = View.GONE
+            }
+            if (binding.viewSleepBarDeep.visibility != View.GONE) {
+                binding.viewSleepBarDeep.visibility = View.GONE
+            }
+            return
+        }
+
+        val (awakePct, deepPct) = weights
+        binding.tvSleepLegendAwake.text = String.format(Locale.US, "%s %.1f%%", awakeLabel, awakePct)
+        binding.tvSleepLegendDeep.text = String.format(Locale.US, "%s %.1f%%", deepLabel, deepPct)
+
+        val showAwake = awakePct > 0f
+        val showDeep = deepPct > 0f
+        val gapPx = (1f * context.resources.displayMetrics.density).roundToInt().coerceAtLeast(1)
+
+        updateSleepBarSegment(
+            view = binding.viewSleepBarAwake,
+            visible = showAwake,
+            weight = awakePct,
+            marginStartPx = 0,
+            marginEndPx = if (showAwake && showDeep) gapPx else 0
+        )
+        updateSleepBarSegment(
+            view = binding.viewSleepBarDeep,
+            visible = showDeep,
+            weight = deepPct,
+            marginStartPx = if (showAwake && showDeep) gapPx else 0,
+            marginEndPx = 0
+        )
+    }
+
+    /**
+     * 按实际权重更新双色构成条单个分段视图的可见性、布局权重与段间缝隙。
+     *
+     * @param view 待更新的分段视图
+     * @param visible 是否展示该分段
+     * @param weight 对应的百分比布局权重（0f ~ 100f）
+     * @param marginStartPx 左侧间隙像素值
+     * @param marginEndPx 右侧间隙像素值
+     */
+    private fun updateSleepBarSegment(
+        view: View,
+        visible: Boolean,
+        weight: Float,
+        marginStartPx: Int,
+        marginEndPx: Int
+    ) {
+        val targetVis = if (visible) View.VISIBLE else View.GONE
+        if (view.visibility != targetVis) {
+            view.visibility = targetVis
+        }
+        if (!visible) return
+        val lp = view.layoutParams as? LinearLayout.LayoutParams ?: return
+        val weightChanged = kotlin.math.abs(lp.weight - weight) > 0.05f
+        val marginChanged = lp.marginStart != marginStartPx || lp.marginEnd != marginEndPx
+        if (weightChanged || marginChanged) {
+            lp.weight = weight
+            lp.marginStart = marginStartPx
+            lp.marginEnd = marginEndPx
+            view.layoutParams = lp
         }
     }
 
@@ -1335,6 +1531,13 @@ object PowerDischargeMetricsViewBinder {
         }
 
         // 2. 刷新息屏、唤醒与深度睡眠三卡片指标
+        updateSleepCompositionHeader(
+            binding = sleepBinding,
+            screenOffDurationMs = subStats.screenOffDurationMs,
+            screenOffDurationText = null,
+            awakeDurationMs = subStats.screenOffAwakeDurationMs,
+            deepSleepDurationMs = subStats.screenOffDeepSleepDurationMs
+        )
         val noRecordText = sleepBinding.root.context.getString(R.string.power_metric_no_record)
         with(sleepBinding) {
             // 2.1 息屏卡片

@@ -719,6 +719,7 @@ class PowerHistoryDetailActivity : AppCompatActivity() {
         hBinding.tvMetricGlobalEnergy.setUnitText(formatValueWithSmallPercent(totalEnergyText, globalEnergyRatioStr))
         hBinding.tvMetricGlobalPower.setUnitText(avgPowerStr)
         hBinding.tvMetricGlobalSpeed.setUnitText(PowerDischargeMetricsViewBinder.formatDischargeRateSpannable(globalSessionRate))
+        updateSummaryDurationProgressBars(hBinding, onDurationMs, offDurationMs, totalDurationMs)
 
         // 指标卡片三行点击气泡提示（亮屏 / 息屏 / 全局）
         hBinding.layoutMetricScreenOnRow.setOnClickListener {
@@ -868,6 +869,7 @@ class PowerHistoryDetailActivity : AppCompatActivity() {
         hBinding.tvMetricGlobalEnergy.setUnitText(formatValueWithSmallPercent(totalEnergyText, globalEnergyRatioStr))
         hBinding.tvMetricGlobalPower.setUnitText(avgPowerStr)
         hBinding.tvMetricGlobalSpeed.setUnitText(PowerDischargeMetricsViewBinder.formatDischargeRateSpannable(subStats.globalDischargeRate))
+        updateSummaryDurationProgressBars(hBinding, onDurationMs, offDurationMs, totalDurationMs)
 
         // 动态指示当前查看阶段的时间点，在耗电详情标题后方单行展示
         val timeStr = threadLocalCursorTimeFormatter.get()?.format(Date(subStats.targetTimestamp)) ?: ""
@@ -879,6 +881,26 @@ class PowerHistoryDetailActivity : AppCompatActivity() {
             binding.tvCursorTime.text = ""
             binding.tvCursorTime.visibility = View.GONE
         }
+    }
+
+    /**
+     * 同步刷新快照详情页顶部三维功耗卡片内亮屏与息屏时长下方的 2dp 占比微条进度。
+     *
+     * @param hBinding 详情页头部视图绑定对象 [ItemHistoryDetailHeaderBinding]
+     * @param onDurationMs 亮屏物理时长（单位：毫秒）
+     * @param offDurationMs 息屏物理时长（单位：毫秒）
+     * @param totalDurationMs 总周期物理时长（单位：毫秒）
+     */
+    private fun updateSummaryDurationProgressBars(
+        hBinding: ItemHistoryDetailHeaderBinding,
+        onDurationMs: Long,
+        offDurationMs: Long,
+        totalDurationMs: Long
+    ) {
+        hBinding.progressMetricScreenOnRatio.progress =
+            PowerDischargeMetricsViewBinder.calculateDurationRatioProgress(onDurationMs, totalDurationMs)
+        hBinding.progressMetricScreenOffRatio.progress =
+            PowerDischargeMetricsViewBinder.calculateDurationRatioProgress(offDurationMs, totalDurationMs)
     }
 
     /**
@@ -1227,15 +1249,20 @@ class PowerHistoryDetailActivity : AppCompatActivity() {
     }
 
     /**
-     * 将包含数值和括号百分比的文本（如 "13m44s(45.1%)" 或 "0.406Wh(45.1%)"）转换为富文本，
-     * 将括号及内部百分比部分的字号缩小至 8sp，百分比符号 '%' 进一步缩小至 6sp，突出主数值可读性并杜绝百分号过大。
+     * 将包含数值和括号百分比的文本（如 "02h27m (69.8%)" 或 "4.391Wh (17.3%)"）转换为富文本，
+     * 括号前保留单个空格间隔，并将括号及内部百分比整体按比例缩小、恢复常规字重并应用次要灰阶色调，突出主数值可读性。
      *
-     * @param mainText 前置主要数值文本（如 "13m44s" 或 "0.406Wh"）
-     * @param percentText 括号内的百分比文本（如 "45.1%" 或 "100%"）
+     * @param mainText 前置主要数值文本（如 "02h27m" 或 "4.391Wh"）
+     * @param percentText 括号内的百分比文本（如 "69.8%" 或 "100%"）
      * @return 格式化后的富文本对象 [CharSequence]
      */
     private fun formatValueWithSmallPercent(mainText: String, percentText: String): CharSequence {
-        return UnitSpanFormatter.formatValueWithSmallPercent(mainText, percentText)
+        val percentColor = ContextCompat.getColor(this, R.color.power_summary_percent_text)
+        return UnitSpanFormatter.formatValueWithSmallPercent(
+            mainText = mainText,
+            percentText = percentText,
+            percentColor = percentColor
+        )
     }
 
     /**

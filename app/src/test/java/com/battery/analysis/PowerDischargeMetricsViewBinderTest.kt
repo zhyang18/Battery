@@ -4,6 +4,8 @@ import com.battery.analysis.manager.PowerOverviewStats
 import com.battery.analysis.ui.PowerDischargeMetricsViewBinder
 import com.battery.analysis.util.BatteryEnergyCalculator
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -632,5 +634,36 @@ class PowerDischargeMetricsViewBinderTest {
             PowerDischargeMetricsViewBinder.RuntimeColorLevel.LOW,
             PowerDischargeMetricsViewBinder.resolveRuntimeColorLevel(1L, fullMs)
         )
+    }
+
+    /**
+     * 验证待机细化卡片顶部「唤醒 vs 深睡」双色构成条权重与顶部时长微条千分比计算的真实性与零值边界。
+     */
+    @Test
+    fun testCalculateSleepCompositionWeightsAndDurationRatioProgress() {
+        // 1. 无有效分解数据时返回 null（绝不返回假比例）
+        assertNull(PowerDischargeMetricsViewBinder.calculateSleepCompositionWeights(0L, 0L))
+        assertNull(PowerDischargeMetricsViewBinder.calculateSleepCompositionWeights(-100L, 0L))
+
+        // 2. 真实比例（19m39s = 1_179_000ms，44m04s = 2_644_000ms）
+        val weights = PowerDischargeMetricsViewBinder.calculateSleepCompositionWeights(1_179_000L, 2_644_000L)
+        assertNotNull(weights)
+        assertEquals(30.84f, weights!!.first, 0.1f)
+        assertEquals(69.16f, weights.second, 0.1f)
+
+        // 3. 纯深睡（0 唤醒）与纯唤醒（0 深睡）
+        val pureDeep = PowerDischargeMetricsViewBinder.calculateSleepCompositionWeights(0L, 3_600_000L)
+        assertEquals(0f, pureDeep!!.first, 0.001f)
+        assertEquals(100f, pureDeep.second, 0.001f)
+
+        val pureAwake = PowerDischargeMetricsViewBinder.calculateSleepCompositionWeights(1_200_000L, 0L)
+        assertEquals(100f, pureAwake!!.first, 0.001f)
+        assertEquals(0f, pureAwake.second, 0.001f)
+
+        // 4. 顶部时长微条千分比边界校验
+        assertEquals(0, PowerDischargeMetricsViewBinder.calculateDurationRatioProgress(0L, 1000L))
+        assertEquals(0, PowerDischargeMetricsViewBinder.calculateDurationRatioProgress(500L, 0L))
+        assertEquals(698, PowerDischargeMetricsViewBinder.calculateDurationRatioProgress(698L, 1000L))
+        assertEquals(1000, PowerDischargeMetricsViewBinder.calculateDurationRatioProgress(1200L, 1000L))
     }
 }

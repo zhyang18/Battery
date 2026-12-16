@@ -2437,6 +2437,7 @@ class PowerUsageFragment : Fragment() {
         binding.tvMetricGlobalEnergy.setUnitText(formatValueWithSmallPercent(totalEnergyText, globalEnergyRatioStr))
         binding.tvMetricGlobalPower.setUnitText(avgPowerStr)
         binding.tvMetricGlobalSpeed.setUnitText(PowerDischargeMetricsViewBinder.formatDischargeRateSpannable(globalSessionRate))
+        updateSummaryDurationProgressBars(onDurationMs, offDurationMs, totalDurationMs)
 
         // 2.1 刷新列表内放电速度概览卡片（包含全局放电速度、亮屏放电速度、息屏放电速度三个主要模块）
         val currentLevel = snapshot.levelPercent.toFloat()
@@ -2533,15 +2534,39 @@ class PowerUsageFragment : Fragment() {
     }
 
     /**
-     * 将包含数值和括号百分比的文本（如 "13m44s(45.1%)" 或 "0.406Wh(45.1%)"）转换为富文本，
-     * 将括号及内部百分比部分的字号缩小至 8sp，百分比符号 '%' 进一步缩小至 6sp，突出主数值可读性并杜绝百分号过大。
+     * 同步刷新顶部核心功耗指标卡片内亮屏与息屏时长下方的 2dp 占比微条进度。
      *
-     * @param mainText 前置主要数值文本（如 "13m44s" 或 "0.406Wh"）
-     * @param percentText 括号内的百分比文本（如 "45.1%" 或 "100%"）
+     * @param onDurationMs 亮屏累计物理时长（单位：毫秒）
+     * @param offDurationMs 息屏累计物理时长（单位：毫秒）
+     * @param totalDurationMs 总统计周期物理时长（单位：毫秒）
+     */
+    private fun updateSummaryDurationProgressBars(
+        onDurationMs: Long,
+        offDurationMs: Long,
+        totalDurationMs: Long
+    ) {
+        if (_binding == null) return
+        binding.progressMetricScreenOnRatio.progress =
+            PowerDischargeMetricsViewBinder.calculateDurationRatioProgress(onDurationMs, totalDurationMs)
+        binding.progressMetricScreenOffRatio.progress =
+            PowerDischargeMetricsViewBinder.calculateDurationRatioProgress(offDurationMs, totalDurationMs)
+    }
+
+    /**
+     * 将包含数值和括号百分比的文本（如 "02h27m (69.8%)" 或 "4.391Wh (17.3%)"）转换为富文本，
+     * 括号前保留单个空格间隔，并将括号及内部百分比整体按比例缩小、恢复常规字重并应用次要灰阶色调，突出主数值可读性。
+     *
+     * @param mainText 前置主要数值文本（如 "02h27m" 或 "4.391Wh"）
+     * @param percentText 括号内的百分比文本（如 "69.8%" 或 "100%"）
      * @return 格式化后的富文本对象 [CharSequence]
      */
     private fun formatValueWithSmallPercent(mainText: String, percentText: String): CharSequence {
-        return UnitSpanFormatter.formatValueWithSmallPercent(mainText, percentText)
+        val percentColor = context?.let { ContextCompat.getColor(it, R.color.power_summary_percent_text) }
+        return UnitSpanFormatter.formatValueWithSmallPercent(
+            mainText = mainText,
+            percentText = percentText,
+            percentColor = percentColor
+        )
     }
 
     /**
@@ -2661,6 +2686,7 @@ class PowerUsageFragment : Fragment() {
         binding.tvMetricGlobalEnergy.setUnitText(formatValueWithSmallPercent(totalEnergyText, globalEnergyRatioStr))
         binding.tvMetricGlobalPower.setUnitText(avgPowerStr)
         binding.tvMetricGlobalSpeed.setUnitText(PowerDischargeMetricsViewBinder.formatDischargeRateSpannable(subStats.globalDischargeRate))
+        updateSummaryDurationProgressBars(onDurationMs, offDurationMs, totalDurationMs)
 
         // 动态指示当前查看阶段的时间点，在主标题右侧以 12sp 规格呈现
         val timeStr = threadLocalCursorTimeFormatter.get()?.format(Date(subStats.targetTimestamp)) ?: ""
@@ -2782,6 +2808,7 @@ class PowerUsageFragment : Fragment() {
         binding.tvMetricGlobalEnergy.setUnitText(formatValueWithSmallPercent(totalEnergyText, globalEnergyRatioStr))
         binding.tvMetricGlobalPower.setUnitText(avgPowerStr)
         binding.tvMetricGlobalSpeed.setUnitText(PowerDischargeMetricsViewBinder.formatDischargeRateSpannable(globalSessionRate))
+        updateSummaryDurationProgressBars(onDurationMs, offDurationMs, totalDurationMs)
 
         binding.tvPowerTitle.text = getString(R.string.power_stats_title)
         binding.tvPowerCursorTime.text = ""

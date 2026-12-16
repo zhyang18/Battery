@@ -140,4 +140,20 @@ class UnitSpanFormatterTest {
         val isInsideFirstPercent = UnitSpanFormatter.isInsideParentheses(text2, firstPercentIdx, firstPercentIdx + 1)
         org.junit.Assert.assertFalse(isInsideFirstPercent)
     }
+
+    /**
+     * 测试时间、能量与括号百分比文本的空格分隔拼接规范及括号位置判断。
+     */
+    @Test
+    fun testBuildValueWithPercentString() {
+        val timeText = UnitSpanFormatter.buildValueWithPercentString("02h27m", "69.8%")
+        assertEquals("02h27m (69.8%)", timeText)
+        assertTrue(UnitSpanFormatter.isInsideParentheses(timeText, timeText.indexOf('%'), timeText.indexOf('%') + 1))
+        org.junit.Assert.assertFalse(UnitSpanFormatter.isInsideParentheses(timeText, timeText.indexOf('h'), timeText.indexOf('h') + 1))
+
+        val energyText = UnitSpanFormatter.buildValueWithPercentString("4.391Wh", "17.3%")
+        assertEquals("4.391Wh (17.3%)", energyText)
+        assertTrue(UnitSpanFormatter.isInsideParentheses(energyText, energyText.indexOf('%'), energyText.indexOf('%') + 1))
+        org.junit.Assert.assertFalse(UnitSpanFormatter.isInsideParentheses(energyText, energyText.indexOf("Wh"), energyText.indexOf("Wh") + 2))
+    }
 }

@@ -92,14 +92,14 @@ class BatteryCapacityManager private constructor(private val context: Context) {
     companion object {
         const val PREFS_NAME = "capacity_prefs"
         const val PREF_KEY_EFFECTIVE_SOC_THRESHOLD = "pref_capacity_effective_soc_threshold"
-        const val DEFAULT_EFFECTIVE_SOC_THRESHOLD: Int = 15
+        const val DEFAULT_EFFECTIVE_SOC_THRESHOLD: Int = 60
 
-        /** 容量自学习有效历史数据条数限制持久化键（默认最新 10 条，0 为全部） */
+        /** 容量自学习有效历史数据条数限制持久化键（默认最新 5 条，0 为全部） */
         const val PREF_KEY_EFFECTIVE_SAMPLE_COUNT_LIMIT = "pref_capacity_effective_sample_count"
-        const val DEFAULT_EFFECTIVE_SAMPLE_COUNT_LIMIT: Int = 10
+        const val DEFAULT_EFFECTIVE_SAMPLE_COUNT_LIMIT: Int = 5
 
         /** 默认筛选参数一次性迁移标记 */
-        private const val PREF_KEY_FCC_V2_DEFAULTS_MIGRATED = "pref_fcc_v2_defaults_migrated"
+        private const val PREF_KEY_FCC_V3_DEFAULTS_MIGRATED = "pref_fcc_v3_defaults_migrated"
 
         /** 纳入满充容量自学习样本池的最小物理入库门限（10%） */
         private const val MIN_SOC_SPAN_THRESHOLD: Int = 10
@@ -224,20 +224,20 @@ class BatteryCapacityManager private constructor(private val context: Context) {
     }
 
     /**
-     * 首次初始化时迁移默认推荐筛选参数：跨度门限 > 15%、最近 10 条。
+     * 首次初始化时迁移默认推荐筛选参数：跨度门限 > 60%、最近 5 条。
      */
     private fun migrateDefaultFiltersIfNeeded() {
         val sp = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        if (sp.getBoolean(PREF_KEY_FCC_V2_DEFAULTS_MIGRATED, false)) return
+        if (sp.getBoolean(PREF_KEY_FCC_V3_DEFAULTS_MIGRATED, false)) return
         sp.edit()
             .putInt(PREF_KEY_EFFECTIVE_SOC_THRESHOLD, DEFAULT_EFFECTIVE_SOC_THRESHOLD)
             .putInt(PREF_KEY_EFFECTIVE_SAMPLE_COUNT_LIMIT, DEFAULT_EFFECTIVE_SAMPLE_COUNT_LIMIT)
-            .putBoolean(PREF_KEY_FCC_V2_DEFAULTS_MIGRATED, true)
+            .putBoolean(PREF_KEY_FCC_V3_DEFAULTS_MIGRATED, true)
             .apply()
     }
 
     /**
-     * 获取当前配置的有效充电自学习电量跨度门限百分比（默认 15%）。
+     * 获取当前配置的有效充电自学习电量跨度门限百分比（默认 60%）。
      *
      * @return 有效电量跨度门限百分比
      */
@@ -259,7 +259,7 @@ class BatteryCapacityManager private constructor(private val context: Context) {
     }
 
     /**
-     * 获取当前配置的充电容量自学习有效数据条数时效窗口（默认 10 条，0 为全部）。
+     * 获取当前配置的充电容量自学习有效数据条数时效窗口（默认 5 条，0 为全部）。
      *
      * @return 时效窗口样本数量上限（0 表示全部）
      */

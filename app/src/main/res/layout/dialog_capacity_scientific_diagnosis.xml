@@ -353,7 +353,7 @@
                     android:textColor="#10b981"
                     android:textSize="10.5sp"
                     android:textStyle="bold"
-                    tools:text="门限: > 15% ▾" />
+                    tools:text="门限: > 60% ▾" />
 
                 <TextView
                     android:id="@+id/tv_diag_count_selector"
@@ -370,7 +370,7 @@
                     android:textColor="#3b82f6"
                     android:textSize="10.5sp"
                     android:textStyle="bold"
-                    tools:text="最近 10 条 ▾" />
+                    tools:text="最近 5 条 ▾" />
             </LinearLayout>
 
             <View

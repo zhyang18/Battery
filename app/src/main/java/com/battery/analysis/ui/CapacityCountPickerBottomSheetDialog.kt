@@ -151,8 +151,8 @@ class CapacityCountPickerBottomSheetDialog : BottomSheetDialogFragment() {
 
     private val countOptionItems = listOf(
         CountOptionItem(3, "最近 3 条", R.string.capacity_count_desc_3),
-        CountOptionItem(5, "最近 5 条", R.string.capacity_count_desc_5),
-        CountOptionItem(10, "最近 10 条 (推荐)", R.string.capacity_count_desc_10),
+        CountOptionItem(5, "最近 5 条 (推荐)", R.string.capacity_count_desc_5),
+        CountOptionItem(10, "最近 10 条", R.string.capacity_count_desc_10),
         CountOptionItem(15, "最近 15 条", R.string.capacity_count_desc_15),
         CountOptionItem(20, "最近 20 条", R.string.capacity_count_desc_20),
         CountOptionItem(30, "最近 30 条", R.string.capacity_count_desc_30),

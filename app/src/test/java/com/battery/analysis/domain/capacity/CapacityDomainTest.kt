@@ -364,4 +364,13 @@ class CapacityDomainTest {
         // |6400 - 7400| / 6900 * 100 = 14.4927%
         assertEquals(14.49, devPercent!!, 0.05)
     }
+
+    /**
+     * 验证容量自学习默认筛选参数常量已设定为门限 > 60% 且最近 5 条有效数据。
+     */
+    @Test
+    fun testBatteryCapacityManager_defaultFilterConstants() {
+        assertEquals(60, BatteryCapacityManager.DEFAULT_EFFECTIVE_SOC_THRESHOLD)
+        assertEquals(5, BatteryCapacityManager.DEFAULT_EFFECTIVE_SAMPLE_COUNT_LIMIT)
+    }
 }

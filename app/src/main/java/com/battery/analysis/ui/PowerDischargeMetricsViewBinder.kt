@@ -8,7 +8,9 @@ import android.text.style.AbsoluteSizeSpan
 import android.text.style.ForegroundColorSpan
 import android.text.style.StyleSpan
 import android.view.View
+import android.widget.TextView
 import androidx.annotation.ColorInt
+import androidx.core.content.ContextCompat
 import androidx.core.text.HtmlCompat
 import com.battery.analysis.R
 import com.battery.analysis.databinding.ItemPowerDischargeSpeedBinding
@@ -68,6 +70,33 @@ object PowerDischargeMetricsViewBinder {
      * 较低(差)置信度、样本较少与数据不足状态强调色彩（珊瑚红，十六进制代码 #EF4444）。
      */
     const val COLOR_STATUS_LOW = 0xFFEF4444.toInt()
+
+    /**
+     * 剩余续航占比充足状态阈值（50%，含边界）。
+     */
+    const val RUNTIME_RATIO_HIGH_THRESHOLD = 0.50
+
+    /**
+     * 剩余续航占比偏低状态阈值（20%，含边界；低于该阈值进入告警状态）。
+     */
+    const val RUNTIME_RATIO_MEDIUM_THRESHOLD = 0.20
+
+    /**
+     * 剩余续航时间与进度条语义状态颜色等级枚举。
+     */
+    enum class RuntimeColorLevel {
+        /** 无有效数据或缺失满电基准时回退的默认颜色等级。 */
+        DEFAULT,
+
+        /** 充足状态等级（剩余续航占比 >= 50%）。 */
+        HIGH,
+
+        /** 偏低状态等级（20% <= 剩余续航占比 < 50%）。 */
+        MEDIUM,
+
+        /** 告警状态等级（0% < 剩余续航占比 < 20%）。 */
+        LOW
+    }
 
     /**
      * 升级模型与满电续航时长数值匹配正则表达式（如匹配 "• 升级模型(v2.2)：15h41m53s (可信度高)"、"• 满电亮屏续航：15h41m53s (可信度高)" 或 "• 预期满电续航：15h41m53s" 中的 "15h41m53s"）。
@@ -211,6 +240,11 @@ object PowerDischargeMetricsViewBinder {
             updateRuntimeProgressBar(progressScreenOffRemaining, remOffMs, fullOffMs, animateProgress)
             updateRuntimeProgressBar(progressGlobalRemaining, remGlobalMs, fullGlobalMs, animateProgress)
 
+            // --- 4. 根据各维度剩余续航占比动态着色左侧剩余续航时间文本与进度条前景指示器 ---
+            applyRuntimeStatusColor(tvScreenOnRemaining, progressScreenOnRemaining, remOnMs, fullOnMs)
+            applyRuntimeStatusColor(tvScreenOffRemaining, progressScreenOffRemaining, remOffMs, fullOffMs)
+            applyRuntimeStatusColor(tvGlobalRemaining, progressGlobalRemaining, remGlobalMs, fullGlobalMs)
+
             // 卡片点击事件监听
             if (onCardClick != null) {
                 cardScreenOnSpeed.setOnClickListener {
@@ -233,10 +267,12 @@ object PowerDischargeMetricsViewBinder {
      *
      * @param binding 放电速度卡片视图绑定对象 [ItemPowerDischargeSpeedBinding]
      * @param tripleResult 最新平滑自然衰减后的三维度剩余续航结果实体 [com.battery.analysis.domain.estimator.TripleRuntimeResult]
+     * @param sevenDaysStats 累积 10 天基准统计放电速度数据实体 [SevenDaysDischargeStats]（可选，非空时优先复用其满电续航标杆，与全量绑定口径严格一致）
      */
     fun updateRemainingRuntimesOnly(
         binding: ItemPowerDischargeSpeedBinding,
-        tripleResult: com.battery.analysis.domain.estimator.TripleRuntimeResult
+        tripleResult: com.battery.analysis.domain.estimator.TripleRuntimeResult,
+        sevenDaysStats: SevenDaysDischargeStats? = null
     ) {
         with(binding) {
             val remOnMs = tripleResult.screenOnEstimate.remainingMs
@@ -247,13 +283,20 @@ object PowerDischargeMetricsViewBinder {
             tvScreenOffRemaining.setUnitText(formatRemainingDurationOnly(remOffMs))
             tvGlobalRemaining.setUnitText(formatRemainingDurationOnly(remGlobalMs))
 
-            val fullOnMs = tripleResult.screenOnEstimate.benchmarkFullMs
-            val fullOffMs = tripleResult.screenOffEstimate.benchmarkFullMs
-            val fullGlobalMs = tripleResult.globalEstimate.benchmarkFullMs
+            val fullOnMs = sevenDaysStats?.v2Result?.screenOnFullRuntimeMs
+                ?: tripleResult.screenOnEstimate.benchmarkFullMs
+            val fullOffMs = sevenDaysStats?.v2Result?.screenOffFullRuntimeMs
+                ?: tripleResult.screenOffEstimate.benchmarkFullMs
+            val fullGlobalMs = sevenDaysStats?.v2Result?.fullRuntimeMs
+                ?: tripleResult.globalEstimate.benchmarkFullMs
 
             updateRuntimeProgressBar(progressScreenOnRemaining, remOnMs, fullOnMs, animate = false)
             updateRuntimeProgressBar(progressScreenOffRemaining, remOffMs, fullOffMs, animate = false)
             updateRuntimeProgressBar(progressGlobalRemaining, remGlobalMs, fullGlobalMs, animate = false)
+
+            applyRuntimeStatusColor(tvScreenOnRemaining, progressScreenOnRemaining, remOnMs, fullOnMs)
+            applyRuntimeStatusColor(tvScreenOffRemaining, progressScreenOffRemaining, remOffMs, fullOffMs)
+            applyRuntimeStatusColor(tvGlobalRemaining, progressGlobalRemaining, remGlobalMs, fullGlobalMs)
         }
     }
 
@@ -1193,6 +1236,75 @@ object PowerDischargeMetricsViewBinder {
         } else {
             // 列表滚动复用或未启用动画时，静默快速更新到目标值，严禁重置为 0 或重新播放动画
             progressBar.setProgressCompat(targetProgress, false)
+        }
+    }
+
+    /**
+     * 根据剩余续航与满电续航时长占比判定语义状态颜色等级。
+     * 遵循数据真实性规范：当任意输入为空或小于等于 0 时不伪造比例，返回 [RuntimeColorLevel.DEFAULT]；
+     * 有效占比按 `>= 50%`（充足 [RuntimeColorLevel.HIGH]）、`20% ~ 50%`（偏低 [RuntimeColorLevel.MEDIUM]）、
+     * `< 20%`（告警 [RuntimeColorLevel.LOW]）三段式阶梯划分。
+     *
+     * @param remainingMs 剩余可用物理时长（单位：毫秒，若无数据传入 null）
+     * @param fullMs 满电预测可用物理时长（单位：毫秒，若无数据传入 null）
+     * @return 判定后的语义状态颜色等级 [RuntimeColorLevel]
+     */
+    fun resolveRuntimeColorLevel(remainingMs: Long?, fullMs: Long?): RuntimeColorLevel {
+        if (remainingMs == null || fullMs == null || remainingMs <= 0L || fullMs <= 0L) {
+            return RuntimeColorLevel.DEFAULT
+        }
+        val ratio = (remainingMs.toDouble() / fullMs.toDouble()).coerceIn(0.0, 1.0)
+        return when {
+            ratio >= RUNTIME_RATIO_HIGH_THRESHOLD -> RuntimeColorLevel.HIGH
+            ratio >= RUNTIME_RATIO_MEDIUM_THRESHOLD -> RuntimeColorLevel.MEDIUM
+            else -> RuntimeColorLevel.LOW
+        }
+    }
+
+    /**
+     * 将语义状态颜色等级解析为当前主题（浅色/深色模式）对应的实际 ARGB 颜色整数。
+     *
+     * @param context Android 上下文对象，用于解析 `values` / `values-night` 颜色资源
+     * @param level 剩余续航语义状态颜色等级 [RuntimeColorLevel]
+     * @return 解析后的颜色整数（`@ColorInt`）
+     */
+    @ColorInt
+    fun resolveRuntimeStatusColor(context: Context, level: RuntimeColorLevel): Int {
+        val colorRes = when (level) {
+            RuntimeColorLevel.HIGH -> R.color.power_remaining_status_high
+            RuntimeColorLevel.MEDIUM -> R.color.power_remaining_status_medium
+            RuntimeColorLevel.LOW -> R.color.power_remaining_status_low
+            RuntimeColorLevel.DEFAULT -> R.color.power_remaining_progress_indicator
+        }
+        return ContextCompat.getColor(context, colorRes)
+    }
+
+    /**
+     * 根据剩余续航占比动态更新左侧剩余续航时间文本与进度条前景指示器颜色。
+     * 包含与进度条一致的中间态防闪烁保护：当剩余续航有效但满电标杆尚在异步计算且进度条已有历史进度时，
+     * 保持当前颜色不变，避免短暂回退默认色造成闪烁。
+     *
+     * @param textView 左侧剩余续航时间文本组件 [TextView]
+     * @param progressBar 对应的剩余续航进度指示条组件 [LinearProgressIndicator]
+     * @param remainingMs 剩余可用物理时长（单位：毫秒，若无数据传入 null）
+     * @param fullMs 满电预测可用物理时长（单位：毫秒，若无数据传入 null）
+     */
+    fun applyRuntimeStatusColor(
+        textView: TextView,
+        progressBar: LinearProgressIndicator,
+        remainingMs: Long?,
+        fullMs: Long?
+    ) {
+        if (remainingMs != null && remainingMs > 0L && (fullMs == null || fullMs <= 0L) && progressBar.progress > 0) {
+            return
+        }
+        val level = resolveRuntimeColorLevel(remainingMs, fullMs)
+        val color = resolveRuntimeStatusColor(textView.context, level)
+        if (textView.currentTextColor != color) {
+            textView.setTextColor(color)
+        }
+        if (progressBar.indicatorColor.firstOrNull() != color) {
+            progressBar.setIndicatorColor(color)
         }
     }
 

@@ -39,8 +39,8 @@ import java.util.Locale
 class CapacitySessionListBottomSheetDialog : BottomSheetDialogFragment() {
 
     private var allCandidates: List<CapacityCandidate> = emptyList()
-    private var currentThreshold: Int = 15
-    private var currentCountLimit: Int = 10
+    private var currentThreshold: Int = BatteryCapacityManager.DEFAULT_EFFECTIVE_SOC_THRESHOLD
+    private var currentCountLimit: Int = BatteryCapacityManager.DEFAULT_EFFECTIVE_SAMPLE_COUNT_LIMIT
     private var currentDesignCapacityMah: Double? = null
     private var isOnlyMeetsThreshold: Boolean = false
     private lateinit var candidateAdapter: CandidateSessionAdapter
@@ -472,7 +472,7 @@ class CapacitySessionListBottomSheetDialog : BottomSheetDialogFragment() {
     ) : RecyclerView.Adapter<CandidateSessionViewHolder>() {
 
         private var items: List<CapacityCandidate> = emptyList()
-        private var threshold: Int = 15
+        private var threshold: Int = BatteryCapacityManager.DEFAULT_EFFECTIVE_SOC_THRESHOLD
         private var includedCandidateIds: Set<Long> = emptySet()
         private var countLimit: Int = 0
         private var designCapacityMah: Double? = null

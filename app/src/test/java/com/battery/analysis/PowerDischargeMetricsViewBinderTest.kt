@@ -560,4 +560,77 @@ class PowerDischargeMetricsViewBinderTest {
         assertEquals("10d", PowerDischargeMetricsViewBinder.formatActualStatsDurationText(10L * 86400_000L))
         assertEquals("10d", PowerDischargeMetricsViewBinder.formatActualStatsDurationText(12L * 86400_000L))
     }
+
+    /**
+     * 验证剩余续航占比三段式语义状态颜色等级判定及边界条件。
+     * 覆盖无数据回退（DEFAULT）、充足（>= 50%，HIGH）、偏低（20% ~ 50%，MEDIUM）与告警（< 20%，LOW）。
+     */
+    @Test
+    fun testResolveRuntimeColorLevel_ThresholdsAndNullSafety() {
+        val fullMs = 10_000_000L
+
+        // 无有效数据时回退默认颜色等级
+        assertEquals(
+            PowerDischargeMetricsViewBinder.RuntimeColorLevel.DEFAULT,
+            PowerDischargeMetricsViewBinder.resolveRuntimeColorLevel(null, fullMs)
+        )
+        assertEquals(
+            PowerDischargeMetricsViewBinder.RuntimeColorLevel.DEFAULT,
+            PowerDischargeMetricsViewBinder.resolveRuntimeColorLevel(5_000_000L, null)
+        )
+        assertEquals(
+            PowerDischargeMetricsViewBinder.RuntimeColorLevel.DEFAULT,
+            PowerDischargeMetricsViewBinder.resolveRuntimeColorLevel(0L, fullMs)
+        )
+        assertEquals(
+            PowerDischargeMetricsViewBinder.RuntimeColorLevel.DEFAULT,
+            PowerDischargeMetricsViewBinder.resolveRuntimeColorLevel(5_000_000L, 0L)
+        )
+        assertEquals(
+            PowerDischargeMetricsViewBinder.RuntimeColorLevel.DEFAULT,
+            PowerDischargeMetricsViewBinder.resolveRuntimeColorLevel(-100L, fullMs)
+        )
+
+        // 充足档（>= 50%）
+        assertEquals(
+            PowerDischargeMetricsViewBinder.RuntimeColorLevel.HIGH,
+            PowerDischargeMetricsViewBinder.resolveRuntimeColorLevel(5_000_000L, fullMs)
+        )
+        assertEquals(
+            PowerDischargeMetricsViewBinder.RuntimeColorLevel.HIGH,
+            PowerDischargeMetricsViewBinder.resolveRuntimeColorLevel(7_500_000L, fullMs)
+        )
+        assertEquals(
+            PowerDischargeMetricsViewBinder.RuntimeColorLevel.HIGH,
+            PowerDischargeMetricsViewBinder.resolveRuntimeColorLevel(12_000_000L, fullMs)
+        )
+
+        // 偏低档（20% <= ratio < 50%）
+        assertEquals(
+            PowerDischargeMetricsViewBinder.RuntimeColorLevel.MEDIUM,
+            PowerDischargeMetricsViewBinder.resolveRuntimeColorLevel(4_999_999L, fullMs)
+        )
+        assertEquals(
+            PowerDischargeMetricsViewBinder.RuntimeColorLevel.MEDIUM,
+            PowerDischargeMetricsViewBinder.resolveRuntimeColorLevel(3_500_000L, fullMs)
+        )
+        assertEquals(
+            PowerDischargeMetricsViewBinder.RuntimeColorLevel.MEDIUM,
+            PowerDischargeMetricsViewBinder.resolveRuntimeColorLevel(2_000_000L, fullMs)
+        )
+
+        // 告警档（0% < ratio < 20%）
+        assertEquals(
+            PowerDischargeMetricsViewBinder.RuntimeColorLevel.LOW,
+            PowerDischargeMetricsViewBinder.resolveRuntimeColorLevel(1_999_999L, fullMs)
+        )
+        assertEquals(
+            PowerDischargeMetricsViewBinder.RuntimeColorLevel.LOW,
+            PowerDischargeMetricsViewBinder.resolveRuntimeColorLevel(1_000_000L, fullMs)
+        )
+        assertEquals(
+            PowerDischargeMetricsViewBinder.RuntimeColorLevel.LOW,
+            PowerDischargeMetricsViewBinder.resolveRuntimeColorLevel(1L, fullMs)
+        )
+    }
 }

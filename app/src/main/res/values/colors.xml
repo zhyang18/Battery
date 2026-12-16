@@ -55,4 +55,9 @@
 
     <!-- 放电速度卡片续航进度条指示器色彩（浅色模式：同剩余续航文字颜色一致） -->
     <color name="power_remaining_progress_indicator">@color/text_primary_light</color>
+
+    <!-- 放电速度卡片剩余续航状态语义色彩（浅色模式：加深色调保证浅底高对比度） -->
+    <color name="power_remaining_status_high">#059669</color>
+    <color name="power_remaining_status_medium">#D97706</color>
+    <color name="power_remaining_status_low">#DC2626</color>
 </resources>

@@ -42,4 +42,9 @@
 
     <!-- 放电速度卡片续航进度条指示器色彩（深色模式：同上方文字颜色一致） -->
     <color name="power_remaining_progress_indicator">@color/text_primary_dark</color>
+
+    <!-- 放电速度卡片剩余续航状态语义色彩（深色模式：沿用高辨识状态色系） -->
+    <color name="power_remaining_status_high">#10B981</color>
+    <color name="power_remaining_status_medium">#F59E0B</color>
+    <color name="power_remaining_status_low">#EF4444</color>
 </resources>

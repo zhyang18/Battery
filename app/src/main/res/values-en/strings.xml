@@ -857,13 +857,13 @@
 
     <!-- Threshold Options Subtitles -->
     <string name="capacity_thresh_desc_10">Fast · Low span</string>
-    <string name="capacity_thresh_desc_15">Recommended · Balanced capture &amp; precision</string>
+    <string name="capacity_thresh_desc_15">Light span · Balanced capture &amp; basic convergence</string>
     <string name="capacity_thresh_desc_20">Balanced · Precision &amp; convergence</string>
     <string name="capacity_thresh_desc_25">Standard span</string>
     <string name="capacity_thresh_desc_30">High precision</string>
     <string name="capacity_thresh_desc_40">Deep learning</string>
     <string name="capacity_thresh_desc_50">Half cycle · High confidence</string>
-    <string name="capacity_thresh_desc_60">Large span</string>
+    <string name="capacity_thresh_desc_60">Recommended · Large span &amp; high accuracy</string>
     <string name="capacity_thresh_desc_70">Full span calibration</string>
     <string name="capacity_thresh_desc_80">Deep cycle · High accuracy</string>
     <string name="capacity_thresh_desc_90">Ultra deep cycle</string>
@@ -1017,8 +1017,8 @@
     <string name="capacity_count_picker_title">Set Sample Window Count</string>
     <string name="capacity_count_picker_hint">Only take newest qualified charging sessions to prevent stale data</string>
     <string name="capacity_count_desc_3">Fast tracking · Ideal for fresh cells or quick check</string>
-    <string name="capacity_count_desc_5">High sensitivity · Quickly tracks recent capacity &amp; health</string>
-    <string name="capacity_count_desc_10">Recommended · Robust &amp; recent</string>
+    <string name="capacity_count_desc_5">Recommended · High sensitivity &amp; recent health tracking</string>
+    <string name="capacity_count_desc_10">Balanced · Robust &amp; moderate recency</string>
     <string name="capacity_count_desc_15">Large sample · Smooths out charging fluctuations across scenes</string>
     <string name="capacity_count_desc_20">Long cycle · Covers multi-week charging cycles</string>
     <string name="capacity_count_desc_30">Monthly span · Comprehensively covers long-term habits</string>

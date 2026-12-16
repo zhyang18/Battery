@@ -1806,7 +1806,8 @@ class AppPowerUsageAdapter : RecyclerView.Adapter<RecyclerView.ViewHolder>() {
 
         PowerDischargeMetricsViewBinder.updateRemainingRuntimesOnly(
             binding = holder.binding,
-            tripleResult = updatedResult
+            tripleResult = updatedResult,
+            sevenDaysStats = cachedSevenDaysStats
         )
     }
 

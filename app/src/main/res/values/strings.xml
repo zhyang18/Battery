@@ -858,13 +858,13 @@
 
     <!-- 门限设置项副标题 -->
     <string name="capacity_thresh_desc_10">极速建模 · 容纳浅度充电</string>
-    <string name="capacity_thresh_desc_15">推荐 · 兼顾日常捕获率与统计收敛精度</string>
+    <string name="capacity_thresh_desc_15">浅度捕获 · 兼顾日常捕获率与基础收敛</string>
     <string name="capacity_thresh_desc_20">均衡模式 · 精度与收敛平衡</string>
     <string name="capacity_thresh_desc_25">常态充电跨度</string>
     <string name="capacity_thresh_desc_30">高精度 · 减少量化离散</string>
     <string name="capacity_thresh_desc_40">深度自学习</string>
     <string name="capacity_thresh_desc_50">半程以上 · 高置信度</string>
-    <string name="capacity_thresh_desc_60">大跨度充电验证</string>
+    <string name="capacity_thresh_desc_60">推荐 · 大跨度充电验证，精度高</string>
     <string name="capacity_thresh_desc_70">极限全量程校准</string>
     <string name="capacity_thresh_desc_80">深度充电 · 极高精度</string>
     <string name="capacity_thresh_desc_90">超深度充电循环</string>
@@ -1019,8 +1019,8 @@
     <string name="capacity_count_picker_title">设置自学习有效数据条数</string>
     <string name="capacity_count_picker_hint">仅采用时间最新的有效充电会话拟合容量模型，杜绝老旧数据干扰</string>
     <string name="capacity_count_desc_3">极速追踪 · 适合新电池或快速校验</string>
-    <string name="capacity_count_desc_5">高灵敏平滑 · 快速追踪近期健康度</string>
-    <string name="capacity_count_desc_10">推荐 · 兼顾稳健度与时效性</string>
+    <string name="capacity_count_desc_5">推荐 · 高灵敏平滑，快速追踪近期健康度</string>
+    <string name="capacity_count_desc_10">均衡平滑 · 兼顾稳健度与时效性</string>
     <string name="capacity_count_desc_15">大样本平滑 · 平衡充电多场景波动</string>
     <string name="capacity_count_desc_20">长周期平滑 · 涵盖数周内充电循环</string>
     <string name="capacity_count_desc_30">月度平滑 · 覆盖长期使用习惯</string>

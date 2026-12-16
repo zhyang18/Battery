@@ -76,4 +76,8 @@
     <color name="power_remaining_status_low_stroke">#3DDC2626</color>
     <color name="power_sleep_awake_accent">#D97706</color>
     <color name="power_sleep_deep_accent">#4F46E5</color>
+    <!-- 息屏时间构成子卡片实底分层背景色（浅色模式 Material You 色调容器） -->
+    <color name="power_sleep_card_screen_off_bg">#ECEFF4</color>
+    <color name="power_sleep_card_awake_bg">#FDF3E7</color>
+    <color name="power_sleep_card_deep_bg">#EFF1FE</color>
 </resources>

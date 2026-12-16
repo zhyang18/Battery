@@ -125,7 +125,7 @@
                 android:layout_height="wrap_content"
                 android:layout_marginEnd="2dp"
                 android:layout_weight="1"
-                app:cardBackgroundColor="#14888888"
+                app:cardBackgroundColor="@color/power_sleep_card_screen_off_bg"
                 app:cardCornerRadius="10dp"
                 app:cardElevation="0dp"
                 app:strokeWidth="0dp">
@@ -249,7 +249,7 @@
                 android:layout_marginStart="2dp"
                 android:layout_marginEnd="2dp"
                 android:layout_weight="1"
-                app:cardBackgroundColor="#14888888"
+                app:cardBackgroundColor="@color/power_sleep_card_awake_bg"
                 app:cardCornerRadius="10dp"
                 app:cardElevation="0dp"
                 app:strokeWidth="0dp">
@@ -380,7 +380,7 @@
                 android:layout_height="wrap_content"
                 android:layout_marginStart="2dp"
                 android:layout_weight="1"
-                app:cardBackgroundColor="#14888888"
+                app:cardBackgroundColor="@color/power_sleep_card_deep_bg"
                 app:cardCornerRadius="10dp"
                 app:cardElevation="0dp"
                 app:strokeWidth="0dp">

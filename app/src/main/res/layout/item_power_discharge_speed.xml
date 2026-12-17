@@ -114,7 +114,7 @@
                     tools:text="13h01m" />
             </LinearLayout>
 
-            <!-- 第三行：剩余续航与满电续航进度占比指示条 (高度 2dp) -->
+            <!-- 第三行：剩余续航与满电续航进度占比指示条 (高度 3dp) -->
             <com.google.android.material.progressindicator.LinearProgressIndicator
                 android:id="@+id/progress_screen_on_remaining"
                 android:layout_width="match_parent"
@@ -125,7 +125,7 @@
                 app:indicatorInset="0dp"
                 app:trackColor="@color/power_card_track_bg"
                 app:trackCornerRadius="2dp"
-                app:trackThickness="2dp"
+                app:trackThickness="3dp"
                 tools:progress="424" />
         </LinearLayout>
     </com.google.android.material.card.MaterialCardView>
@@ -234,7 +234,7 @@
                     tools:text="04d13h" />
             </LinearLayout>
 
-            <!-- 第三行：剩余续航与满电续航进度占比指示条 (高度 2dp) -->
+            <!-- 第三行：剩余续航与满电续航进度占比指示条 (高度 3dp) -->
             <com.google.android.material.progressindicator.LinearProgressIndicator
                 android:id="@+id/progress_screen_off_remaining"
                 android:layout_width="match_parent"
@@ -245,7 +245,7 @@
                 app:indicatorInset="0dp"
                 app:trackColor="@color/power_card_track_bg"
                 app:trackCornerRadius="2dp"
-                app:trackThickness="2dp"
+                app:trackThickness="3dp"
                 tools:progress="198" />
         </LinearLayout>
     </com.google.android.material.card.MaterialCardView>
@@ -353,7 +353,7 @@
                     tools:text="23h57m" />
             </LinearLayout>
 
-            <!-- 第三行：剩余续航与满电续航进度占比指示条 (高度 2dp) -->
+            <!-- 第三行：剩余续航与满电续航进度占比指示条 (高度 3dp) -->
             <com.google.android.material.progressindicator.LinearProgressIndicator
                 android:id="@+id/progress_global_remaining"
                 android:layout_width="match_parent"
@@ -364,7 +364,7 @@
                 app:indicatorInset="0dp"
                 app:trackColor="@color/power_card_track_bg"
                 app:trackCornerRadius="2dp"
-                app:trackThickness="2dp"
+                app:trackThickness="3dp"
                 tools:progress="414" />
         </LinearLayout>
     </com.google.android.material.card.MaterialCardView>

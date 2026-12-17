@@ -16,6 +16,7 @@
         <item name="android:textAllCaps">false</item>
         <item name="materialSwitchStyle">@style/Widget.Battery.MaterialSwitch</item>
         <item name="alertDialogTheme">@style/BatteryAlertDialogTheme</item>
+        <item name="swipeRefreshLayoutProgressSpinnerBackgroundColor">@color/swipe_refresh_bg</item>
     </style>
 
     <!-- 全局现代卡片对话框样式，自带居中系统级平滑弹出与收起缩放淡入淡出动画 -->

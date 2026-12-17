@@ -1,7 +1,9 @@
 package com.battery.analysis.ui
 
 import android.content.Context
+import android.graphics.Color
 import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
 import android.text.SpannableString
 import android.text.Spanned
 import android.text.style.AbsoluteSizeSpan
@@ -261,19 +263,383 @@ object PowerDischargeMetricsViewBinder {
                 fullMs = fullGlobalMs
             )
 
-            // 卡片点击事件监听
+            // 右侧预测基准与续航区点击事件监听（左侧实测区由 bindMeasuredMetrics 独立接管）
             if (onCardClick != null) {
-                cardScreenOnSpeed.setOnClickListener {
-                    onCardClick(cardScreenOnSpeed, BatteryEnergyCalculator.ROW_SCREEN_ON)
+                layoutPredictedScreenOn.setOnClickListener {
+                    onCardClick(layoutPredictedScreenOn, BatteryEnergyCalculator.ROW_SCREEN_ON)
                 }
-                cardScreenOffSpeed.setOnClickListener {
-                    onCardClick(cardScreenOffSpeed, BatteryEnergyCalculator.ROW_SCREEN_OFF)
+                layoutPredictedScreenOff.setOnClickListener {
+                    onCardClick(layoutPredictedScreenOff, BatteryEnergyCalculator.ROW_SCREEN_OFF)
                 }
-                cardGlobalSpeed.setOnClickListener {
-                    onCardClick(cardGlobalSpeed, BatteryEnergyCalculator.ROW_GLOBAL)
+                layoutPredictedGlobal.setOnClickListener {
+                    onCardClick(layoutPredictedGlobal, BatteryEnergyCalculator.ROW_GLOBAL)
                 }
             }
             return tripleResult
+        }
+    }
+
+    /**
+     * 计算亮屏与息屏的真实时长占比权重（总和为 100f），用于融合卡片顶部 3dp 双色构成条与图例展示。
+     * 严格遵循零假数据原则：当亮屏与息屏有效物理时长之和小于等于 0 时返回 null。
+     *
+     * @param screenOnDurationMs 亮屏累计物理时长（单位：毫秒）
+     * @param screenOffDurationMs 息屏累计物理时长（单位：毫秒）
+     * @return 成对的百分比权重 `(亮屏占比, 息屏占比)`；无有效数据时返回 null
+     */
+    fun calculateScreenCompositionWeights(
+        screenOnDurationMs: Long,
+        screenOffDurationMs: Long
+    ): Pair<Float, Float>? {
+        val safeOn = screenOnDurationMs.coerceAtLeast(0L)
+        val safeOff = screenOffDurationMs.coerceAtLeast(0L)
+        val total = safeOn + safeOff
+        if (total <= 0L) return null
+        val onPct = ((safeOn.toDouble() / total.toDouble()) * 100.0).toFloat().coerceIn(0f, 100f)
+        val offPct = (100f - onPct).coerceIn(0f, 100f)
+        return onPct to offPct
+    }
+
+    /**
+     * 将毫秒物理时长按紧凑规范格式化为卡片展示文本（天时 / 时分 / 分秒）。
+     *
+     * @param ms 物理持续时长毫秒值
+     * @param fallbackText 当毫秒值小于等于 0 时的备用展示文本
+     * @return 格式化后的紧凑时长文本（如 "01h23m"、"25m09s"、"04d10h"）
+     */
+    fun formatCompactCardDuration(ms: Long, fallbackText: String = ""): String {
+        if (ms <= 0L) {
+            return if (fallbackText.isNotBlank()) fallbackText else "00m00s"
+        }
+        val totalSec = ms / 1000L
+        val days = totalSec / 86400L
+        val hours = (totalSec % 86400L) / 3600L
+        val minutes = (totalSec % 3600L) / 60L
+        val seconds = totalSec % 60L
+        return when {
+            days > 0L -> String.format(Locale.US, "%02dd%02dh", days, hours)
+            hours > 0L -> String.format(Locale.US, "%02dh%02dm", hours, minutes)
+            else -> String.format(Locale.US, "%02dm%02ds", minutes, seconds)
+        }
+    }
+
+    /**
+     * 格式化实测功耗瓦数文本；低于有效阈值（0.05W）时如实返回 "--"，严禁补零或伪造数值。
+     *
+     * @param powerWatts 物理平均功耗（单位：W）
+     * @return 格式化后的功耗文本（如 "2.16W"），无效时返回 "--"
+     */
+    private fun formatMeasuredPowerWatts(powerWatts: Float): String {
+        return if (powerWatts >= 0.05f && powerWatts.isFinite()) {
+            String.format(Locale.getDefault(), "%.2fW", powerWatts)
+        } else {
+            "--"
+        }
+    }
+
+    /**
+     * 更新融合卡片顶部的亮屏/息屏双色图例与顶边内嵌 2dp 柔透发丝占比条。
+     * 无有效时长数据时隐藏双色分段并显示 "--"，绝不填充虚构比例。
+     *
+     * @param binding 融合卡片视图绑定对象 [ItemPowerDischargeSpeedBinding]
+     * @param screenOnDurationMs 亮屏累计物理时长（单位：毫秒）
+     * @param screenOffDurationMs 息屏累计物理时长（单位：毫秒）
+     */
+    private fun updateFusedCompositionHeader(
+        binding: ItemPowerDischargeSpeedBinding,
+        screenOnDurationMs: Long,
+        screenOffDurationMs: Long
+    ) {
+        val context = binding.root.context
+        val weights = calculateScreenCompositionWeights(screenOnDurationMs, screenOffDurationMs)
+        if (weights == null) {
+            binding.tvFusedLegendOn.text = context.getString(R.string.power_fused_legend_on, "--")
+            binding.tvFusedLegendOff.text = context.getString(R.string.power_fused_legend_off, "--")
+            if (binding.viewFusedBarOn.visibility != View.GONE) {
+                binding.viewFusedBarOn.visibility = View.GONE
+            }
+            if (binding.viewFusedBarOff.visibility != View.GONE) {
+                binding.viewFusedBarOff.visibility = View.GONE
+            }
+            return
+        }
+        val (onPct, offPct) = weights
+        binding.tvFusedLegendOn.text = context.getString(
+            R.string.power_fused_legend_on,
+            String.format(Locale.US, "%.1f%%", onPct)
+        )
+        binding.tvFusedLegendOff.text = context.getString(
+            R.string.power_fused_legend_off,
+            String.format(Locale.US, "%.1f%%", offPct)
+        )
+        updateSleepBarSegment(binding.viewFusedBarOn, onPct > 0f, onPct)
+        updateSleepBarSegment(binding.viewFusedBarOff, offPct > 0f, offPct)
+    }
+
+    /**
+     * 将本周期实测核心功耗数据（亮屏 / 息屏 / 全局的时长、功率、实测速率、能耗占比与顶部双色构成条）
+     * 绑定至融合卡片左侧实测区，并挂载行点击与能耗点击详情回调。
+     * 首页与历史快照详情页共用此统一绑定入口，确保双端视觉与口径完全一致。
+     *
+     * @param binding 融合卡片视图绑定对象 [ItemPowerDischargeSpeedBinding]
+     * @param overview 当前放电周期核心功耗概览数据实体 [PowerOverviewStats]，可为 null
+     * @param totalCapacityWh 用于计算实测速率与能耗占比的有效满充容量（单位：Wh），可为 null
+     * @param unit 当前电量显示单位 [PowerDisplayUnit]
+     * @param onEnergyRatioOverride 外部预先按快照真实掉电校准的亮屏耗电占比文本（可选）
+     * @param offEnergyRatioOverride 外部预先按快照真实掉电校准的息屏耗电占比文本（可选）
+     * @param globalEnergyRatioOverride 外部预先按快照真实掉电校准的全局耗电占比文本（可选）
+     * @param onMeasuredRowClick 左侧实测区域点击监听回调，参数为锚点视图与行分类标识
+     * @param onMeasuredEnergyClick 左侧能耗文本点击监听回调，参数为锚点视图与行分类标识
+     */
+    fun bindMeasuredMetrics(
+        binding: ItemPowerDischargeSpeedBinding,
+        overview: PowerOverviewStats?,
+        totalCapacityWh: Float?,
+        unit: PowerDisplayUnit = PowerDisplayUnit.WH,
+        onEnergyRatioOverride: String? = null,
+        offEnergyRatioOverride: String? = null,
+        globalEnergyRatioOverride: String? = null,
+        onMeasuredRowClick: ((anchorView: View, rowType: Int) -> Unit)? = null,
+        onMeasuredEnergyClick: ((anchorView: View, rowType: Int) -> Unit)? = null
+    ) {
+        val context = binding.root.context
+        val percentColor = ContextCompat.getColor(context, R.color.power_summary_percent_text)
+        val validCapWh = totalCapacityWh?.takeIf { it > 0f }
+
+        if (overview == null) {
+            updateFusedCompositionHeader(binding, 0L, 0L)
+            with(binding) {
+                tvMeasuredScreenOnTime.text = "--"
+                tvMeasuredScreenOffTime.text = "--"
+                tvMeasuredGlobalTime.text = "--"
+                tvMeasuredScreenOnSpeed.text = "--"
+                tvMeasuredScreenOffSpeed.text = "--"
+                tvMeasuredGlobalSpeed.text = "--"
+                tvMeasuredScreenOnPower.text = "--"
+                tvMeasuredScreenOffPower.text = "--"
+                tvMeasuredGlobalPower.text = "--"
+                tvMeasuredScreenOnEnergy.text = "--"
+                tvMeasuredScreenOffEnergy.text = "--"
+                tvMeasuredGlobalEnergy.text = "--"
+            }
+            return
+        }
+
+        val onDurMs = overview.screenOnDurationMs.coerceAtLeast(0L)
+        val offDurMs = overview.screenOffDurationMs.coerceAtLeast(0L)
+        val totalDurMs = overview.totalDurationMs.coerceAtLeast(0L)
+        updateFusedCompositionHeader(binding, onDurMs, offDurMs)
+
+        val onEnergyRatio = onEnergyRatioOverride ?: if (validCapWh != null) {
+            String.format(Locale.getDefault(), "%.1f%%", overview.screenOnEnergyWh / validCapWh * 100f)
+        } else "--%"
+        val offEnergyRatio = offEnergyRatioOverride ?: if (validCapWh != null) {
+            String.format(Locale.getDefault(), "%.1f%%", overview.screenOffEnergyWh / validCapWh * 100f)
+        } else "--%"
+        val globalEnergyRatio = globalEnergyRatioOverride ?: if (validCapWh != null) {
+            String.format(Locale.getDefault(), "%.1f%%", overview.totalEnergyWh / validCapWh * 100f)
+        } else "--%"
+
+        val (onSessionRate, _) = calculateSessionDischargeRate(
+            BatteryEnergyCalculator.ROW_SCREEN_ON, validCapWh, overview
+        )
+        val (offSessionRate, _) = calculateSessionDischargeRate(
+            BatteryEnergyCalculator.ROW_SCREEN_OFF, validCapWh, overview
+        )
+        val (globalSessionRate, _) = calculateSessionDischargeRate(
+            BatteryEnergyCalculator.ROW_GLOBAL, validCapWh, overview
+        )
+
+        val onEnergyText = BatteryEnergyCalculator.formatDisplayEnergy(overview.screenOnEnergyWh, unit)
+        val offEnergyText = BatteryEnergyCalculator.formatDisplayEnergy(overview.screenOffEnergyWh, unit)
+        val globalEnergyText = BatteryEnergyCalculator.formatDisplayEnergy(overview.totalEnergyWh, unit)
+
+        with(binding) {
+            tvMeasuredScreenOnTime.setUnitText(formatCompactCardDuration(onDurMs, overview.screenOnDurationText))
+            tvMeasuredScreenOnSpeed.setUnitText(formatDischargeRateSpannable(onSessionRate))
+            tvMeasuredScreenOnPower.setUnitText(formatMeasuredPowerWatts(overview.screenOnPowerWatts))
+            tvMeasuredScreenOnEnergy.setUnitText(
+                UnitSpanFormatter.formatValueWithSmallPercent(
+                    mainText = onEnergyText,
+                    percentText = onEnergyRatio,
+                    percentColor = percentColor
+                )
+            )
+
+            tvMeasuredScreenOffTime.setUnitText(formatCompactCardDuration(offDurMs, overview.screenOffDurationText))
+            tvMeasuredScreenOffSpeed.setUnitText(formatDischargeRateSpannable(offSessionRate))
+            tvMeasuredScreenOffPower.setUnitText(formatMeasuredPowerWatts(overview.screenOffPowerWatts))
+            tvMeasuredScreenOffEnergy.setUnitText(
+                UnitSpanFormatter.formatValueWithSmallPercent(
+                    mainText = offEnergyText,
+                    percentText = offEnergyRatio,
+                    percentColor = percentColor
+                )
+            )
+
+            tvMeasuredGlobalTime.setUnitText(formatCompactCardDuration(totalDurMs, overview.totalDurationText))
+            tvMeasuredGlobalSpeed.setUnitText(formatDischargeRateSpannable(globalSessionRate))
+            tvMeasuredGlobalPower.setUnitText(formatMeasuredPowerWatts(overview.avgPowerWatts))
+            tvMeasuredGlobalEnergy.setUnitText(
+                UnitSpanFormatter.formatValueWithSmallPercent(
+                    mainText = globalEnergyText,
+                    percentText = globalEnergyRatio,
+                    percentColor = percentColor
+                )
+            )
+
+            if (onMeasuredRowClick != null) {
+                layoutMeasuredScreenOn.setOnClickListener {
+                    onMeasuredRowClick(layoutMeasuredScreenOn, BatteryEnergyCalculator.ROW_SCREEN_ON)
+                }
+                layoutMeasuredScreenOff.setOnClickListener {
+                    onMeasuredRowClick(layoutMeasuredScreenOff, BatteryEnergyCalculator.ROW_SCREEN_OFF)
+                }
+                layoutMeasuredGlobal.setOnClickListener {
+                    onMeasuredRowClick(layoutMeasuredGlobal, BatteryEnergyCalculator.ROW_GLOBAL)
+                }
+            }
+            if (onMeasuredEnergyClick != null) {
+                tvMeasuredScreenOnEnergy.setOnClickListener {
+                    onMeasuredEnergyClick(tvMeasuredScreenOnEnergy, BatteryEnergyCalculator.ROW_SCREEN_ON)
+                }
+                tvMeasuredScreenOffEnergy.setOnClickListener {
+                    onMeasuredEnergyClick(tvMeasuredScreenOffEnergy, BatteryEnergyCalculator.ROW_SCREEN_OFF)
+                }
+                tvMeasuredGlobalEnergy.setOnClickListener {
+                    onMeasuredEnergyClick(tvMeasuredGlobalEnergy, BatteryEnergyCalculator.ROW_GLOBAL)
+                }
+            }
+        }
+    }
+
+    /**
+     * 响应时间轴游标滑动事件，高频轻量刷新融合卡片左侧实测区与顶部双色构成条。
+     *
+     * @param binding 融合卡片视图绑定对象 [ItemPowerDischargeSpeedBinding]
+     * @param subStats 阶段子区间累计统计快照对象 [com.battery.analysis.timeline.util.SubIntervalOverviewStats]
+     * @param totalCapacityWh 有效满充容量（单位：Wh），可为 null
+     * @param unit 当前电量显示单位 [PowerDisplayUnit]
+     * @param onEnergyRatioOverride 外部校准的亮屏耗电占比文本（可选）
+     * @param offEnergyRatioOverride 外部校准的息屏耗电占比文本（可选）
+     * @param globalEnergyRatioOverride 外部校准的全局耗电占比文本（可选）
+     */
+    fun updateCursorMeasuredMetrics(
+        binding: ItemPowerDischargeSpeedBinding,
+        subStats: com.battery.analysis.timeline.util.SubIntervalOverviewStats,
+        totalCapacityWh: Float?,
+        unit: PowerDisplayUnit = PowerDisplayUnit.WH,
+        onEnergyRatioOverride: String? = null,
+        offEnergyRatioOverride: String? = null,
+        globalEnergyRatioOverride: String? = null
+    ) {
+        val context = binding.root.context
+        val percentColor = ContextCompat.getColor(context, R.color.power_summary_percent_text)
+        val validCapWh = totalCapacityWh?.takeIf { it > 0f }
+
+        updateFusedCompositionHeader(binding, subStats.screenOnDurationMs, subStats.screenOffDurationMs)
+
+        val onEnergyRatio = onEnergyRatioOverride ?: if (validCapWh != null) {
+            String.format(Locale.getDefault(), "%.1f%%", subStats.screenOnEnergyWh / validCapWh * 100f)
+        } else "--%"
+        val offEnergyRatio = offEnergyRatioOverride ?: if (validCapWh != null) {
+            String.format(Locale.getDefault(), "%.1f%%", subStats.screenOffEnergyWh / validCapWh * 100f)
+        } else "--%"
+        val globalEnergyRatio = globalEnergyRatioOverride ?: if (validCapWh != null) {
+            String.format(Locale.getDefault(), "%.1f%%", subStats.totalEnergyWh / validCapWh * 100f)
+        } else "--%"
+
+        val onEnergyText = BatteryEnergyCalculator.formatDisplayEnergy(subStats.screenOnEnergyWh, unit)
+        val offEnergyText = BatteryEnergyCalculator.formatDisplayEnergy(subStats.screenOffEnergyWh, unit)
+        val globalEnergyText = BatteryEnergyCalculator.formatDisplayEnergy(subStats.totalEnergyWh, unit)
+
+        with(binding) {
+            tvMeasuredScreenOnTime.setUnitText(formatCompactCardDuration(subStats.screenOnDurationMs))
+            tvMeasuredScreenOnSpeed.setUnitText(formatDischargeRateSpannable(subStats.screenOnDischargeRate))
+            tvMeasuredScreenOnPower.setUnitText(formatMeasuredPowerWatts(subStats.screenOnPowerWatts))
+            tvMeasuredScreenOnEnergy.setUnitText(
+                UnitSpanFormatter.formatValueWithSmallPercent(
+                    mainText = onEnergyText,
+                    percentText = onEnergyRatio,
+                    percentColor = percentColor
+                )
+            )
+
+            tvMeasuredScreenOffTime.setUnitText(formatCompactCardDuration(subStats.screenOffDurationMs))
+            tvMeasuredScreenOffSpeed.setUnitText(formatDischargeRateSpannable(subStats.screenOffDischargeRate))
+            tvMeasuredScreenOffPower.setUnitText(formatMeasuredPowerWatts(subStats.screenOffPowerWatts))
+            tvMeasuredScreenOffEnergy.setUnitText(
+                UnitSpanFormatter.formatValueWithSmallPercent(
+                    mainText = offEnergyText,
+                    percentText = offEnergyRatio,
+                    percentColor = percentColor
+                )
+            )
+
+            tvMeasuredGlobalTime.setUnitText(formatCompactCardDuration(subStats.totalDurationMs))
+            tvMeasuredGlobalSpeed.setUnitText(formatDischargeRateSpannable(subStats.globalDischargeRate))
+            tvMeasuredGlobalPower.setUnitText(formatMeasuredPowerWatts(subStats.avgPowerWatts))
+            tvMeasuredGlobalEnergy.setUnitText(
+                UnitSpanFormatter.formatValueWithSmallPercent(
+                    mainText = globalEnergyText,
+                    percentText = globalEnergyRatio,
+                    percentColor = percentColor
+                )
+            )
+        }
+    }
+
+    /**
+     * 更新上滑吸顶 1 行极简摘要栏中的亮屏/息屏核心实测数据与全局剩余续航状态胶囊。
+     *
+     * @param tvOnTime 亮屏时长文本视图
+     * @param tvOnSpeed 亮屏实测速率文本视图
+     * @param tvOffTime 息屏时长文本视图
+     * @param tvOffSpeed 息屏实测速率文本视图
+     * @param tvGlobalRemaining 全局剩余续航状态胶囊文本视图
+     * @param onDurationMs 亮屏累计时长（毫秒）
+     * @param offDurationMs 息屏累计时长（毫秒）
+     * @param onDurationFallback 亮屏时长备用文本
+     * @param offDurationFallback 息屏时长备用文本
+     * @param onSessionRate 亮屏实测放电速率（%/h），可为 null
+     * @param offSessionRate 息屏实测放电速率（%/h），可为 null
+     * @param remainingGlobalMs 全局剩余预测续航（毫秒），可为 null
+     * @param fullGlobalMs 全局满电预测续航（毫秒），可为 null
+     */
+    fun bindStickySummaryBar(
+        tvOnTime: TextView,
+        tvOnSpeed: TextView,
+        tvOffTime: TextView,
+        tvOffSpeed: TextView,
+        tvGlobalRemaining: TextView,
+        onDurationMs: Long,
+        offDurationMs: Long,
+        onDurationFallback: String = "",
+        offDurationFallback: String = "",
+        onSessionRate: Float?,
+        offSessionRate: Float?,
+        remainingGlobalMs: Long?,
+        fullGlobalMs: Long?
+    ) {
+        val context = tvGlobalRemaining.context
+        tvOnTime.setUnitText(formatCompactCardDuration(onDurationMs, onDurationFallback))
+        tvOnSpeed.setUnitText(formatDischargeRateSpannable(onSessionRate))
+        tvOffTime.setUnitText(formatCompactCardDuration(offDurationMs, offDurationFallback))
+        tvOffSpeed.setUnitText(formatDischargeRateSpannable(offSessionRate))
+
+        val remText = formatRemainingDurationOnly(remainingGlobalMs)
+        tvGlobalRemaining.setUnitText(context.getString(R.string.power_sticky_remaining_format, remText))
+
+        val level = resolveRuntimeColorLevel(remainingGlobalMs, fullGlobalMs)
+        val statusColor = resolveRuntimeStatusColor(context, level)
+        tvGlobalRemaining.setTextColor(statusColor)
+
+        val density = context.resources.displayMetrics.density
+        val alphaBg = Color.argb(34, Color.red(statusColor), Color.green(statusColor), Color.blue(statusColor))
+        tvGlobalRemaining.background = GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            setColor(alphaBg)
+            cornerRadius = 6f * density
         }
     }
 
@@ -378,7 +744,7 @@ object PowerDischargeMetricsViewBinder {
 
     /**
      * 将息屏、唤醒与深度睡眠三状态指标卡片数据绑定至对应的视图组件并配置点击回调。
-     * 支持自适应根据传入的电量单位 [unit] 智能调整第二行（时长与主指标）与第三行（对照副指标与功率）的主次排版，
+     * 每列采用 2 行极简排版（第一行：占比 + 时长；第二行：功耗 + 当前所选单位能耗），
      * 并确保右侧数值与单位严格靠右对齐。
      *
      * @param binding 息屏细分状态布局绑定对象 [ItemPowerSleepAwakeMetricsBinding]
@@ -399,19 +765,16 @@ object PowerDischargeMetricsViewBinder {
                 tvScreenOffPercent.text = "--"
                 tvScreenOffDuration.text = noRecordText
                 tvScreenOffEnergy.text = "--"
-                tvScreenOffCompare.text = "--"
                 tvScreenOffPower.text = "--"
 
                 tvAwakePercent.text = "--"
                 tvAwakeDuration.text = noRecordText
                 tvAwakeEnergy.text = "--"
-                tvAwakeCompare.text = "--"
                 tvAwakePower.text = "--"
 
                 tvSleepPercent.text = "--"
                 tvSleepDuration.text = noRecordText
                 tvSleepEnergy.text = "--"
-                tvSleepCompare.text = "--"
                 tvSleepPower.text = "--"
                 updateSleepCompositionHeader(
                     binding = binding,
@@ -451,7 +814,6 @@ object PowerDischargeMetricsViewBinder {
                 tvScreenOffPercent.text = "--"
                 tvScreenOffDuration.text = noRecordText
                 tvScreenOffEnergy.text = "--"
-                tvScreenOffCompare.text = "--"
                 tvScreenOffPower.text = "--"
             } else {
                 val offPercent = if (overview.screenOffPercent > 0f) {
@@ -486,24 +848,14 @@ object PowerDischargeMetricsViewBinder {
                 }
 
                 tvScreenOffDuration.text = durText
+                tvScreenOffPower.setUnitText(offPowerText)
 
                 if (isMahUnit) {
                     val mahSubtitle = if (offDrainMah > 0f) String.format(Locale.US, "%.1fmAh", offDrainMah) else "--"
                     tvScreenOffEnergy.setUnitText(mahSubtitle)
-                    tvScreenOffCompare.setUnitText(String.format(Locale.US, "%.3fWh", overview.screenOffEnergyWh))
-                    tvScreenOffPower.setUnitText(offPowerText)
                 } else {
                     val energyText = String.format(Locale.US, "%.3fWh", overview.screenOffEnergyWh)
                     tvScreenOffEnergy.setUnitText(energyText)
-                    val mahStr = if (offDrainMah > 0f) {
-                        String.format(Locale.US, "%.1fmAh", offDrainMah)
-                    } else if (overview.screenOffDurationMs > 0L) {
-                        "0.0mAh"
-                    } else {
-                        "--"
-                    }
-                    tvScreenOffCompare.setUnitText(mahStr)
-                    tvScreenOffPower.setUnitText(offPowerText)
                 }
             }
 
@@ -513,20 +865,12 @@ object PowerDischargeMetricsViewBinder {
                     // 放电周期内经历过息屏，但唤醒时长与能耗均为 0（处于 100% 纯深度睡眠挂起状态）
                     tvAwakePercent.setUnitText("0.0%")
                     tvAwakeDuration.text = "00s"
-                    if (isMahUnit) {
-                        tvAwakeEnergy.setUnitText("0.0mAh")
-                        tvAwakeCompare.setUnitText("0.000Wh")
-                        tvAwakePower.setUnitText("0.00W")
-                    } else {
-                        tvAwakeEnergy.setUnitText("0.000Wh")
-                        tvAwakeCompare.setUnitText("0.0mAh")
-                        tvAwakePower.setUnitText("0.00W")
-                    }
+                    tvAwakePower.setUnitText("0.00W")
+                    tvAwakeEnergy.setUnitText(if (isMahUnit) "0.0mAh" else "0.000Wh")
                 } else {
                     tvAwakePercent.text = "--"
                     tvAwakeDuration.text = noRecordText
                     tvAwakeEnergy.text = "--"
-                    tvAwakeCompare.text = "--"
                     tvAwakePower.text = "--"
                 }
             } else {
@@ -567,6 +911,7 @@ object PowerDischargeMetricsViewBinder {
                 }
 
                 tvAwakeDuration.text = durText
+                tvAwakePower.setUnitText(awakePowerText)
 
                 if (isMahUnit) {
                     val awakeMahSubtitle = if (overview.isScreenOffDecomposedAvailable && awakeDrainMah >= 0.1f) {
@@ -579,18 +924,6 @@ object PowerDischargeMetricsViewBinder {
                         "--"
                     }
                     tvAwakeEnergy.setUnitText(awakeMahSubtitle)
-
-                    val energyDisplay = if (overview.isScreenOffDecomposedAvailable && overview.screenOffAwakeEnergyWh >= 0.001f) {
-                        String.format(Locale.US, "%.3fWh", overview.screenOffAwakeEnergyWh)
-                    } else if (overview.isScreenOffDecomposedAvailable && overview.screenOffAwakeEnergyWh > 0f) {
-                        "<0.001Wh"
-                    } else if (overview.screenOffAwakeDurationMs > 0L) {
-                        "0.000Wh"
-                    } else {
-                        "--"
-                    }
-                    tvAwakeCompare.setUnitText(energyDisplay)
-                    tvAwakePower.setUnitText(awakePowerText)
                 } else {
                     val energyText = if (overview.isScreenOffDecomposedAvailable && overview.screenOffAwakeEnergyWh >= 0.001f) {
                         String.format(Locale.US, "%.3fWh", overview.screenOffAwakeEnergyWh)
@@ -602,16 +935,6 @@ object PowerDischargeMetricsViewBinder {
                         "--"
                     }
                     tvAwakeEnergy.setUnitText(energyText)
-
-                    val mahText = if (awakeDrainMah >= 0.1f) {
-                        String.format(Locale.US, "%.1fmAh", awakeDrainMah)
-                    } else if (overview.screenOffAwakeDurationMs > 0L) {
-                        "0.0mAh"
-                    } else {
-                        "--"
-                    }
-                    tvAwakeCompare.setUnitText(mahText)
-                    tvAwakePower.setUnitText(awakePowerText)
                 }
             }
 
@@ -621,20 +944,12 @@ object PowerDischargeMetricsViewBinder {
                     // 放电周期内经历过息屏，但深度睡眠时长为 0（息屏期间 CPU 全程被持有唤醒锁活跃工作）
                     tvSleepPercent.setUnitText("0.0%")
                     tvSleepDuration.text = "00s"
-                    if (isMahUnit) {
-                        tvSleepEnergy.setUnitText("0.0mAh")
-                        tvSleepCompare.setUnitText("0.000Wh")
-                        tvSleepPower.setUnitText("0.00W")
-                    } else {
-                        tvSleepEnergy.setUnitText("0.000Wh")
-                        tvSleepCompare.setUnitText("0.0mAh")
-                        tvSleepPower.setUnitText("0.00W")
-                    }
+                    tvSleepPower.setUnitText("0.00W")
+                    tvSleepEnergy.setUnitText(if (isMahUnit) "0.0mAh" else "0.000Wh")
                 } else {
                     tvSleepPercent.text = "--"
                     tvSleepDuration.text = noRecordText
                     tvSleepEnergy.text = "--"
-                    tvSleepCompare.text = "--"
                     tvSleepPower.text = "--"
                 }
             } else {
@@ -671,6 +986,7 @@ object PowerDischargeMetricsViewBinder {
                 }
 
                 tvSleepDuration.text = durText
+                tvSleepPower.setUnitText(sleepPowerText)
 
                 if (isMahUnit) {
                     val sleepMahSubtitle = if (overview.isScreenOffDecomposedAvailable && sleepDrainMah >= 0.1f) {
@@ -683,14 +999,6 @@ object PowerDischargeMetricsViewBinder {
                         "--"
                     }
                     tvSleepEnergy.setUnitText(sleepMahSubtitle)
-
-                    val energyDisplay = if (overview.isScreenOffDecomposedAvailable && overview.screenOffDeepSleepEnergyWh > 0f) {
-                        String.format(Locale.US, "%.3fWh", overview.screenOffDeepSleepEnergyWh)
-                    } else {
-                        "--"
-                    }
-                    tvSleepCompare.setUnitText(energyDisplay)
-                    tvSleepPower.setUnitText(sleepPowerText)
                 } else {
                     val energyText = if (overview.isScreenOffDecomposedAvailable && overview.screenOffDeepSleepEnergyWh > 0f) {
                         String.format(Locale.US, "%.3fWh", overview.screenOffDeepSleepEnergyWh)
@@ -698,16 +1006,6 @@ object PowerDischargeMetricsViewBinder {
                         "--"
                     }
                     tvSleepEnergy.setUnitText(energyText)
-
-                    val mahText = if (sleepDrainMah > 0f) {
-                        String.format(Locale.US, "%.1fmAh", sleepDrainMah)
-                    } else if (overview.screenOffDeepSleepDurationMs > 0L) {
-                        "0.0mAh"
-                    } else {
-                        "--"
-                    }
-                    tvSleepCompare.setUnitText(mahText)
-                    tvSleepPower.setUnitText(sleepPowerText)
                 }
             }
 
@@ -1407,7 +1705,7 @@ object PowerDischargeMetricsViewBinder {
     }
 
     /**
-     * 刷新待机细化指标卡片顶部的「息屏时间构成」标题、唤醒/深睡双色图例与 3dp 双色占比条。
+     * 刷新待机细化指标卡片顶部的「息屏时间构成」标题、唤醒/深睡双色图例与三合一卡片顶边内嵌 2dp 柔透发丝占比条。
      * 无有效分解数据时隐藏彩色填充段并显示 "--"，绝不填充假比例。
      *
      * @param binding 待机细化指标视图绑定对象 [ItemPowerSleepAwakeMetricsBinding]
@@ -1498,7 +1796,7 @@ object PowerDischargeMetricsViewBinder {
     /**
      * 响应时间轴游标滑动事件，以极轻量无重排方式高频局部刷新放电速度与息屏睡眠卡片。
      * 仅执行文本级直接更新，不重新调用布局度量，零 GC、零测量抖动。
-     * 支持根据当前所选电量单位（Wh 或 mAh）自适应切换息屏、唤醒与深度睡眠卡片的副指标与功率排版，
+     * 支持根据当前所选电量单位（Wh 或 mAh）自适应刷新息屏、唤醒与深度睡眠三列 2 行极简卡片的功耗与能耗，
      * 且右侧各项指标严格靠右对齐。
      *
      * @param speedBinding 放电速度布局绑定对象 [ItemPowerDischargeSpeedBinding]
@@ -1536,7 +1834,6 @@ object PowerDischargeMetricsViewBinder {
                 tvScreenOffPercent.text = "--"
                 tvScreenOffDuration.text = noRecordText
                 tvScreenOffEnergy.text = "--"
-                tvScreenOffCompare.text = "--"
                 tvScreenOffPower.text = "--"
             } else {
                 tvScreenOffPercent.setUnitText(if (subStats.screenOffPercent > 0f) {
@@ -1546,19 +1843,14 @@ object PowerDischargeMetricsViewBinder {
                 val durText = formatSleepAwakeCardDuration(subStats.screenOffDurationMs)
                 val energyText = String.format(Locale.US, "%.3fWh", subStats.screenOffEnergyWh)
                 val offPowerText = formatCardPowerWatts(subStats.screenOffPowerWatts) ?: "--"
-                val mahStr = String.format(Locale.US, "%.1fmAh", subStats.screenOffDrainMah)
 
                 tvScreenOffDuration.text = durText
+                tvScreenOffPower.setUnitText(offPowerText)
                 if (isMahUnit) {
                     val mahSubtitle = if (subStats.screenOffDrainMah > 0f) String.format(Locale.US, "%.1fmAh", subStats.screenOffDrainMah) else "--"
-                    val energyDisplay = String.format(Locale.US, "%.3fWh", subStats.screenOffEnergyWh)
                     tvScreenOffEnergy.setUnitText(mahSubtitle)
-                    tvScreenOffCompare.setUnitText(energyDisplay)
-                    tvScreenOffPower.setUnitText(offPowerText)
                 } else {
                     tvScreenOffEnergy.setUnitText(energyText)
-                    tvScreenOffCompare.setUnitText(mahStr)
-                    tvScreenOffPower.setUnitText(offPowerText)
                 }
             }
 
@@ -1567,20 +1859,12 @@ object PowerDischargeMetricsViewBinder {
                 if (subStats.screenOffDurationMs > 0L) {
                     tvAwakePercent.setUnitText("0.0%")
                     tvAwakeDuration.text = "00s"
-                    if (isMahUnit) {
-                        tvAwakeEnergy.setUnitText("0.0mAh")
-                        tvAwakeCompare.setUnitText("0.000Wh")
-                        tvAwakePower.setUnitText("0.00W")
-                    } else {
-                        tvAwakeEnergy.setUnitText("0.000Wh")
-                        tvAwakeCompare.setUnitText("0.0mAh")
-                        tvAwakePower.setUnitText("0.00W")
-                    }
+                    tvAwakePower.setUnitText("0.00W")
+                    tvAwakeEnergy.setUnitText(if (isMahUnit) "0.0mAh" else "0.000Wh")
                 } else {
                     tvAwakePercent.text = "--"
                     tvAwakeDuration.text = noRecordText
                     tvAwakeEnergy.text = "--"
-                    tvAwakeCompare.text = "--"
                     tvAwakePower.text = "--"
                 }
             } else {
@@ -1601,9 +1885,9 @@ object PowerDischargeMetricsViewBinder {
                 } else "0.000Wh"
 
                 val awakePowerText = formatCardPowerWatts(subStats.screenOffAwakePowerWatts) ?: "--"
-                val mahStr = String.format(Locale.US, "%.1fmAh", subStats.screenOffAwakeDrainMah)
 
                 tvAwakeDuration.text = durText
+                tvAwakePower.setUnitText(awakePowerText)
 
                 if (isMahUnit) {
                     val awakeMahSubtitle = if (subStats.isScreenOffDecomposedAvailable && subStats.screenOffAwakeDrainMah >= 0.1f) {
@@ -1613,21 +1897,9 @@ object PowerDischargeMetricsViewBinder {
                     } else if (subStats.screenOffAwakeDurationMs > 0L) {
                         "0.0mAh"
                     } else "--"
-                    val energyDisplay = if (subStats.isScreenOffDecomposedAvailable && subStats.screenOffAwakeEnergyWh >= 0.001f) {
-                        String.format(Locale.US, "%.3fWh", subStats.screenOffAwakeEnergyWh)
-                    } else if (subStats.isScreenOffDecomposedAvailable && subStats.screenOffAwakeEnergyWh > 0f) {
-                        "<0.001Wh"
-                    } else if (subStats.screenOffAwakeDurationMs > 0L) {
-                        "0.000Wh"
-                    } else "--"
-
                     tvAwakeEnergy.setUnitText(awakeMahSubtitle)
-                    tvAwakeCompare.setUnitText(energyDisplay)
-                    tvAwakePower.setUnitText(awakePowerText)
                 } else {
                     tvAwakeEnergy.setUnitText(energyText)
-                    tvAwakeCompare.setUnitText(mahStr)
-                    tvAwakePower.setUnitText(awakePowerText)
                 }
             }
 
@@ -1636,20 +1908,12 @@ object PowerDischargeMetricsViewBinder {
                 if (subStats.screenOffDurationMs > 0L) {
                     tvSleepPercent.setUnitText("0.0%")
                     tvSleepDuration.text = "00s"
-                    if (isMahUnit) {
-                        tvSleepEnergy.setUnitText("0.0mAh")
-                        tvSleepCompare.setUnitText("0.000Wh")
-                        tvSleepPower.setUnitText("0.00W")
-                    } else {
-                        tvSleepEnergy.setUnitText("0.000Wh")
-                        tvSleepCompare.setUnitText("0.0mAh")
-                        tvSleepPower.setUnitText("0.00W")
-                    }
+                    tvSleepPower.setUnitText("0.00W")
+                    tvSleepEnergy.setUnitText(if (isMahUnit) "0.0mAh" else "0.000Wh")
                 } else {
                     tvSleepPercent.text = "--"
                     tvSleepDuration.text = noRecordText
                     tvSleepEnergy.text = "--"
-                    tvSleepCompare.text = "--"
                     tvSleepPower.text = "--"
                 }
             } else {
@@ -1664,9 +1928,9 @@ object PowerDischargeMetricsViewBinder {
                 } else "--"
 
                 val sleepPowerText = formatCardPowerWatts(subStats.screenOffDeepSleepPowerWatts) ?: "--"
-                val mahStr = String.format(Locale.US, "%.1fmAh", subStats.screenOffDeepSleepDrainMah)
 
                 tvSleepDuration.text = durText
+                tvSleepPower.setUnitText(sleepPowerText)
 
                 if (isMahUnit) {
                     val sleepMahSubtitle = if (subStats.isScreenOffDecomposedAvailable && subStats.screenOffDeepSleepDrainMah >= 0.1f) {
@@ -1676,17 +1940,9 @@ object PowerDischargeMetricsViewBinder {
                     } else if (subStats.screenOffDeepSleepDurationMs > 0L) {
                         "0.0mAh"
                     } else "--"
-                    val energyDisplay = if (subStats.isScreenOffDecomposedAvailable && subStats.screenOffDeepSleepEnergyWh > 0f) {
-                        String.format(Locale.US, "%.3fWh", subStats.screenOffDeepSleepEnergyWh)
-                    } else "--"
-
                     tvSleepEnergy.setUnitText(sleepMahSubtitle)
-                    tvSleepCompare.setUnitText(energyDisplay)
-                    tvSleepPower.setUnitText(sleepPowerText)
                 } else {
                     tvSleepEnergy.setUnitText(energyText)
-                    tvSleepCompare.setUnitText(mahStr)
-                    tvSleepPower.setUnitText(sleepPowerText)
                 }
             }
         }

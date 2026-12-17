@@ -17,6 +17,7 @@
         <item name="android:textColorPrimary">@color/text_primary_dark</item>
         <item name="android:textColorSecondary">@color/text_secondary_dark</item>
         <item name="alertDialogTheme">@style/AmoledAlertDialogTheme</item>
+        <item name="swipeRefreshLayoutProgressSpinnerBackgroundColor">@color/swipe_refresh_bg</item>
     </style>
 
     <style name="AmoledAlertDialogTheme" parent="Theme.Material3.DayNight.Dialog.Alert">

@@ -46,6 +46,10 @@
     <string name="power_metric_deep_sleep_short">Deep</string>
     <string name="power_sleep_composition_title">Screen-off (%1$s)</string>
     <string name="power_sleep_composition_empty">Screen-off breakdown</string>
+    <string name="power_fused_legend_hint">Left: Measured · Right: Predicted</string>
+    <string name="power_fused_legend_on">On %1$s</string>
+    <string name="power_fused_legend_off">Off %1$s</string>
+    <string name="power_sticky_remaining_format">Left %1$s</string>
     <string name="power_metric_no_record">No Record</string>
     <string name="power_discharge_full_label">Full</string>
     <string name="power_discharge_remaining_label">Remaining</string>

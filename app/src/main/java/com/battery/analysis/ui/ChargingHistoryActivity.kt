@@ -23,6 +23,7 @@ import com.battery.analysis.databinding.ActivityChargingHistoryBinding
 import com.battery.analysis.db.ChargingHistoryDbHelper
 import com.battery.analysis.model.ChargingHistoryRecord
 import com.battery.analysis.model.ChargingHistorySummary
+import com.battery.analysis.ui.view.applyThemeStyle
 import com.battery.analysis.util.setUnitText
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -244,7 +245,7 @@ class ChargingHistoryActivity : AppCompatActivity() {
         binding.layoutSelectAll.setOnLongClickListener(selectAllLongClickListener)
 
         // 5. 下拉刷新
-        binding.swipeRefresh.setColorSchemeResources(R.color.nav_item_selected)
+        binding.swipeRefresh.applyThemeStyle()
         binding.swipeRefresh.setOnRefreshListener {
             loadHistoryList(isPullToRefresh = true)
         }

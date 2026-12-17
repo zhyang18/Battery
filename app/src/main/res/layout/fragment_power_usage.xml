@@ -6,7 +6,7 @@
     android:layout_width="match_parent"
     android:layout_height="match_parent">
 
-    <!-- 原生可折叠顶部 AppBar：承载标题栏与功耗卡片联动效果 -->
+    <!-- 原生可折叠顶部 AppBar：承载标题栏联动折叠效果 -->
     <com.google.android.material.appbar.AppBarLayout
         android:id="@+id/appbar_power"
         android:layout_width="match_parent"
@@ -171,426 +171,156 @@
             </LinearLayout>
 
         </com.google.android.material.appbar.CollapsingToolbarLayout>
+    </com.google.android.material.appbar.AppBarLayout>
 
-        <!-- 唯一的全局核心功耗指标卡片：移至 AppBarLayout 直接子节点，无 scrollFlags 实现折叠常驻吸顶 -->
+    <!-- 主内容滚动容器 + 上滑自动显隐的 1 行吸顶极简摘要悬浮栏（零 AppBar 抖动） -->
+    <FrameLayout
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        app:layout_behavior="@string/appbar_scrolling_view_behavior">
+
+        <androidx.swiperefreshlayout.widget.SwipeRefreshLayout
+            android:id="@+id/swipe_refresh_layout"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent">
+
+            <androidx.recyclerview.widget.RecyclerView
+                android:id="@+id/recycler_app_usage"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent"
+                android:clipToPadding="false"
+                android:paddingStart="10dp"
+                android:paddingEnd="10dp"
+                android:paddingBottom="10dp" />
+        </androidx.swiperefreshlayout.widget.SwipeRefreshLayout>
+
+        <!-- 上滑后自动浮现的 1 行吸顶极简摘要条（亮屏实测 | 息屏实测 | 全局剩余续航，轻触一键回顶展开） -->
         <com.google.android.material.card.MaterialCardView
-            android:id="@+id/card_power_metrics"
+            android:id="@+id/card_sticky_power_summary"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginStart="10dp"
-            android:layout_marginEnd="10dp"
-            android:layout_marginTop="2dp"
-            android:layout_marginBottom="2dp"
+            android:layout_gravity="top"
+            android:layout_marginHorizontal="10dp"
+            android:layout_marginTop="3dp"
+            android:clickable="true"
+            android:focusable="true"
+            android:foreground="?attr/selectableItemBackground"
             android:visibility="gone"
-            app:cardBackgroundColor="#14888888"
-            app:cardCornerRadius="14dp"
-            app:cardElevation="0dp"
-            app:strokeWidth="0dp"
+            app:cardBackgroundColor="@color/power_sticky_bar_bg"
+            app:cardCornerRadius="12dp"
+            app:cardElevation="3dp"
+            app:strokeColor="@color/power_sticky_bar_stroke"
+            app:strokeWidth="1dp"
             tools:visibility="visible">
 
             <LinearLayout
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:orientation="vertical"
-                android:paddingStart="9dp"
-                android:paddingTop="6dp"
-                android:paddingEnd="9dp"
-                android:paddingBottom="6dp">
+                android:gravity="center_vertical"
+                android:orientation="horizontal"
+                android:paddingHorizontal="9dp"
+                android:paddingVertical="6dp">
 
-                <!-- 第一行：亮屏数据（1:1:1 三等分栅格，时长占比微条 / 功耗+速率 / 左对齐能耗） -->
-                <LinearLayout
-                    android:id="@+id/layout_metric_screen_on_row"
-                    android:layout_width="match_parent"
+                <!-- 亮屏实测速览 -->
+                <ImageView
+                    android:layout_width="15dp"
+                    android:layout_height="15dp"
+                    android:layout_marginEnd="4dp"
+                    android:background="@drawable/bg_power_fused_icon_on"
+                    android:contentDescription="@string/power_header_screen_on"
+                    android:padding="2.5dp"
+                    android:src="@drawable/ic_power_screen_on"
+                    app:tint="@color/power_fused_card_on_accent" />
+
+                <TextView
+                    android:id="@+id/tv_sticky_on_time"
+                    android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:background="?attr/selectableItemBackground"
-                    android:baselineAligned="false"
-                    android:clickable="true"
-                    android:focusable="true"
-                    android:gravity="center_vertical"
-                    android:orientation="horizontal"
-                    android:paddingTop="1dp"
-                    android:paddingBottom="1dp">
+                    android:fontFeatureSettings="tnum"
+                    android:letterSpacing="-0.01"
+                    android:singleLine="true"
+                    android:textColor="?android:attr/textColorPrimary"
+                    android:textSize="10.5sp"
+                    android:textStyle="bold"
+                    tools:text="01h23m" />
 
-                    <!-- 左框：亮屏圆形图标徽章与时长占比进度微条（等比 1/3） -->
-                    <LinearLayout
-                        android:layout_width="0dp"
-                        android:layout_height="wrap_content"
-                        android:layout_marginEnd="3dp"
-                        android:layout_weight="1"
-                        android:gravity="center_vertical"
-                        android:orientation="horizontal">
-
-                        <ImageView
-                            android:id="@+id/iv_icon_screen_on"
-                            android:layout_width="19dp"
-                            android:layout_height="19dp"
-                            android:layout_marginEnd="4dp"
-                            android:background="@drawable/bg_power_summary_icon_on"
-                            android:contentDescription="@string/power_header_screen_on"
-                            android:padding="3.5dp"
-                            android:src="@drawable/ic_power_screen_on" />
-
-                        <LinearLayout
-                            android:layout_width="0dp"
-                            android:layout_height="wrap_content"
-                            android:layout_weight="1"
-                            android:orientation="vertical">
-
-                            <TextView
-                                android:id="@+id/tv_metric_screen_on_time"
-                                android:layout_width="match_parent"
-                                android:layout_height="wrap_content"
-                                android:ellipsize="end"
-                                android:fontFeatureSettings="tnum"
-                                android:gravity="start|center_vertical"
-                                android:letterSpacing="-0.02"
-                                android:singleLine="true"
-                                android:textColor="?android:attr/textColorPrimary"
-                                android:textSize="11.5sp"
-                                android:textStyle="bold"
-                                tools:text="02h27m (69.8%)" />
-
-                            <com.google.android.material.progressindicator.LinearProgressIndicator
-                                android:id="@+id/progress_metric_screen_on_ratio"
-                                android:layout_width="match_parent"
-                                android:layout_height="wrap_content"
-                                android:layout_marginTop="2dp"
-                                android:max="1000"
-                                app:indicatorColor="@color/power_summary_on_bar"
-                                app:indicatorInset="0dp"
-                                app:trackColor="@color/power_card_track_bg"
-                                app:trackCornerRadius="1dp"
-                                app:trackThickness="2dp"
-                                tools:progress="698" />
-                        </LinearLayout>
-                    </LinearLayout>
-
-                    <!-- 中框：功耗与放电速度（等比 1/3，两端对齐） -->
-                    <LinearLayout
-                        android:layout_width="0dp"
-                        android:layout_height="wrap_content"
-                        android:layout_marginStart="3dp"
-                        android:layout_marginEnd="3dp"
-                        android:layout_weight="1"
-                        android:gravity="center_vertical"
-                        android:orientation="horizontal"
-                        android:paddingStart="3dp"
-                        android:paddingEnd="3dp">
-
-                        <TextView
-                            android:id="@+id/tv_metric_screen_on_power"
-                            android:layout_width="0dp"
-                            android:layout_height="wrap_content"
-                            android:layout_weight="1"
-                            android:ellipsize="end"
-                            android:fontFeatureSettings="tnum"
-                            android:gravity="start|center_vertical"
-                            android:letterSpacing="-0.02"
-                            android:singleLine="true"
-                            android:textColor="?android:attr/textColorPrimary"
-                            android:textSize="11.5sp"
-                            android:textStyle="bold"
-                            tools:text="1.79W" />
-
-                        <TextView
-                            android:id="@+id/tv_metric_screen_on_speed"
-                            android:layout_width="0dp"
-                            android:layout_height="wrap_content"
-                            android:layout_weight="1"
-                            android:ellipsize="end"
-                            android:fontFeatureSettings="tnum"
-                            android:gravity="end|center_vertical"
-                            android:letterSpacing="-0.02"
-                            android:singleLine="true"
-                            android:textColor="?android:attr/textColorPrimary"
-                            android:textSize="11.5sp"
-                            android:textStyle="bold"
-                            tools:text="7.1%/h" />
-                    </LinearLayout>
-
-                    <!-- 右框：能量占比（等比 1/3，左对齐并右移 20dp） -->
-                    <TextView
-                        android:id="@+id/tv_metric_screen_on_energy"
-                        android:layout_width="0dp"
-                        android:layout_height="wrap_content"
-                        android:layout_marginStart="3dp"
-                        android:layout_weight="1"
-                        android:background="?attr/selectableItemBackground"
-                        android:ellipsize="end"
-                        android:fontFeatureSettings="tnum"
-                        android:gravity="start|center_vertical"
-                        android:letterSpacing="-0.02"
-                        android:paddingStart="20dp"
-                        android:singleLine="true"
-                        android:textColor="?android:attr/textColorPrimary"
-                        android:textSize="11.5sp"
-                        android:textStyle="bold"
-                        tools:text="4.391Wh (17.3%)" />
-                </LinearLayout>
-
-                <!-- 第二行：息屏数据（1:1:1 三等分栅格，时长占比微条 / 功耗+速率 / 左对齐能耗） -->
-                <LinearLayout
-                    android:id="@+id/layout_metric_screen_off_row"
-                    android:layout_width="match_parent"
+                <TextView
+                    android:id="@+id/tv_sticky_on_speed"
+                    android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:layout_marginTop="5dp"
-                    android:background="?attr/selectableItemBackground"
-                    android:baselineAligned="false"
-                    android:clickable="true"
-                    android:focusable="true"
-                    android:gravity="center_vertical"
-                    android:orientation="horizontal"
-                    android:paddingTop="1dp"
-                    android:paddingBottom="1dp">
+                    android:layout_marginStart="4dp"
+                    android:fontFeatureSettings="tnum"
+                    android:letterSpacing="-0.01"
+                    android:singleLine="true"
+                    android:textColor="@color/power_fused_card_on_accent"
+                    android:textSize="10.5sp"
+                    android:textStyle="bold"
+                    tools:text="8.6%/h" />
 
-                    <!-- 左框：息屏圆形图标徽章与时长占比进度微条（等比 1/3） -->
-                    <LinearLayout
-                        android:layout_width="0dp"
-                        android:layout_height="wrap_content"
-                        android:layout_marginEnd="3dp"
-                        android:layout_weight="1"
-                        android:gravity="center_vertical"
-                        android:orientation="horizontal">
+                <View
+                    android:layout_width="1dp"
+                    android:layout_height="11dp"
+                    android:layout_marginHorizontal="7dp"
+                    android:background="@color/power_card_divider" />
 
-                        <ImageView
-                            android:id="@+id/iv_icon_screen_off"
-                            android:layout_width="19dp"
-                            android:layout_height="19dp"
-                            android:layout_marginEnd="4dp"
-                            android:background="@drawable/bg_power_summary_icon_off"
-                            android:contentDescription="@string/power_header_screen_off"
-                            android:padding="3.5dp"
-                            android:src="@drawable/ic_power_screen_off" />
+                <!-- 息屏实测速览 -->
+                <ImageView
+                    android:layout_width="15dp"
+                    android:layout_height="15dp"
+                    android:layout_marginEnd="4dp"
+                    android:background="@drawable/bg_power_fused_icon_off"
+                    android:contentDescription="@string/power_header_screen_off"
+                    android:padding="2.5dp"
+                    android:src="@drawable/ic_power_screen_off"
+                    app:tint="@color/power_fused_card_off_accent" />
 
-                        <LinearLayout
-                            android:layout_width="0dp"
-                            android:layout_height="wrap_content"
-                            android:layout_weight="1"
-                            android:orientation="vertical">
-
-                            <TextView
-                                android:id="@+id/tv_metric_screen_off_time"
-                                android:layout_width="match_parent"
-                                android:layout_height="wrap_content"
-                                android:ellipsize="end"
-                                android:fontFeatureSettings="tnum"
-                                android:gravity="start|center_vertical"
-                                android:letterSpacing="-0.02"
-                                android:singleLine="true"
-                                android:textColor="?android:attr/textColorPrimary"
-                                android:textSize="11.5sp"
-                                android:textStyle="bold"
-                                tools:text="01h03m (30.2%)" />
-
-                            <com.google.android.material.progressindicator.LinearProgressIndicator
-                                android:id="@+id/progress_metric_screen_off_ratio"
-                                android:layout_width="match_parent"
-                                android:layout_height="wrap_content"
-                                android:layout_marginTop="2dp"
-                                android:max="1000"
-                                app:indicatorColor="@color/power_summary_off_bar"
-                                app:indicatorInset="0dp"
-                                app:trackColor="@color/power_card_track_bg"
-                                app:trackCornerRadius="1dp"
-                                app:trackThickness="2dp"
-                                tools:progress="302" />
-                        </LinearLayout>
-                    </LinearLayout>
-
-                    <!-- 中框：功耗与放电速度（等比 1/3，两端对齐） -->
-                    <LinearLayout
-                        android:layout_width="0dp"
-                        android:layout_height="wrap_content"
-                        android:layout_marginStart="3dp"
-                        android:layout_marginEnd="3dp"
-                        android:layout_weight="1"
-                        android:gravity="center_vertical"
-                        android:orientation="horizontal"
-                        android:paddingStart="3dp"
-                        android:paddingEnd="3dp">
-
-                        <TextView
-                            android:id="@+id/tv_metric_screen_off_power"
-                            android:layout_width="0dp"
-                            android:layout_height="wrap_content"
-                            android:layout_weight="1"
-                            android:ellipsize="end"
-                            android:fontFeatureSettings="tnum"
-                            android:gravity="start|center_vertical"
-                            android:letterSpacing="-0.02"
-                            android:singleLine="true"
-                            android:textColor="?android:attr/textColorPrimary"
-                            android:textSize="11.5sp"
-                            android:textStyle="bold"
-                            tools:text="0.41W" />
-
-                        <TextView
-                            android:id="@+id/tv_metric_screen_off_speed"
-                            android:layout_width="0dp"
-                            android:layout_height="wrap_content"
-                            android:layout_weight="1"
-                            android:ellipsize="end"
-                            android:fontFeatureSettings="tnum"
-                            android:gravity="end|center_vertical"
-                            android:letterSpacing="-0.02"
-                            android:singleLine="true"
-                            android:textColor="?android:attr/textColorPrimary"
-                            android:textSize="11.5sp"
-                            android:textStyle="bold"
-                            tools:text="1.6%/h" />
-                    </LinearLayout>
-
-                    <!-- 右框：能量占比（等比 1/3，左对齐并右移 20dp） -->
-                    <TextView
-                        android:id="@+id/tv_metric_screen_off_energy"
-                        android:layout_width="0dp"
-                        android:layout_height="wrap_content"
-                        android:layout_marginStart="3dp"
-                        android:layout_weight="1"
-                        android:background="?attr/selectableItemBackground"
-                        android:ellipsize="end"
-                        android:fontFeatureSettings="tnum"
-                        android:gravity="start|center_vertical"
-                        android:letterSpacing="-0.02"
-                        android:paddingStart="20dp"
-                        android:singleLine="true"
-                        android:textColor="?android:attr/textColorPrimary"
-                        android:textSize="11.5sp"
-                        android:textStyle="bold"
-                        tools:text="0.440Wh (1.7%)" />
-                </LinearLayout>
-
-                <!-- 第三行：全局数据（1:1:1 三等分栅格，时长占比 / 功耗+速率 / 左对齐能耗） -->
-                <LinearLayout
-                    android:id="@+id/layout_metric_global_row"
-                    android:layout_width="match_parent"
+                <TextView
+                    android:id="@+id/tv_sticky_off_time"
+                    android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:layout_marginTop="5dp"
-                    android:background="?attr/selectableItemBackground"
-                    android:baselineAligned="false"
-                    android:clickable="true"
-                    android:focusable="true"
-                    android:gravity="center_vertical"
-                    android:orientation="horizontal"
-                    android:paddingTop="1dp"
-                    android:paddingBottom="1dp">
+                    android:fontFeatureSettings="tnum"
+                    android:letterSpacing="-0.01"
+                    android:singleLine="true"
+                    android:textColor="?android:attr/textColorPrimary"
+                    android:textSize="10.5sp"
+                    android:textStyle="bold"
+                    tools:text="25m09s" />
 
-                    <!-- 左框：全局圆形图标徽章与总时长（等比 1/3） -->
-                    <LinearLayout
-                        android:layout_width="0dp"
-                        android:layout_height="wrap_content"
-                        android:layout_marginEnd="3dp"
-                        android:layout_weight="1"
-                        android:gravity="center_vertical"
-                        android:orientation="horizontal">
+                <TextView
+                    android:id="@+id/tv_sticky_off_speed"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginStart="4dp"
+                    android:fontFeatureSettings="tnum"
+                    android:letterSpacing="-0.01"
+                    android:singleLine="true"
+                    android:textColor="@color/power_fused_card_off_accent"
+                    android:textSize="10.5sp"
+                    android:textStyle="bold"
+                    tools:text="1.7%/h" />
 
-                        <ImageView
-                            android:id="@+id/iv_icon_global"
-                            android:layout_width="19dp"
-                            android:layout_height="19dp"
-                            android:layout_marginEnd="4dp"
-                            android:background="@drawable/bg_power_summary_icon_off"
-                            android:contentDescription="@string/power_header_global"
-                            android:padding="3.5dp"
-                            android:src="@drawable/ic_power_global" />
+                <View
+                    android:layout_width="0dp"
+                    android:layout_height="1dp"
+                    android:layout_weight="1" />
 
-                        <TextView
-                            android:id="@+id/tv_metric_global_time"
-                            android:layout_width="0dp"
-                            android:layout_height="wrap_content"
-                            android:layout_weight="1"
-                            android:ellipsize="end"
-                            android:fontFeatureSettings="tnum"
-                            android:gravity="start|center_vertical"
-                            android:letterSpacing="-0.02"
-                            android:singleLine="true"
-                            android:textColor="?android:attr/textColorPrimary"
-                            android:textSize="11.5sp"
-                            android:textStyle="bold"
-                            tools:text="03h30m (100%)" />
-                    </LinearLayout>
-
-                    <!-- 中框：功耗与放电速度（等比 1/3，两端对齐） -->
-                    <LinearLayout
-                        android:layout_width="0dp"
-                        android:layout_height="wrap_content"
-                        android:layout_marginStart="3dp"
-                        android:layout_marginEnd="3dp"
-                        android:layout_weight="1"
-                        android:gravity="center_vertical"
-                        android:orientation="horizontal"
-                        android:paddingStart="3dp"
-                        android:paddingEnd="3dp">
-
-                        <TextView
-                            android:id="@+id/tv_metric_global_power"
-                            android:layout_width="0dp"
-                            android:layout_height="wrap_content"
-                            android:layout_weight="1"
-                            android:ellipsize="end"
-                            android:fontFeatureSettings="tnum"
-                            android:gravity="start|center_vertical"
-                            android:letterSpacing="-0.02"
-                            android:singleLine="true"
-                            android:textColor="?android:attr/textColorPrimary"
-                            android:textSize="11.5sp"
-                            android:textStyle="bold"
-                            tools:text="1.37W" />
-
-                        <TextView
-                            android:id="@+id/tv_metric_global_speed"
-                            android:layout_width="0dp"
-                            android:layout_height="wrap_content"
-                            android:layout_weight="1"
-                            android:ellipsize="end"
-                            android:fontFeatureSettings="tnum"
-                            android:gravity="end|center_vertical"
-                            android:letterSpacing="-0.02"
-                            android:singleLine="true"
-                            android:textColor="?android:attr/textColorPrimary"
-                            android:textSize="11.5sp"
-                            android:textStyle="bold"
-                            tools:text="5.4%/h" />
-                    </LinearLayout>
-
-                    <!-- 右框：能量占比（等比 1/3，左对齐并右移 20dp） -->
-                    <TextView
-                        android:id="@+id/tv_metric_global_energy"
-                        android:layout_width="0dp"
-                        android:layout_height="wrap_content"
-                        android:layout_marginStart="3dp"
-                        android:layout_weight="1"
-                        android:background="?attr/selectableItemBackground"
-                        android:ellipsize="end"
-                        android:fontFeatureSettings="tnum"
-                        android:gravity="start|center_vertical"
-                        android:letterSpacing="-0.02"
-                        android:paddingStart="20dp"
-                        android:singleLine="true"
-                        android:textColor="?android:attr/textColorPrimary"
-                        android:textSize="11.5sp"
-                        android:textStyle="bold"
-                        tools:text="4.831Wh (19.0%)" />
-                </LinearLayout>
+                <!-- 全局剩余续航状态胶囊 -->
+                <TextView
+                    android:id="@+id/tv_sticky_global_remaining"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginStart="4dp"
+                    android:fontFeatureSettings="tnum"
+                    android:gravity="center"
+                    android:paddingHorizontal="6dp"
+                    android:paddingVertical="2dp"
+                    android:singleLine="true"
+                    android:textColor="?android:attr/textColorPrimary"
+                    android:textSize="10sp"
+                    android:textStyle="bold"
+                    tools:text="余 04h14m" />
             </LinearLayout>
         </com.google.android.material.card.MaterialCardView>
-    </com.google.android.material.appbar.AppBarLayout>
-
-    <!-- 主内容滚动容器（SwipeRefreshLayout 直接包含主 RecyclerView） -->
-    <androidx.swiperefreshlayout.widget.SwipeRefreshLayout
-        android:id="@+id/swipe_refresh_layout"
-        android:layout_width="match_parent"
-        android:layout_height="match_parent"
-        app:layout_behavior="@string/appbar_scrolling_view_behavior">
-
-        <androidx.recyclerview.widget.RecyclerView
-            android:id="@+id/recycler_app_usage"
-            android:layout_width="match_parent"
-            android:layout_height="match_parent"
-            android:clipToPadding="false"
-            android:paddingStart="10dp"
-            android:paddingEnd="10dp"
-            android:paddingBottom="10dp" />
-    </androidx.swiperefreshlayout.widget.SwipeRefreshLayout>
+    </FrameLayout>
 
 </androidx.coordinatorlayout.widget.CoordinatorLayout>

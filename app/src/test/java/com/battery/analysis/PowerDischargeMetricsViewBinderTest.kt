@@ -666,4 +666,27 @@ class PowerDischargeMetricsViewBinderTest {
         assertEquals(698, PowerDischargeMetricsViewBinder.calculateDurationRatioProgress(698L, 1000L))
         assertEquals(1000, PowerDischargeMetricsViewBinder.calculateDurationRatioProgress(1200L, 1000L))
     }
+
+    /**
+     * 验证 C-2 融合核心看板顶部「亮屏 vs 息屏」双色构成条权重与紧凑时长格式化的边界行为。
+     */
+    @Test
+    fun testCalculateScreenCompositionWeightsAndCompactDuration() {
+        // 1. 无有效时长时返回 null，严禁伪造默认比例
+        assertNull(PowerDischargeMetricsViewBinder.calculateScreenCompositionWeights(0L, 0L))
+        assertNull(PowerDischargeMetricsViewBinder.calculateScreenCompositionWeights(-500L, 0L))
+
+        // 2. 真实比例（亮屏 01h23m = 4_980_000ms，息屏 25m09s = 1_509_000ms）
+        val weights = PowerDischargeMetricsViewBinder.calculateScreenCompositionWeights(4_980_000L, 1_509_000L)
+        assertNotNull(weights)
+        assertEquals(76.75f, weights!!.first, 0.1f)
+        assertEquals(23.25f, weights.second, 0.1f)
+
+        // 3. 紧凑时长格式化（分秒 / 时分 / 天时 / 零值回退）
+        assertEquals("25m09s", PowerDischargeMetricsViewBinder.formatCompactCardDuration(1_509_000L))
+        assertEquals("01h23m", PowerDischargeMetricsViewBinder.formatCompactCardDuration(4_980_000L))
+        assertEquals("04d10h", PowerDischargeMetricsViewBinder.formatCompactCardDuration((4L * 86400L + 10L * 3600L) * 1000L))
+        assertEquals("00m00s", PowerDischargeMetricsViewBinder.formatCompactCardDuration(0L))
+        assertEquals("12m30s", PowerDischargeMetricsViewBinder.formatCompactCardDuration(0L, "12m30s"))
+    }
 }

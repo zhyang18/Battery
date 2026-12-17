@@ -208,6 +208,21 @@ class AppPowerUsageAdapter : RecyclerView.Adapter<RecyclerView.ViewHolder>() {
     var onMetricModuleClickedListener: ((View, Int) -> Unit)? = null
 
     /**
+     * 融合卡片左侧实测区（亮屏 / 息屏 / 全局）点击事件监听回调。
+     */
+    var onMeasuredRowClickedListener: ((View, Int) -> Unit)? = null
+
+    /**
+     * 融合卡片左侧能耗文本点击事件监听回调（弹出 Wh/mAh 等效换算气泡）。
+     */
+    var onMeasuredEnergyClickedListener: ((View, Int) -> Unit)? = null
+
+    /**
+     * 融合卡片剩余续航更新完成回调，供首页 1 行吸顶摘要栏同步刷新全局剩余续航胶囊。
+     */
+    var onStickyRuntimeUpdatedListener: ((com.battery.analysis.domain.estimator.TripleRuntimeResult, SevenDaysDischargeStats?) -> Unit)? = null
+
+    /**
      * 息屏、唤醒与深度睡眠卡片点击事件监听回调。
      * 参数 1：触发点击的卡片锚点 View
      * 参数 2：卡片分类标识（[CARD_SCREEN_OFF] 为息屏卡片，[CARD_AWAKE] 为唤醒卡片，[CARD_DEEP_SLEEP] 为深度睡眠卡片）
@@ -249,10 +264,20 @@ class AppPowerUsageAdapter : RecyclerView.Adapter<RecyclerView.ViewHolder>() {
         val previousEstWh = getPredictedFullEnergyWh()
         capacityEstimateResult = result
         capacityHolder?.let { bindCapacityOverview(it) }
+        dischargeSpeedHolder?.let { bindFusedCapacitySection(it) }
         val newEstWh = getPredictedFullEnergyWh()
         if (previousEstWh != newEstWh && newEstWh != null) {
             dischargeSpeedHolder?.let { bindDischargeSpeed(it, forceRecalculate = true, animateProgress = false) }
         }
+    }
+
+    /**
+     * 查找当前列表中三合一融合核心看板所在的适配器下标，供首页吸顶摘要栏精准联动显隐。
+     *
+     * @return 融合卡片下标；若当前模式（如充电或首次配置）不存在该条目则返回 -1
+     */
+    fun findFusedOverviewPosition(): Int {
+        return items.indexOfFirst { it is PowerUsageItem.DischargeSpeedMetrics }
     }
 
     /**
@@ -923,11 +948,175 @@ class AppPowerUsageAdapter : RecyclerView.Adapter<RecyclerView.ViewHolder>() {
     }
 
     /**
-     * 绑定放电速度核心概览三卡片（呈现亮屏、息屏、全局放电速度三个独立卡片，包含实时放电速率、10天统计放电速度与满电使用时长）。
+     * 绑定融合核心看板顶部的预估满电容量 + SOH 可折叠标题栏与双轨详情展开区。
+     * 严格遵循物理真实数据规范，无有效容量结果时如实展示学习中与占位符。
+     *
+     * @param holder 融合核心看板 ViewHolder [DischargeSpeedViewHolder]
+     */
+    private fun bindFusedCapacitySection(holder: DischargeSpeedViewHolder) {
+        val binding = holder.binding
+        val context = binding.root.context
+
+        binding.layoutFusedCapacitySection.visibility = View.VISIBLE
+
+        if (isCapacityCardExpanded == null) {
+            val sp = context.getSharedPreferences("capacity_prefs", Context.MODE_PRIVATE)
+            isCapacityCardExpanded = sp.getBoolean("pref_capacity_card_expanded", false)
+        }
+        val isExpanded = isCapacityCardExpanded ?: false
+        updateFusedCapacityExpandState(holder, isExpanded, animate = false)
+
+        val toggleListener = View.OnClickListener {
+            val now = android.os.SystemClock.elapsedRealtime()
+            if (now - lastCapacityToggleTime < 300L) {
+                return@OnClickListener
+            }
+            lastCapacityToggleTime = now
+
+            val nextState = !(isCapacityCardExpanded ?: false)
+            isCapacityCardExpanded = nextState
+            val sp = context.getSharedPreferences("capacity_prefs", Context.MODE_PRIVATE)
+            sp.edit().putBoolean("pref_capacity_card_expanded", nextState).apply()
+            updateFusedCapacityExpandState(holder, nextState, animate = true)
+        }
+        binding.layoutCollapsedHeader.setOnClickListener(toggleListener)
+
+        binding.btnOpenDiagnosis.setOnClickListener {
+            onOpenCapacityDiagnosisListener?.invoke()
+        }
+
+        val result = capacityEstimateResult
+        val prefix = context.getString(R.string.capacity_est_prefix)
+        val learningColor = Color.parseColor("#f59e0b")
+
+        if (result == null) {
+            val fullText = "$prefix${context.getString(R.string.capacity_learning)}"
+            val spannable = SpannableString(fullText).apply {
+                setSpan(ForegroundColorSpan(learningColor), prefix.length, fullText.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                setSpan(StyleSpan(Typeface.BOLD), prefix.length, fullText.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            }
+            binding.tvCollapsedCharge.text = spannable
+            binding.tvCollapsedBadge.text = context.getString(R.string.capacity_initializing)
+            binding.tvCollapsedBadge.setTextColor(Color.parseColor("#64748b"))
+            setRoundedBadgeBackground(binding.tvCollapsedBadge, Color.parseColor("#64748b"), 6f)
+
+            binding.tvValRemainingCharge.setUnitText("-- mAh")
+            binding.tvSubRemainingCharge.text = context.getString(R.string.capacity_awaiting_data)
+            binding.tvValRemainingEnergy.setUnitText("-- Wh")
+            binding.tvSubRemainingEnergy.text = context.getString(R.string.capacity_nominal_voltage)
+            binding.tvValFccBaseline.setUnitText("-- mAh")
+            binding.tvValFccBadge.text = context.getString(R.string.capacity_not_ready)
+            binding.tvValFccBadge.setTextColor(Color.parseColor("#64748b"))
+            setRoundedBadgeBackground(binding.tvValFccBadge, Color.parseColor("#64748b"), 5f)
+            return
+        }
+
+        val isLearning = (result.maturityLevel == MaturityLevel.PENDING)
+        if (isLearning) {
+            val fullText = "$prefix${context.getString(R.string.capacity_learning)}"
+            val spannable = SpannableString(fullText).apply {
+                setSpan(ForegroundColorSpan(learningColor), prefix.length, fullText.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                setSpan(StyleSpan(Typeface.BOLD), prefix.length, fullText.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            }
+            binding.tvCollapsedCharge.text = spannable
+        } else {
+            val styledText = buildCapacityOverviewText(
+                context = context,
+                prefix = prefix,
+                fccText = result.getFormattedFcc(),
+                energyText = result.getFormattedFullEnergy()
+            )
+            binding.tvCollapsedCharge.setUnitText(styledText)
+        }
+
+        val (badgeText, badgeColor) = when (result.maturityLevel) {
+            MaturityLevel.STABLE_TRACKING,
+            MaturityLevel.CONVERGED -> {
+                val label = if (result.sohPercent != null) "SOH ${result.getFormattedSoh()}" else "FCC ${result.getFormattedFcc()}"
+                label to Color.parseColor("#10b981")
+            }
+            MaturityLevel.INITIAL_OBSERVATION -> {
+                val label = if (result.sohPercent != null) "SOH ${result.getFormattedSoh()}" else "FCC ${result.getFormattedFcc()}"
+                label to Color.parseColor("#f59e0b")
+            }
+            MaturityLevel.PENDING -> {
+                context.getString(R.string.capacity_learning_progress_format, result.validSessionCount) to Color.parseColor("#64748b")
+            }
+        }
+        binding.tvCollapsedBadge.text = badgeText
+        binding.tvCollapsedBadge.setTextColor(badgeColor)
+        setRoundedBadgeBackground(binding.tvCollapsedBadge, badgeColor, 6f)
+
+        binding.tvValRemainingCharge.setUnitText(result.getFormattedRemainingCharge())
+        binding.tvSubRemainingCharge.text = if (result.currentSoc != null) {
+            context.getString(R.string.capacity_physical_charge_format, result.currentSoc)
+        } else {
+            context.getString(R.string.capacity_physical_charge)
+        }
+
+        binding.tvValRemainingEnergy.setUnitText(result.getFormattedRemainingEnergy())
+        binding.tvSubRemainingEnergy.text = result.getFormattedRemainingEnergySubtitle(context)
+
+        binding.tvValFccBaseline.setUnitText(result.getFormattedFcc())
+        binding.tvValFccBadge.text = when (result.maturityLevel) {
+            MaturityLevel.STABLE_TRACKING,
+            MaturityLevel.CONVERGED -> context.getString(R.string.capacity_status_converged)
+            MaturityLevel.INITIAL_OBSERVATION -> context.getString(R.string.capacity_status_observing)
+            MaturityLevel.PENDING -> context.getString(R.string.capacity_status_pending)
+        }
+        binding.tvValFccBadge.setTextColor(badgeColor)
+        setRoundedBadgeBackground(binding.tvValFccBadge, badgeColor, 5f)
+    }
+
+    /**
+     * 更新融合核心看板顶部满电容量详情区域的折叠与展开过渡动画。
+     *
+     * @param holder 融合核心看板 ViewHolder [DischargeSpeedViewHolder]
+     * @param isExpanded 目标是否展开
+     * @param animate 是否播放平滑位移动画
+     */
+    private fun updateFusedCapacityExpandState(
+        holder: DischargeSpeedViewHolder,
+        isExpanded: Boolean,
+        animate: Boolean
+    ) {
+        val binding = holder.binding
+        if (animate) {
+            val sceneRoot = (holder.itemView.parent as? ViewGroup) ?: (binding.root as ViewGroup)
+            val interpolator = FastOutSlowInInterpolator()
+            val transitionSet = TransitionSet().apply {
+                ordering = TransitionSet.ORDERING_TOGETHER
+                addTransition(ChangeBounds().apply {
+                    duration = 280L
+                    this.interpolator = interpolator
+                })
+                addTransition(Fade().apply {
+                    duration = if (isExpanded) 240L else 120L
+                    this.interpolator = interpolator
+                    addTarget(binding.layoutExpandedContent)
+                })
+            }
+            TransitionManager.beginDelayedTransition(sceneRoot, transitionSet)
+        }
+        binding.layoutExpandedContent.visibility = if (isExpanded) View.VISIBLE else View.GONE
+        val targetRotation = if (isExpanded) 180f else 0f
+        if (animate) {
+            binding.ivExpandArrow.animate()
+                .rotation(targetRotation)
+                .setDuration(280L)
+                .setInterpolator(FastOutSlowInInterpolator())
+                .start()
+        } else {
+            binding.ivExpandArrow.rotation = targetRotation
+        }
+    }
+
+    /**
+     * 绑定三合一融合核心看板（顶部满电容量/SOH + 双色构成条 + C-2 三条横向实测/预测卡片）。
      * 遵循下拉刷新机制严格对齐原则：默认消费已缓存的 [cachedTripleRuntimeResult]；
      * 仅当强制要求重算 [forceRecalculate] 或首次尚无缓存时，才执行物理级剩余续航模型测算并刷新缓存。
      *
-     * @param holder 放电速度概览卡片 ViewHolder
+     * @param holder 融合核心看板 ViewHolder
      * @param forceRecalculate 是否强制重新计算剩余续航时间（在全量下拉刷新触发时传入 true）
      * @param animateProgress 是否启用进度条平滑动画（仅在主动数据刷新就绪时为 true，列表滚动复用时为 false）
      */
@@ -936,6 +1125,9 @@ class AppPowerUsageAdapter : RecyclerView.Adapter<RecyclerView.ViewHolder>() {
         forceRecalculate: Boolean = false,
         animateProgress: Boolean = false
     ) {
+        // 1. 绑定顶部预估满电容量 + SOH 可折叠栏
+        bindFusedCapacitySection(holder)
+
         val precalculated = if (forceRecalculate) null else {
             cachedTripleRuntimeResult?.takeIf {
                 val onMs = it.screenOnEstimate.remainingMs
@@ -946,11 +1138,27 @@ class AppPowerUsageAdapter : RecyclerView.Adapter<RecyclerView.ViewHolder>() {
             }
         }
         val predictedFullWh = getPredictedFullEnergyWh()
+
+        // 2. 绑定左侧本周期实测区与顶部双色构成条
+        PowerDischargeMetricsViewBinder.bindMeasuredMetrics(
+            binding = holder.binding,
+            overview = cachedOverviewStats,
+            totalCapacityWh = predictedFullWh,
+            unit = currentDisplayUnit,
+            onMeasuredRowClick = { anchorView, rowType ->
+                onMeasuredRowClickedListener?.invoke(anchorView, rowType)
+            },
+            onMeasuredEnergyClick = { anchorView, rowType ->
+                onMeasuredEnergyClickedListener?.invoke(anchorView, rowType)
+            }
+        )
+
         val effectiveRemainingWh = if (predictedFullWh != null && predictedFullWh > 0f && cachedBatteryLevelPercent != null && cachedBatteryLevelPercent!! > 0f) {
             predictedFullWh * (cachedBatteryLevelPercent!!.coerceIn(0f, 100f) / 100f)
         } else {
             cachedRemainingEnergyWh
         }
+        // 3. 绑定右侧预测基准速率与剩余/满电续航区
         val result = PowerDischargeMetricsViewBinder.bindDischargeSpeed(
             binding = holder.binding,
             overview = cachedOverviewStats,
@@ -969,6 +1177,7 @@ class AppPowerUsageAdapter : RecyclerView.Adapter<RecyclerView.ViewHolder>() {
         )
         cachedTripleRuntimeResult = result
         lastTripleRuntimeCalculationTimestamp = System.currentTimeMillis()
+        onStickyRuntimeUpdatedListener?.invoke(result, cachedSevenDaysStats)
     }
 
     /**
@@ -1503,14 +1712,13 @@ class AppPowerUsageAdapter : RecyclerView.Adapter<RecyclerView.ViewHolder>() {
             return
         }
 
-        // 耗电模式
+        // 耗电模式：容量与实时/预测放电速率已三合一融合至 DischargeSpeedMetrics 卡片
         if (showSnapshotBanner) {
             items.add(PowerUsageItem.SnapshotBanner(snapshotHintText))
         }
         if (showShizukuGuide) {
             items.add(PowerUsageItem.ShizukuGuide(shizukuGuideTitle, shizukuGuideDesc, shizukuGuideActionText))
         }
-        items.add(PowerUsageItem.CapacityOverview)
         items.add(PowerUsageItem.DischargeSpeedMetrics)
         items.add(PowerUsageItem.SleepAwakeMetrics)
         items.add(PowerUsageItem.UsageOverview)
@@ -1888,6 +2096,7 @@ class AppPowerUsageAdapter : RecyclerView.Adapter<RecyclerView.ViewHolder>() {
             tripleResult = updatedResult,
             sevenDaysStats = cachedSevenDaysStats
         )
+        onStickyRuntimeUpdatedListener?.invoke(updatedResult, cachedSevenDaysStats)
     }
 
     /**
@@ -1952,9 +2161,21 @@ class AppPowerUsageAdapter : RecyclerView.Adapter<RecyclerView.ViewHolder>() {
      *
      * @param subStats 阶段子区间累计统计快照对象
      */
-    fun updateCursorInspectionStats(subStats: com.battery.analysis.timeline.util.SubIntervalOverviewStats) {
+    fun updateCursorInspectionStats(
+        subStats: com.battery.analysis.timeline.util.SubIntervalOverviewStats,
+        totalCapacityWh: Float? = null
+    ) {
         val speedHolder = dischargeSpeedHolder
         val sleepHolder = sleepAwakeHolder
+        val capWh = totalCapacityWh?.takeIf { it > 0f } ?: getPredictedFullEnergyWh()
+        if (speedHolder != null) {
+            PowerDischargeMetricsViewBinder.updateCursorMeasuredMetrics(
+                binding = speedHolder.binding,
+                subStats = subStats,
+                totalCapacityWh = capWh,
+                unit = currentDisplayUnit
+            )
+        }
         if (speedHolder != null && sleepHolder != null) {
             PowerDischargeMetricsViewBinder.updateCursorInspectionStats(
                 speedBinding = speedHolder.binding,

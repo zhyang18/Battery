@@ -80,4 +80,21 @@
     <color name="power_sleep_card_screen_off_bg">#ECEFF4</color>
     <color name="power_sleep_card_awake_bg">#FDF3E7</color>
     <color name="power_sleep_card_deep_bg">#EFF1FE</color>
+
+    <!-- 三合一融合核心看板 C-2 色调容器与吸顶摘要栏色彩体系（浅色模式） -->
+    <color name="power_fused_card_on_bg">#EDF6FC</color>
+    <color name="power_fused_card_on_accent">#0284C7</color>
+    <color name="power_fused_card_on_icon_bg">#1F0284C7</color>
+    <color name="power_fused_card_off_bg">#ECEFF4</color>
+    <color name="power_fused_card_off_accent">#475569</color>
+    <color name="power_fused_card_off_icon_bg">#1F475569</color>
+    <color name="power_fused_card_global_bg">#F3EEFC</color>
+    <color name="power_fused_card_global_accent">#7E22CE</color>
+    <color name="power_fused_card_global_icon_bg">#1A7E22CE</color>
+    <color name="power_sticky_bar_bg">#F8FFFFFF</color>
+    <color name="power_sticky_bar_stroke">#160F172A</color>
+
+    <!-- 下拉刷新（SwipeRefreshLayout）色彩体系（浅色模式） -->
+    <color name="swipe_refresh_bg">#FFFFFF</color>
+    <color name="swipe_refresh_indicator">#2196F3</color>
 </resources>

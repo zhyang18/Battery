@@ -30,6 +30,7 @@ import com.battery.analysis.databinding.FragmentHistoryBinding
 import com.battery.analysis.model.DecayStatistics
 import com.battery.analysis.model.HistoryRecord
 import com.battery.analysis.model.PeriodicDecayItem
+import com.battery.analysis.ui.view.applyThemeStyle
 import com.battery.analysis.util.setUnitText
 import com.battery.analysis.viewmodel.BatteryViewModel
 import kotlinx.coroutines.launch
@@ -272,7 +273,7 @@ class HistoryFragment : Fragment() {
         }
 
         // 4. 下拉刷新重载历史数据库
-        binding.swipeRefreshHistory.setColorSchemeColors(Color.parseColor("#2196F3"))
+        binding.swipeRefreshHistory.applyThemeStyle()
         binding.swipeRefreshHistory.setOnRefreshListener {
             val ctx = context
             if (ctx == null) {

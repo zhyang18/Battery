@@ -41,6 +41,7 @@ import com.battery.analysis.model.ChargingSamplePoint
 import com.battery.analysis.model.ChargingSessionSummary
 import com.battery.analysis.model.PowerDisplayUnit
 import com.battery.analysis.ui.view.ChargingChartView
+import com.battery.analysis.ui.view.applyThemeStyle
 import com.battery.analysis.timeline.presentation.AppEnergyDetailBottomSheetDialog
 import com.battery.analysis.timeline.presentation.TimelineMetric
 import com.battery.analysis.util.BatteryEnergyCalculator
@@ -426,7 +427,7 @@ class PowerUsageFragment : Fragment() {
         binding.collapsingToolbar.setContentScrimColor(android.graphics.Color.TRANSPARENT)
         binding.collapsingToolbar.setStatusBarScrimColor(android.graphics.Color.TRANSPARENT)
 
-        // 1. 顶部 AppBarLayout 偏移联动：标题栏平滑淡出，核心指标卡片随 AppBarLayout 原生吸顶常驻展示
+        // 1. 顶部 AppBarLayout 偏移联动：标题栏平滑淡出，底部吸顶摘要栏随列表滚出融合大卡自动显隐
         binding.appbarPower.addOnOffsetChangedListener { appBarLayout, verticalOffset ->
             lastAppBarVerticalOffset = verticalOffset
             if (verticalOffset == 0) {
@@ -434,14 +435,12 @@ class PowerUsageFragment : Fragment() {
                 (activity as? MainActivity)?.setBottomNavigationVisibility(true)
             }
             if (currentDisplayTab == 1) {
-                // 充电模式下完全禁用联动折叠动效，固定常驻完整展开标题栏，隐藏放电核心指标卡片
+                // 充电模式下完全禁用联动折叠动效，固定常驻完整展开标题栏，隐藏吸顶摘要栏
                 binding.layoutExpandedHeader.alpha = 1f
                 binding.layoutExpandedHeader.visibility = View.VISIBLE
                 binding.layoutTitleBar.alpha = 1f
                 binding.layoutTitleBar.visibility = View.VISIBLE
-                binding.cardPowerMetrics.translationY = 0f
-                binding.cardPowerMetrics.alpha = 1f
-                binding.cardPowerMetrics.visibility = View.GONE
+                setStickySummaryBarVisible(visible = false, animate = false)
                 return@addOnOffsetChangedListener
             }
 
@@ -454,11 +453,6 @@ class PowerUsageFragment : Fragment() {
                 binding.layoutTitleBar.alpha = titleAlpha
                 binding.layoutTitleBar.visibility = if (titleAlpha > 0f) View.VISIBLE else View.INVISIBLE
 
-                // 2. 核心指标卡片：唯一的卡片实例常驻吸顶显示，保持完全不透明可见与原位对齐
-                binding.cardPowerMetrics.translationY = 0f
-                binding.cardPowerMetrics.alpha = 1f
-                binding.cardPowerMetrics.visibility = View.VISIBLE
-
                 // 展开区域容器保持完全可见且不透明
                 binding.layoutExpandedHeader.alpha = 1f
                 binding.layoutExpandedHeader.visibility = View.VISIBLE
@@ -467,13 +461,10 @@ class PowerUsageFragment : Fragment() {
                 binding.layoutExpandedHeader.visibility = View.VISIBLE
                 binding.layoutTitleBar.alpha = 1f
                 binding.layoutTitleBar.visibility = View.VISIBLE
-                binding.cardPowerMetrics.alpha = 1f
-                binding.cardPowerMetrics.translationY = 0f
-                binding.cardPowerMetrics.visibility = if (currentDisplayTab == 0) View.VISIBLE else View.GONE
             }
         }
 
-        // 2. 列表滚动监听：滑动期冻结图表重绘，并联动隐藏/显示底部导航栏
+        // 2. 列表滚动监听：滑动期冻结图表重绘，联动隐藏/显示底部导航栏与 1 行吸顶极简摘要栏
         binding.recyclerAppUsage.addOnScrollListener(object : androidx.recyclerview.widget.RecyclerView.OnScrollListener() {
             override fun onScrollStateChanged(recyclerView: androidx.recyclerview.widget.RecyclerView, newState: Int) {
                 super.onScrollStateChanged(recyclerView, newState)
@@ -491,8 +482,154 @@ class PowerUsageFragment : Fragment() {
                     // 手指下滑或已回滚至最顶端，平滑恢复展示底部导航栏
                     (activity as? MainActivity)?.setBottomNavigationVisibility(true)
                 }
+                updateStickySummaryVisibility(animate = true)
             }
         })
+
+        // 3. 吸顶 1 行摘要栏轻触一键平滑回顶，快速展开完整融合大卡
+        binding.cardStickyPowerSummary.setOnClickListener {
+            binding.recyclerAppUsage.smoothScrollToPosition(0)
+            binding.appbarPower.setExpanded(true, true)
+            setStickySummaryBarVisible(visible = false, animate = true)
+        }
+    }
+
+    /** 当前上滑吸顶 1 行极简摘要栏是否处于显示状态 */
+    private var isStickySummaryBarShowing: Boolean = false
+
+    /**
+     * 根据列表当前滚动位置判定融合核心大卡是否已滚出顶部视口，自动联动 1 行吸顶摘要栏的显隐。
+     *
+     * @param animate 是否启用平滑淡入淡出与垂直微位移动画
+     */
+    private fun updateStickySummaryVisibility(animate: Boolean) {
+        if (_binding == null) return
+        if (currentDisplayTab != 0 || !powerManager.isPowerModeConfigured()) {
+            setStickySummaryBarVisible(visible = false, animate = false)
+            return
+        }
+        val fusedPos = adapter.findFusedOverviewPosition()
+        val lm = binding.recyclerAppUsage.layoutManager as? LinearLayoutManager
+        if (fusedPos < 0 || lm == null) {
+            setStickySummaryBarVisible(visible = false, animate = false)
+            return
+        }
+        val firstVisible = lm.findFirstVisibleItemPosition()
+        val thresholdPx = (44f * resources.displayMetrics.density).toInt()
+        val shouldShow = when {
+            firstVisible == androidx.recyclerview.widget.RecyclerView.NO_POSITION -> false
+            firstVisible > fusedPos -> true
+            firstVisible == fusedPos -> {
+                val fusedView = lm.findViewByPosition(fusedPos)
+                fusedView != null && fusedView.bottom <= thresholdPx
+            }
+            else -> false
+        }
+        setStickySummaryBarVisible(visible = shouldShow, animate = animate)
+    }
+
+    /**
+     * 切换 1 行吸顶极简摘要栏的可见性并执行平滑位移动效，杜绝状态重复触发动画闪烁。
+     *
+     * @param visible 目标是否展示吸顶摘要栏
+     * @param animate 是否播放平滑淡入/滑出过渡动画
+     */
+    private fun setStickySummaryBarVisible(visible: Boolean, animate: Boolean) {
+        if (_binding == null) return
+        val card = binding.cardStickyPowerSummary
+        if (isStickySummaryBarShowing == visible && ((visible && card.visibility == View.VISIBLE) || (!visible && card.visibility == View.GONE))) {
+            return
+        }
+        isStickySummaryBarShowing = visible
+        val slideOffset = -10f * resources.displayMetrics.density
+        card.animate().cancel()
+        if (visible) {
+            if (card.visibility != View.VISIBLE) {
+                card.alpha = if (animate) 0f else 1f
+                card.translationY = if (animate) slideOffset else 0f
+                card.visibility = View.VISIBLE
+            }
+            if (animate) {
+                card.animate()
+                    .alpha(1f)
+                    .translationY(0f)
+                    .setDuration(180L)
+                    .start()
+            } else {
+                card.alpha = 1f
+                card.translationY = 0f
+            }
+        } else {
+            if (card.visibility == View.GONE) return
+            if (animate) {
+                card.animate()
+                    .alpha(0f)
+                    .translationY(slideOffset)
+                    .setDuration(150L)
+                    .withEndAction {
+                        if (_binding != null && !isStickySummaryBarShowing) {
+                            card.visibility = View.GONE
+                        }
+                    }
+                    .start()
+            } else {
+                card.alpha = 0f
+                card.translationY = slideOffset
+                card.visibility = View.GONE
+            }
+        }
+    }
+
+    /**
+     * 同步刷新 1 行吸顶极简摘要栏中的亮屏/息屏核心实测数据与全局剩余续航胶囊。
+     *
+     * @param tripleResult 最新三维度剩余续航估算结果实体，可为 null
+     * @param sevenDaysStats 最新 10 天放电统计标杆实体，可为 null
+     */
+    private fun syncStickySummaryBar(
+        tripleResult: com.battery.analysis.domain.estimator.TripleRuntimeResult?,
+        sevenDaysStats: com.battery.analysis.model.SevenDaysDischargeStats?
+    ) {
+        if (_binding == null) return
+        val pkg = lastRenderedPackage ?: return
+        val overview = pkg.overviewStats
+        val snapshot = pkg.batterySnapshot
+        val totalCapacityWh = snapshot.totalEnergyWh
+            ?: powerManager.getTotalEnergyWh()
+            ?: powerManager.getEffectiveDeviceCapacityMah().takeIf { it > 0f }?.let {
+                BatteryEnergyCalculator.calculateTotalEnergyWh(it)
+            }
+        val (predictionCapacityWh, _) = BatteryCapacityManager.getInstance(requireContext())
+            .getPredictedFullCapacityWithFallback(totalCapacityWh)
+        val capWh = predictionCapacityWh ?: totalCapacityWh
+
+        val onDurMs = if (overview.screenOnDurationMs > 0L) overview.screenOnDurationMs else parseDurationTextToMs(overview.screenOnDurationText)
+        val offDurMs = if (overview.screenOffDurationMs > 0L) overview.screenOffDurationMs else parseDurationTextToMs(overview.screenOffDurationText)
+        val (onSessionRate, _) = PowerDischargeMetricsViewBinder.calculateSessionDischargeRate(
+            BatteryEnergyCalculator.ROW_SCREEN_ON, capWh, overview
+        )
+        val (offSessionRate, _) = PowerDischargeMetricsViewBinder.calculateSessionDischargeRate(
+            BatteryEnergyCalculator.ROW_SCREEN_OFF, capWh, overview
+        )
+        val remGlobalMs = tripleResult?.globalEstimate?.remainingMs
+        val fullGlobalMs = sevenDaysStats?.v2Result?.fullRuntimeMs
+            ?: tripleResult?.globalEstimate?.benchmarkFullMs
+
+        PowerDischargeMetricsViewBinder.bindStickySummaryBar(
+            tvOnTime = binding.tvStickyOnTime,
+            tvOnSpeed = binding.tvStickyOnSpeed,
+            tvOffTime = binding.tvStickyOffTime,
+            tvOffSpeed = binding.tvStickyOffSpeed,
+            tvGlobalRemaining = binding.tvStickyGlobalRemaining,
+            onDurationMs = onDurMs,
+            offDurationMs = offDurMs,
+            onDurationFallback = overview.screenOnDurationText,
+            offDurationFallback = overview.screenOffDurationText,
+            onSessionRate = onSessionRate,
+            offSessionRate = offSessionRate,
+            remainingGlobalMs = remGlobalMs,
+            fullGlobalMs = fullGlobalMs
+        )
     }
 
     /**
@@ -512,7 +649,7 @@ class PowerUsageFragment : Fragment() {
                 PowerUsageManager.MODE_NORMAL
             }
             adapter.setFirstTimeSetup(true, tempSelectedSetupMode, isShizukuInstalled)
-            binding.cardPowerMetrics.visibility = View.GONE
+            setStickySummaryBarVisible(visible = false, animate = false)
         }
     }
 
@@ -887,7 +1024,7 @@ class PowerUsageFragment : Fragment() {
                 val prefix = currentPrefixData ?: return
                 val subStats = com.battery.analysis.timeline.util.TimelinePrefixSumCalculator.querySubIntervalStats(prefix, timestamp)
                 updateCursorPowerMetrics(subStats)
-                adapter.updateCursorInspectionStats(subStats)
+                adapter.updateCursorInspectionStats(subStats, prefix.totalCapacityWh)
             }
 
             override fun onCursorDismiss() {
@@ -990,7 +1127,7 @@ class PowerUsageFragment : Fragment() {
      * 避免手势抢占并杜绝下拉刷新偶尔失效问题。
      */
     private fun setupSwipeRefresh() {
-        binding.swipeRefreshLayout.setColorSchemeColors(Color.parseColor("#1E88E5"))
+        binding.swipeRefreshLayout.applyThemeStyle()
         binding.swipeRefreshLayout.setOnRefreshListener {
             if (currentDisplayTab == 1) {
                 // 充电统计界面下无需下拉刷新，自动停止刷新状态
@@ -1164,17 +1301,22 @@ class PowerUsageFragment : Fragment() {
             }
         }
 
-        // 核心功耗指标卡片（唯一实例常驻吸顶，三行：亮屏 / 息屏 / 全局）点击弹出气泡弹框
-        binding.layoutMetricScreenOnRow.setOnClickListener { showMetricRowDetailBubble(binding.layoutMetricScreenOnRow, ROW_SCREEN_ON) }
-        binding.layoutMetricScreenOffRow.setOnClickListener { showMetricRowDetailBubble(binding.layoutMetricScreenOffRow, ROW_SCREEN_OFF) }
-        binding.layoutMetricGlobalRow.setOnClickListener { showMetricRowDetailBubble(binding.layoutMetricGlobalRow, ROW_GLOBAL) }
+        // 融合卡片左侧实测区（亮屏 / 息屏 / 全局）点击弹出详细汇总气泡弹框
+        adapter.onMeasuredRowClickedListener = { anchorView, rowType ->
+            showMetricRowDetailBubble(anchorView, rowType)
+        }
 
-        // 核心功耗指标卡片能量数值点击弹出等效电量（mAh）详细说明气泡弹框
-        binding.tvMetricScreenOnEnergy.setOnClickListener { showMetricEnergyDetailBubble(binding.tvMetricScreenOnEnergy, ROW_SCREEN_ON) }
-        binding.tvMetricScreenOffEnergy.setOnClickListener { showMetricEnergyDetailBubble(binding.tvMetricScreenOffEnergy, ROW_SCREEN_OFF) }
-        binding.tvMetricGlobalEnergy.setOnClickListener { showMetricEnergyDetailBubble(binding.tvMetricGlobalEnergy, ROW_GLOBAL) }
+        // 融合卡片左侧能耗数值点击弹出等效电量（mAh）详细说明气泡弹框
+        adapter.onMeasuredEnergyClickedListener = { anchorView, rowType ->
+            showMetricEnergyDetailBubble(anchorView, rowType)
+        }
 
-        // 列表内放电速度概览卡片（作为 RecyclerView 子项可滚动）点击弹出详细信息说明气泡弹框（不自动消失）
+        // 融合卡片续航刷新回调：同步驱动上滑 1 行吸顶摘要栏
+        adapter.onStickyRuntimeUpdatedListener = { tripleResult, sevenDaysStats ->
+            syncStickySummaryBar(tripleResult, sevenDaysStats)
+        }
+
+        // 列表内放电速度预测区点击弹出详细信息说明气泡弹框（不自动消失）
         adapter.onMetricModuleClickedListener = { anchorView, rowType ->
             showDischargeSpeedDetailBubble(anchorView, rowType)
         }
@@ -1610,7 +1752,7 @@ class PowerUsageFragment : Fragment() {
 
         if (!powerManager.isPowerModeConfigured()) {
             adapter.setFirstTimeSetup(true, tempSelectedSetupMode, powerManager.isShizukuInstalled())
-            binding.cardPowerMetrics.visibility = View.GONE
+            setStickySummaryBarVisible(visible = false, animate = false)
             return
         }
 
@@ -1626,7 +1768,7 @@ class PowerUsageFragment : Fragment() {
             binding.tvPowerTitle.text = getString(R.string.charging_stats_title)
             binding.tvPowerCursorTime.text = ""
             binding.tvPowerCursorTime.visibility = View.GONE
-            binding.cardPowerMetrics.visibility = View.GONE
+            setStickySummaryBarVisible(visible = false, animate = false)
 
             // 充电状态下完全禁用联动折叠：展开并锁定 AppBarLayout，恢复底部页签栏常驻展示
             binding.appbarPower.setExpanded(true, false)
@@ -1661,11 +1803,9 @@ class PowerUsageFragment : Fragment() {
             binding.tvPowerTitle.text = getString(R.string.power_stats_title)
             binding.tvPowerCursorTime.text = ""
             binding.tvPowerCursorTime.visibility = View.GONE
-            binding.cardPowerMetrics.visibility = View.VISIBLE
-            binding.cardPowerMetrics.alpha = 1f
-            binding.cardPowerMetrics.translationY = 0f
             binding.layoutTitleBar.alpha = 1f
             binding.layoutTitleBar.visibility = View.VISIBLE
+            updateStickySummaryVisibility(animate = false)
 
             // 耗电模式下联动折叠能力交由 updateScrollLimitForShortList 自适应校准（一屏内完全禁用上滑，超出一屏时启用折叠）
             updateScrollLimitForShortList()
@@ -1878,40 +2018,6 @@ class PowerUsageFragment : Fragment() {
             volt = snapshot.voltageVolts,
             isCharging = snapshot.isCharging
         )
-
-        val onPowerStr = if (overview.screenOnPowerWatts >= 0.05f) {
-            String.format(Locale.getDefault(), "%.2fW", overview.screenOnPowerWatts)
-        } else {
-            "--"
-        }
-        val avgPowerStr = if (overview.avgPowerWatts >= 0.05f) {
-            String.format(Locale.getDefault(), "%.2fW", overview.avgPowerWatts)
-        } else {
-            "--"
-        }
-        val offPowerStr = if (overview.screenOffPowerWatts >= 0.05f) {
-            String.format(Locale.getDefault(), "%.2fW", overview.screenOffPowerWatts)
-        } else {
-            "--"
-        }
-
-        binding.tvMetricScreenOnPower.setUnitText(onPowerStr)
-        binding.tvMetricGlobalPower.setUnitText(avgPowerStr)
-        binding.tvMetricScreenOffPower.setUnitText(offPowerStr)
-
-        val (onSessionRate, _) = PowerDischargeMetricsViewBinder.calculateSessionDischargeRate(
-            BatteryEnergyCalculator.ROW_SCREEN_ON, effectiveDischargeCapacityWh, overview
-        )
-        val (offSessionRate, _) = PowerDischargeMetricsViewBinder.calculateSessionDischargeRate(
-            BatteryEnergyCalculator.ROW_SCREEN_OFF, effectiveDischargeCapacityWh, overview
-        )
-        val (globalSessionRate, _) = PowerDischargeMetricsViewBinder.calculateSessionDischargeRate(
-            BatteryEnergyCalculator.ROW_GLOBAL, effectiveDischargeCapacityWh, overview
-        )
-
-        binding.tvMetricScreenOnSpeed.setUnitText(PowerDischargeMetricsViewBinder.formatDischargeRateSpannable(onSessionRate))
-        binding.tvMetricScreenOffSpeed.setUnitText(PowerDischargeMetricsViewBinder.formatDischargeRateSpannable(offSessionRate))
-        binding.tvMetricGlobalSpeed.setUnitText(PowerDischargeMetricsViewBinder.formatDischargeRateSpannable(globalSessionRate))
 
         val effectiveRemainingWh = if (predictionCapacityWh != null && predictionCapacityWh > 0f && snapshot.levelPercent in 1..100) {
             predictionCapacityWh * (snapshot.levelPercent / 100f)
@@ -2347,99 +2453,7 @@ class PowerUsageFragment : Fragment() {
             }
         }
 
-
-        val onEnergyRatioStr = if (baseTotalEnergy != null) {
-            val ratio = (onEnergy / baseTotalEnergy * 100f)
-            String.format(Locale.getDefault(), "%.1f%%", ratio)
-        } else {
-            "--%"
-        }
-
-        val offEnergyRatioStr = if (baseTotalEnergy != null) {
-            val ratio = (offEnergy / baseTotalEnergy * 100f)
-            String.format(Locale.getDefault(), "%.1f%%", ratio)
-        } else {
-            "--%"
-        }
-
-        val globalEnergyRatioStr = if (baseTotalEnergy != null) {
-            val ratio = (totalEnergy / baseTotalEnergy * 100f)
-            String.format(Locale.getDefault(), "%.1f%%", ratio)
-        } else {
-            "--%"
-        }
-
-        val onDurationMs = if (overview.screenOnDurationMs > 0L) overview.screenOnDurationMs else parseDurationTextToMs(overview.screenOnDurationText)
-        val offDurationMs = if (overview.screenOffDurationMs > 0L) overview.screenOffDurationMs else parseDurationTextToMs(overview.screenOffDurationText)
-        val totalDurationMs = if (overview.totalDurationMs > 0L) overview.totalDurationMs else parseDurationTextToMs(overview.totalDurationText)
-
-        val onDurationRatioStr = if (totalDurationMs > 0L) {
-            val ratio = (onDurationMs.toDouble() / totalDurationMs.toDouble() * 100.0).coerceIn(0.0, 100.0)
-            String.format(Locale.getDefault(), "%.1f%%", ratio)
-        } else {
-            "0.0%"
-        }
-
-        val offDurationRatioStr = if (totalDurationMs > 0L) {
-            val ratio = (offDurationMs.toDouble() / totalDurationMs.toDouble() * 100.0).coerceIn(0.0, 100.0)
-            String.format(Locale.getDefault(), "%.1f%%", ratio)
-        } else {
-            "0.0%"
-        }
-
-        val onDurationStr = formatCardDuration(onDurationMs, overview.screenOnDurationText)
-        val offDurationStr = formatCardDuration(offDurationMs, overview.screenOffDurationText)
-        val totalDurationStr = formatCardDuration(totalDurationMs, overview.totalDurationText)
-
-        val onPowerStr = if (overview.screenOnPowerWatts >= 0.05f) {
-            String.format(Locale.getDefault(), "%.2fW", overview.screenOnPowerWatts)
-        } else {
-            "--"
-        }
-        val avgPowerStr = if (overview.avgPowerWatts >= 0.05f) {
-            String.format(Locale.getDefault(), "%.2fW", overview.avgPowerWatts)
-        } else {
-            "--"
-        }
-        val offPowerStr = if (overview.screenOffPowerWatts >= 0.05f) {
-            String.format(Locale.getDefault(), "%.2fW", overview.screenOffPowerWatts)
-        } else {
-            "--"
-        }
-
-        val (onSessionRate, _) = PowerDischargeMetricsViewBinder.calculateSessionDischargeRate(
-            BatteryEnergyCalculator.ROW_SCREEN_ON, capWh, overview
-        )
-        val (offSessionRate, _) = PowerDischargeMetricsViewBinder.calculateSessionDischargeRate(
-            BatteryEnergyCalculator.ROW_SCREEN_OFF, capWh, overview
-        )
-        val (globalSessionRate, _) = PowerDischargeMetricsViewBinder.calculateSessionDischargeRate(
-            BatteryEnergyCalculator.ROW_GLOBAL, capWh, overview
-        )
-
-        // 第一行：亮屏数据（图标已由 XML 设置）
-        val onEnergyText = BatteryEnergyCalculator.formatDisplayEnergy(onEnergy, currentDisplayUnit)
-        binding.tvMetricScreenOnTime.setUnitText(formatValueWithSmallPercent(onDurationStr, onDurationRatioStr))
-        binding.tvMetricScreenOnEnergy.setUnitText(formatValueWithSmallPercent(onEnergyText, onEnergyRatioStr))
-        binding.tvMetricScreenOnPower.setUnitText(onPowerStr)
-        binding.tvMetricScreenOnSpeed.setUnitText(PowerDischargeMetricsViewBinder.formatDischargeRateSpannable(onSessionRate))
-
-        // 第二行：息屏数据
-        val offEnergyText = BatteryEnergyCalculator.formatDisplayEnergy(offEnergy, currentDisplayUnit)
-        binding.tvMetricScreenOffTime.setUnitText(formatValueWithSmallPercent(offDurationStr, offDurationRatioStr))
-        binding.tvMetricScreenOffEnergy.setUnitText(formatValueWithSmallPercent(offEnergyText, offEnergyRatioStr))
-        binding.tvMetricScreenOffPower.setUnitText(offPowerStr)
-        binding.tvMetricScreenOffSpeed.setUnitText(PowerDischargeMetricsViewBinder.formatDischargeRateSpannable(offSessionRate))
-
-        // 第三行：全局数据
-        val totalEnergyText = BatteryEnergyCalculator.formatDisplayEnergy(totalEnergy, currentDisplayUnit)
-        binding.tvMetricGlobalTime.setUnitText(formatValueWithSmallPercent(totalDurationStr, "100%"))
-        binding.tvMetricGlobalEnergy.setUnitText(formatValueWithSmallPercent(totalEnergyText, globalEnergyRatioStr))
-        binding.tvMetricGlobalPower.setUnitText(avgPowerStr)
-        binding.tvMetricGlobalSpeed.setUnitText(PowerDischargeMetricsViewBinder.formatDischargeRateSpannable(globalSessionRate))
-        updateSummaryDurationProgressBars(onDurationMs, offDurationMs, totalDurationMs)
-
-        // 2.1 刷新列表内放电速度概览卡片（包含全局放电速度、亮屏放电速度、息屏放电速度三个主要模块）
+        // 2.1 刷新列表内三合一融合核心看板（满电容量/SOH + 实测双区 + 预测基准速率与续航）
         val currentLevel = snapshot.levelPercent.toFloat()
         val currentEnergy = snapshot.energyWh
         val currentTemp = snapshot.temperature
@@ -2534,161 +2548,35 @@ class PowerUsageFragment : Fragment() {
     }
 
     /**
-     * 同步刷新顶部核心功耗指标卡片内亮屏与息屏时长下方的 2dp 占比微条进度。
-     *
-     * @param onDurationMs 亮屏累计物理时长（单位：毫秒）
-     * @param offDurationMs 息屏累计物理时长（单位：毫秒）
-     * @param totalDurationMs 总统计周期物理时长（单位：毫秒）
-     */
-    private fun updateSummaryDurationProgressBars(
-        onDurationMs: Long,
-        offDurationMs: Long,
-        totalDurationMs: Long
-    ) {
-        if (_binding == null) return
-        binding.progressMetricScreenOnRatio.progress =
-            PowerDischargeMetricsViewBinder.calculateDurationRatioProgress(onDurationMs, totalDurationMs)
-        binding.progressMetricScreenOffRatio.progress =
-            PowerDischargeMetricsViewBinder.calculateDurationRatioProgress(offDurationMs, totalDurationMs)
-    }
-
-    /**
-     * 将包含数值和括号百分比的文本（如 "02h27m (69.8%)" 或 "4.391Wh (17.3%)"）转换为富文本，
-     * 括号前保留单个空格间隔，并将括号及内部百分比整体按比例缩小、恢复常规字重并应用次要灰阶色调，突出主数值可读性。
-     *
-     * @param mainText 前置主要数值文本（如 "02h27m" 或 "4.391Wh"）
-     * @param percentText 括号内的百分比文本（如 "69.8%" 或 "100%"）
-     * @return 格式化后的富文本对象 [CharSequence]
-     */
-    private fun formatValueWithSmallPercent(mainText: String, percentText: String): CharSequence {
-        val percentColor = context?.let { ContextCompat.getColor(it, R.color.power_summary_percent_text) }
-        return UnitSpanFormatter.formatValueWithSmallPercent(
-            mainText = mainText,
-            percentText = percentText,
-            percentColor = percentColor
-        )
-    }
-
-    /**
-     * 将毫秒时长按 "00m00s" 规范格式化为紧凑友好文本。
-     * 当小于 1 小时时展示为分秒格式（如 "00m00s"、"13m44s"、"49m55s"）；
-     * 当大于等于 1 小时且小于 1 天时展示为时分格式（如 "01h03m"）；
-     * 当大于等于 1 天时展示为天时格式（如 "01d03h"）。
-     *
-     * @param ms 物理持续时长毫秒值
-     * @param fallbackText 当毫秒值为 0 或无效时的备用文本
-     * @return 格式化后的紧凑时长字符串（如 "00m00s"、"13m44s"）
-     */
-    private fun formatCardDuration(ms: Long, fallbackText: String): String {
-        if (ms <= 0L) {
-            return if (fallbackText.isNotBlank()) fallbackText else "00m00s"
-        }
-        val totalSec = ms / 1000L
-        val days = totalSec / 86400L
-        val hours = (totalSec % 86400L) / 3600L
-        val minutes = (totalSec % 3600L) / 60L
-        val seconds = totalSec % 60L
-        return when {
-            days > 0L -> String.format(Locale.getDefault(), "%02dd%02dh", days, hours)
-            hours > 0L -> String.format(Locale.getDefault(), "%02dh%02dm", hours, minutes)
-            else -> String.format(Locale.getDefault(), "%02dm%02ds", minutes, seconds)
-        }
-    }
-
-    /**
-     * 响应时间轴游标滑动事件，以高能效方式实时联动刷新顶部核心功耗指标卡片。
-     * 展示从起始点至当前游标触控时刻的阶段累计数据，并在耗电统计主标题右侧以 12sp 规格动态呈现当前游标时间点。
+     * 响应时间轴游标滑动事件，实时刷新 1 行吸顶摘要栏与标题栏游标时间点。
+     * 列表内融合卡片的实测与预测指标同步由适配器 [AppPowerUsageAdapter.updateCursorInspectionStats] 驱动。
      *
      * @param subStats 阶段子区间累计统计快照对象
      */
     private fun updateCursorPowerMetrics(subStats: com.battery.analysis.timeline.util.SubIntervalOverviewStats) {
         if (_binding == null) return
 
-        val totalDurationMs = subStats.totalDurationMs
-        val onDurationMs = subStats.screenOnDurationMs
-        val offDurationMs = subStats.screenOffDurationMs
+        val cachedResult = adapter.getCachedTripleRuntimeResult()
+        val cachedSevenDays = adapter.getCachedSevenDaysStats()
+        val remGlobalMs = cachedResult?.globalEstimate?.remainingMs
+        val fullGlobalMs = cachedSevenDays?.v2Result?.fullRuntimeMs
+            ?: cachedResult?.globalEstimate?.benchmarkFullMs
 
-        val onDurationRatioStr = if (totalDurationMs > 0L) {
-            val ratio = (onDurationMs.toDouble() / totalDurationMs.toDouble() * 100.0).coerceIn(0.0, 100.0)
-            String.format(Locale.getDefault(), "%.1f%%", ratio)
-        } else {
-            "0.0%"
-        }
+        PowerDischargeMetricsViewBinder.bindStickySummaryBar(
+            tvOnTime = binding.tvStickyOnTime,
+            tvOnSpeed = binding.tvStickyOnSpeed,
+            tvOffTime = binding.tvStickyOffTime,
+            tvOffSpeed = binding.tvStickyOffSpeed,
+            tvGlobalRemaining = binding.tvStickyGlobalRemaining,
+            onDurationMs = subStats.screenOnDurationMs,
+            offDurationMs = subStats.screenOffDurationMs,
+            onSessionRate = subStats.screenOnDischargeRate,
+            offSessionRate = subStats.screenOffDischargeRate,
+            remainingGlobalMs = remGlobalMs,
+            fullGlobalMs = fullGlobalMs
+        )
 
-        val offDurationRatioStr = if (totalDurationMs > 0L) {
-            val ratio = (offDurationMs.toDouble() / totalDurationMs.toDouble() * 100.0).coerceIn(0.0, 100.0)
-            String.format(Locale.getDefault(), "%.1f%%", ratio)
-        } else {
-            "0.0%"
-        }
-
-        val onDurationStr = formatCardDuration(onDurationMs, "")
-        val offDurationStr = formatCardDuration(offDurationMs, "")
-        val totalDurationStr = formatCardDuration(totalDurationMs, "")
-
-        val baseTotalEnergy = currentPrefixData?.totalCapacityWh?.takeIf { it > 0f }
-            ?: lastRenderedPackage?.batterySnapshot?.totalEnergyWh?.takeIf { it > 0f }
-
-        val onEnergyRatioStr = if (baseTotalEnergy != null && baseTotalEnergy > 0f) {
-            val ratio = (subStats.screenOnEnergyWh / baseTotalEnergy * 100f)
-            String.format(Locale.getDefault(), "%.1f%%", ratio)
-        } else {
-            "--%"
-        }
-
-        val offEnergyRatioStr = if (baseTotalEnergy != null && baseTotalEnergy > 0f) {
-            val ratio = (subStats.screenOffEnergyWh / baseTotalEnergy * 100f)
-            String.format(Locale.getDefault(), "%.1f%%", ratio)
-        } else {
-            "--%"
-        }
-
-        val globalEnergyRatioStr = if (baseTotalEnergy != null && baseTotalEnergy > 0f) {
-            val ratio = (subStats.totalEnergyWh / baseTotalEnergy * 100f)
-            String.format(Locale.getDefault(), "%.1f%%", ratio)
-        } else {
-            "--%"
-        }
-
-        val onPowerStr = if (subStats.screenOnPowerWatts >= 0.05f) {
-            String.format(Locale.getDefault(), "%.2fW", subStats.screenOnPowerWatts)
-        } else {
-            "--"
-        }
-        val avgPowerStr = if (subStats.avgPowerWatts >= 0.05f) {
-            String.format(Locale.getDefault(), "%.2fW", subStats.avgPowerWatts)
-        } else {
-            "--"
-        }
-        val offPowerStr = if (subStats.screenOffPowerWatts >= 0.05f) {
-            String.format(Locale.getDefault(), "%.2fW", subStats.screenOffPowerWatts)
-        } else {
-            "--"
-        }
-
-        // 第一行：亮屏数据
-        val onEnergyText = BatteryEnergyCalculator.formatDisplayEnergy(subStats.screenOnEnergyWh, currentDisplayUnit)
-        binding.tvMetricScreenOnTime.setUnitText(formatValueWithSmallPercent(onDurationStr, onDurationRatioStr))
-        binding.tvMetricScreenOnEnergy.setUnitText(formatValueWithSmallPercent(onEnergyText, onEnergyRatioStr))
-        binding.tvMetricScreenOnPower.setUnitText(onPowerStr)
-        binding.tvMetricScreenOnSpeed.setUnitText(PowerDischargeMetricsViewBinder.formatDischargeRateSpannable(subStats.screenOnDischargeRate))
-
-        // 第二行：息屏数据
-        val offEnergyText = BatteryEnergyCalculator.formatDisplayEnergy(subStats.screenOffEnergyWh, currentDisplayUnit)
-        binding.tvMetricScreenOffTime.setUnitText(formatValueWithSmallPercent(offDurationStr, offDurationRatioStr))
-        binding.tvMetricScreenOffEnergy.setUnitText(formatValueWithSmallPercent(offEnergyText, offEnergyRatioStr))
-        binding.tvMetricScreenOffPower.setUnitText(offPowerStr)
-        binding.tvMetricScreenOffSpeed.setUnitText(PowerDischargeMetricsViewBinder.formatDischargeRateSpannable(subStats.screenOffDischargeRate))
-
-        // 第三行：全局数据
-        val totalEnergyText = BatteryEnergyCalculator.formatDisplayEnergy(subStats.totalEnergyWh, currentDisplayUnit)
-        binding.tvMetricGlobalTime.setUnitText(formatValueWithSmallPercent(totalDurationStr, "100%"))
-        binding.tvMetricGlobalEnergy.setUnitText(formatValueWithSmallPercent(totalEnergyText, globalEnergyRatioStr))
-        binding.tvMetricGlobalPower.setUnitText(avgPowerStr)
-        binding.tvMetricGlobalSpeed.setUnitText(PowerDischargeMetricsViewBinder.formatDischargeRateSpannable(subStats.globalDischargeRate))
-        updateSummaryDurationProgressBars(onDurationMs, offDurationMs, totalDurationMs)
-
-        // 动态指示当前查看阶段的时间点，在主标题右侧以 12sp 规格呈现
+        // 动态指示当前查看阶段的时间点，在主标题右侧以 14sp 规格呈现
         val timeStr = threadLocalCursorTimeFormatter.get()?.format(Date(subStats.targetTimestamp)) ?: ""
         binding.tvPowerTitle.text = getString(R.string.power_stats_title)
         if (timeStr.isNotEmpty()) {
@@ -2701,115 +2589,14 @@ class PowerUsageFragment : Fragment() {
     }
 
     /**
-     * 还原顶部核心功耗指标卡片至全周期静态统计数据，并重置标题文本与清空隐藏游标时刻。
+     * 还原 1 行吸顶摘要栏至全周期常规统计数据，并重置标题文本与清空隐藏游标时刻。
      */
     private fun restoreNormalPowerMetrics() {
         if (_binding == null) return
-        val pkg = lastRenderedPackage ?: return
-        val overview = pkg.overviewStats
-        val snapshot = pkg.batterySnapshot
-
-        val onEnergy = overview.screenOnEnergyWh
-        val offEnergy = overview.screenOffEnergyWh
-        val totalEnergy = overview.totalEnergyWh
-        val totalCapacityWh = snapshot.totalEnergyWh
-            ?: powerManager.getTotalEnergyWh()
-            ?: powerManager.getEffectiveDeviceCapacityMah().takeIf { it > 0f }?.let {
-                BatteryEnergyCalculator.calculateTotalEnergyWh(it)
-            }
-        val (predictionCapacityWh, _) = BatteryCapacityManager.getInstance(requireContext())
-            .getPredictedFullCapacityWithFallback(totalCapacityWh)
-        val baseTotalEnergy = predictionCapacityWh?.takeIf { it > 0f } ?: totalCapacityWh?.takeIf { it > 0f }
-
-        val onEnergyRatioStr = if (baseTotalEnergy != null) {
-            val ratio = (onEnergy / baseTotalEnergy * 100f)
-            String.format(Locale.getDefault(), "%.1f%%", ratio)
-        } else {
-            "--%"
-        }
-
-        val offEnergyRatioStr = if (baseTotalEnergy != null) {
-            val ratio = (offEnergy / baseTotalEnergy * 100f)
-            String.format(Locale.getDefault(), "%.1f%%", ratio)
-        } else {
-            "--%"
-        }
-
-        val globalEnergyRatioStr = if (baseTotalEnergy != null) {
-            val ratio = (totalEnergy / baseTotalEnergy * 100f)
-            String.format(Locale.getDefault(), "%.1f%%", ratio)
-        } else {
-            "--%"
-        }
-
-        val onDurationMs = if (overview.screenOnDurationMs > 0L) overview.screenOnDurationMs else parseDurationTextToMs(overview.screenOnDurationText)
-        val offDurationMs = if (overview.screenOffDurationMs > 0L) overview.screenOffDurationMs else parseDurationTextToMs(overview.screenOffDurationText)
-        val totalDurationMs = if (overview.totalDurationMs > 0L) overview.totalDurationMs else parseDurationTextToMs(overview.totalDurationText)
-
-        val onDurationRatioStr = if (totalDurationMs > 0L) {
-            val ratio = (onDurationMs.toDouble() / totalDurationMs.toDouble() * 100.0).coerceIn(0.0, 100.0)
-            String.format(Locale.getDefault(), "%.1f%%", ratio)
-        } else {
-            "0.0%"
-        }
-
-        val offDurationRatioStr = if (totalDurationMs > 0L) {
-            val ratio = (offDurationMs.toDouble() / totalDurationMs.toDouble() * 100.0).coerceIn(0.0, 100.0)
-            String.format(Locale.getDefault(), "%.1f%%", ratio)
-        } else {
-            "0.0%"
-        }
-
-        val onDurationStr = formatCardDuration(onDurationMs, overview.screenOnDurationText)
-        val offDurationStr = formatCardDuration(offDurationMs, overview.screenOffDurationText)
-        val totalDurationStr = formatCardDuration(totalDurationMs, overview.totalDurationText)
-
-        val onPowerStr = if (overview.screenOnPowerWatts >= 0.05f) {
-            String.format(Locale.getDefault(), "%.2fW", overview.screenOnPowerWatts)
-        } else {
-            "--"
-        }
-        val avgPowerStr = if (overview.avgPowerWatts >= 0.05f) {
-            String.format(Locale.getDefault(), "%.2fW", overview.avgPowerWatts)
-        } else {
-            "--"
-        }
-        val offPowerStr = if (overview.screenOffPowerWatts >= 0.05f) {
-            String.format(Locale.getDefault(), "%.2fW", overview.screenOffPowerWatts)
-        } else {
-            "--"
-        }
-
-        val capWh = predictionCapacityWh ?: totalCapacityWh
-        val (onSessionRate, _) = PowerDischargeMetricsViewBinder.calculateSessionDischargeRate(
-            BatteryEnergyCalculator.ROW_SCREEN_ON, capWh, overview
+        syncStickySummaryBar(
+            tripleResult = adapter.getCachedTripleRuntimeResult(),
+            sevenDaysStats = adapter.getCachedSevenDaysStats()
         )
-        val (offSessionRate, _) = PowerDischargeMetricsViewBinder.calculateSessionDischargeRate(
-            BatteryEnergyCalculator.ROW_SCREEN_OFF, capWh, overview
-        )
-        val (globalSessionRate, _) = PowerDischargeMetricsViewBinder.calculateSessionDischargeRate(
-            BatteryEnergyCalculator.ROW_GLOBAL, capWh, overview
-        )
-
-        val onEnergyText = BatteryEnergyCalculator.formatDisplayEnergy(onEnergy, currentDisplayUnit)
-        binding.tvMetricScreenOnTime.setUnitText(formatValueWithSmallPercent(onDurationStr, onDurationRatioStr))
-        binding.tvMetricScreenOnEnergy.setUnitText(formatValueWithSmallPercent(onEnergyText, onEnergyRatioStr))
-        binding.tvMetricScreenOnPower.setUnitText(onPowerStr)
-        binding.tvMetricScreenOnSpeed.setUnitText(PowerDischargeMetricsViewBinder.formatDischargeRateSpannable(onSessionRate))
-
-        val offEnergyText = BatteryEnergyCalculator.formatDisplayEnergy(offEnergy, currentDisplayUnit)
-        binding.tvMetricScreenOffTime.setUnitText(formatValueWithSmallPercent(offDurationStr, offDurationRatioStr))
-        binding.tvMetricScreenOffEnergy.setUnitText(formatValueWithSmallPercent(offEnergyText, offEnergyRatioStr))
-        binding.tvMetricScreenOffPower.setUnitText(offPowerStr)
-        binding.tvMetricScreenOffSpeed.setUnitText(PowerDischargeMetricsViewBinder.formatDischargeRateSpannable(offSessionRate))
-
-        val totalEnergyText = BatteryEnergyCalculator.formatDisplayEnergy(totalEnergy, currentDisplayUnit)
-        binding.tvMetricGlobalTime.setUnitText(formatValueWithSmallPercent(totalDurationStr, "100%"))
-        binding.tvMetricGlobalEnergy.setUnitText(formatValueWithSmallPercent(totalEnergyText, globalEnergyRatioStr))
-        binding.tvMetricGlobalPower.setUnitText(avgPowerStr)
-        binding.tvMetricGlobalSpeed.setUnitText(PowerDischargeMetricsViewBinder.formatDischargeRateSpannable(globalSessionRate))
-        updateSummaryDurationProgressBars(onDurationMs, offDurationMs, totalDurationMs)
-
         binding.tvPowerTitle.text = getString(R.string.power_stats_title)
         binding.tvPowerCursorTime.text = ""
         binding.tvPowerCursorTime.visibility = View.GONE
@@ -3191,9 +2978,7 @@ class PowerUsageFragment : Fragment() {
 
         val hint = getString(R.string.power_history_banner_format, record.recordTime)
         adapter.setSnapshotBanner(visible = true, hint = hint)
-        binding.cardPowerMetrics.visibility = View.VISIBLE
-        binding.cardPowerMetrics.alpha = 1f
-        binding.cardPowerMetrics.translationY = 0f
+        updateStickySummaryVisibility(animate = false)
 
         viewLifecycleOwner.lifecycleScope.launch(Dispatchers.IO) {
             val fullPackage = record.toFullPowerPackage(requireContext())

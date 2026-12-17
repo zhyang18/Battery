@@ -23,6 +23,7 @@ import com.battery.analysis.db.PowerUsageDbHelper
 import com.battery.analysis.manager.PowerUsageManager
 import com.battery.analysis.model.PowerHistorySummary
 import com.battery.analysis.model.PowerUsageRecord
+import com.battery.analysis.ui.view.applyThemeStyle
 import com.battery.analysis.util.setUnitText
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -246,7 +247,7 @@ class PowerHistoryActivity : AppCompatActivity() {
         binding.layoutSelectAll.setOnLongClickListener(selectAllLongClickListener)
 
         // 5. 下拉刷新
-        binding.swipeRefresh.setColorSchemeResources(R.color.nav_item_selected)
+        binding.swipeRefresh.applyThemeStyle()
         binding.swipeRefresh.setOnRefreshListener {
             loadHistoryList(isPullToRefresh = true)
         }

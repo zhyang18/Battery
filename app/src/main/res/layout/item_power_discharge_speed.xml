@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+<com.google.android.material.card.MaterialCardView xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:app="http://schemas.android.com/apk/res-auto"
     xmlns:tools="http://schemas.android.com/tools"
     android:id="@+id/layout_discharge_speed_root"
@@ -7,365 +7,973 @@
     android:layout_height="wrap_content"
     android:layout_marginTop="2dp"
     android:layout_marginBottom="2dp"
-    android:baselineAligned="false"
-    android:orientation="horizontal"
-    android:weightSum="3">
+    app:cardBackgroundColor="#14888888"
+    app:cardCornerRadius="14dp"
+    app:cardElevation="0dp"
+    app:strokeWidth="0dp">
 
-    <!-- 卡片 1：亮屏放电速度 -->
-    <com.google.android.material.card.MaterialCardView
-        android:id="@+id/card_screen_on_speed"
-        android:layout_width="0dp"
+    <LinearLayout
+        android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:layout_marginEnd="2dp"
-        android:layout_weight="1"
-        android:clickable="true"
-        android:focusable="true"
-        android:foreground="?attr/selectableItemBackground"
-        app:cardBackgroundColor="#14888888"
-        app:cardCornerRadius="14dp"
-        app:cardElevation="0dp"
-        app:strokeWidth="0dp">
+        android:orientation="vertical"
+        android:paddingHorizontal="6dp"
+        android:paddingVertical="7dp">
 
+        <!-- 1. 顶部可选模块：预估满电容量 + SOH 可折叠标题栏（首页展示，历史快照详情页自动隐藏） -->
         <LinearLayout
+            android:id="@+id/layout_fused_capacity_section"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:orientation="vertical"
-            android:paddingHorizontal="5dp"
-            android:paddingVertical="7dp">
+            android:visibility="gone"
+            tools:visibility="visible">
 
-            <!-- 第一行：放电速度百分比数值（靠左） + 亮屏标签文字（靠右，无固定类别色点干扰） -->
             <LinearLayout
+                android:id="@+id/layout_collapsed_header"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
+                android:background="?attr/selectableItemBackground"
+                android:clickable="true"
+                android:focusable="true"
                 android:gravity="center_vertical"
-                android:orientation="horizontal">
+                android:orientation="horizontal"
+                android:paddingHorizontal="2dp"
+                android:paddingVertical="2dp">
 
                 <TextView
-                    android:id="@+id/tv_screen_on_speed"
+                    android:id="@+id/tv_collapsed_charge"
                     android:layout_width="0dp"
                     android:layout_height="wrap_content"
                     android:layout_weight="1"
+                    android:ellipsize="end"
                     android:fontFeatureSettings="tnum"
-                    android:gravity="start|center_vertical"
-                    android:textColor="?android:attr/textColorPrimary"
-                    android:textSize="16.5sp"
-                    android:textStyle="bold"
-                    tools:text="7.7%/h" />
+                    android:maxLines="1"
+                    android:singleLine="true"
+                    android:textColor="?android:attr/textColorSecondary"
+                    android:textSize="11.5sp"
+                    tools:text="预估满电容量: 6546 mAh • 25.20 Wh" />
 
                 <TextView
-                    android:id="@+id/tv_screen_on_title"
+                    android:id="@+id/tv_collapsed_badge"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
+                    android:layout_marginStart="4dp"
+                    android:fontFeatureSettings="tnum"
+                    android:gravity="center"
+                    android:paddingHorizontal="7dp"
+                    android:paddingVertical="2dp"
+                    android:textColor="#10b981"
+                    android:textSize="10sp"
+                    android:textStyle="bold"
+                    tools:text="SOH 81.8%" />
+
+                <ImageView
+                    android:id="@+id/iv_expand_arrow"
+                    android:layout_width="16dp"
+                    android:layout_height="16dp"
                     android:layout_marginStart="2dp"
-                    android:gravity="end|center_vertical"
-                    android:singleLine="true"
-                    android:text="@string/power_header_screen_on"
-                    android:textColor="?android:attr/textColorSecondary"
-                    android:textSize="11sp" />
+                    android:contentDescription="@null"
+                    android:src="@drawable/ic_arrow_drop_down"
+                    app:tint="?android:attr/textColorSecondary" />
             </LinearLayout>
 
-            <!-- 第二行：剩余续航 / 满电预测续航时间 -->
+            <!-- 点击 SOH 标题栏后平滑展开的双轨容量与全景诊断区 -->
             <LinearLayout
+                android:id="@+id/layout_expanded_content"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="5dp"
-                android:gravity="center_vertical"
-                android:orientation="horizontal">
+                android:orientation="vertical"
+                android:visibility="gone"
+                tools:visibility="gone">
 
-                <TextView
-                    android:id="@+id/tv_screen_on_remaining"
-                    android:layout_width="0dp"
+                <LinearLayout
+                    android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:layout_weight="1"
-                    android:ellipsize="end"
-                    android:fontFeatureSettings="tnum"
-                    android:gravity="start|center_vertical"
-                    android:letterSpacing="-0.01"
-                    android:singleLine="true"
-                    android:textColor="?android:attr/textColorPrimary"
-                    android:textSize="11sp"
-                    android:textStyle="bold"
-                    tools:text="05h31m" />
+                    android:baselineAligned="false"
+                    android:orientation="horizontal">
 
-                <TextView
-                    android:id="@+id/tv_screen_on_divider"
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:layout_marginHorizontal="2dp"
-                    android:gravity="center"
-                    android:singleLine="true"
-                    android:text="/"
-                    android:textColor="?android:attr/textColorSecondary"
-                    android:textSize="11sp" />
+                    <LinearLayout
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_marginEnd="3dp"
+                        android:layout_weight="1"
+                        android:background="@drawable/bg_capacity_sub_card"
+                        android:orientation="vertical"
+                        android:paddingHorizontal="9dp"
+                        android:paddingVertical="7dp">
 
-                <TextView
-                    android:id="@+id/tv_screen_on_remaining_label"
-                    android:layout_width="0dp"
+                        <TextView
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:text="@string/capacity_remaining_charge_title"
+                            android:textColor="?android:attr/textColorSecondary"
+                            android:textSize="9.5sp" />
+
+                        <TextView
+                            android:id="@+id/tv_val_remaining_charge"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="2dp"
+                            android:fontFeatureSettings="tnum"
+                            android:textColor="?android:attr/textColorPrimary"
+                            android:textSize="15sp"
+                            android:textStyle="bold"
+                            tools:text="1,506 mAh" />
+
+                        <TextView
+                            android:id="@+id/tv_sub_remaining_charge"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="1dp"
+                            android:textColor="?android:attr/textColorSecondary"
+                            android:textSize="9sp"
+                            tools:text="物理电荷 · 23%" />
+                    </LinearLayout>
+
+                    <LinearLayout
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_marginStart="3dp"
+                        android:layout_weight="1"
+                        android:background="@drawable/bg_capacity_sub_card"
+                        android:orientation="vertical"
+                        android:paddingHorizontal="9dp"
+                        android:paddingVertical="7dp">
+
+                        <TextView
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:text="@string/capacity_remaining_energy_title"
+                            android:textColor="?android:attr/textColorSecondary"
+                            android:textSize="9.5sp" />
+
+                        <TextView
+                            android:id="@+id/tv_val_remaining_energy"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="2dp"
+                            android:fontFeatureSettings="tnum"
+                            android:textColor="#10b981"
+                            android:textSize="15sp"
+                            android:textStyle="bold"
+                            tools:text="5.80 Wh" />
+
+                        <TextView
+                            android:id="@+id/tv_sub_remaining_energy"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="1dp"
+                            android:textColor="?android:attr/textColorSecondary"
+                            android:textSize="9sp"
+                            tools:text="3.85V 标称工作平台" />
+                    </LinearLayout>
+                </LinearLayout>
+
+                <LinearLayout
+                    android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:layout_weight="1"
-                    android:ellipsize="end"
-                    android:fontFeatureSettings="tnum"
-                    android:gravity="end|center_vertical"
-                    android:letterSpacing="-0.01"
-                    android:singleLine="true"
-                    android:text="--"
-                    android:textColor="?android:attr/textColorSecondary"
-                    android:textSize="11sp"
-                    tools:text="13h01m" />
+                    android:layout_marginTop="5dp"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal"
+                    android:paddingHorizontal="2dp">
+
+                    <TextView
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:text="@string/capacity_fcc_baseline_label"
+                        android:textColor="?android:attr/textColorSecondary"
+                        android:textSize="10.5sp" />
+
+                    <TextView
+                        android:id="@+id/tv_val_fcc_baseline"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:fontFeatureSettings="tnum"
+                        android:textColor="?android:attr/textColorPrimary"
+                        android:textSize="10.5sp"
+                        android:textStyle="bold"
+                        tools:text="6,546 mAh" />
+
+                    <TextView
+                        android:id="@+id/tv_val_fcc_badge"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_marginStart="5dp"
+                        android:gravity="center"
+                        android:paddingHorizontal="6dp"
+                        android:paddingVertical="2.5dp"
+                        android:textColor="#10b981"
+                        android:textSize="9sp"
+                        tools:text="已收敛" />
+
+                    <View
+                        android:layout_width="0dp"
+                        android:layout_height="1dp"
+                        android:layout_weight="1" />
+
+                    <TextView
+                        android:id="@+id/btn_open_diagnosis"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:background="@drawable/bg_capacity_diagnosis_btn"
+                        android:clickable="true"
+                        android:focusable="true"
+                        android:gravity="center"
+                        android:paddingHorizontal="8dp"
+                        android:paddingVertical="2.5dp"
+                        android:text="@string/capacity_open_diagnosis"
+                        android:textColor="#10b981"
+                        android:textSize="9.5sp"
+                        android:textStyle="bold" />
+                </LinearLayout>
             </LinearLayout>
 
-            <!-- 第三行：剩余续航与满电续航进度占比指示条 (高度 3dp) -->
-            <com.google.android.material.progressindicator.LinearProgressIndicator
-                android:id="@+id/progress_screen_on_remaining"
+            <View
+                android:id="@+id/view_capacity_divider"
                 android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="6dp"
-                android:max="1000"
-                app:indicatorColor="@color/power_remaining_progress_indicator"
-                app:indicatorInset="0dp"
-                app:trackColor="@color/power_card_track_bg"
-                app:trackCornerRadius="2dp"
-                app:trackThickness="3dp"
-                tools:progress="424" />
+                android:layout_height="1dp"
+                android:layout_marginTop="5dp"
+                android:layout_marginBottom="5dp"
+                android:background="@color/power_card_divider" />
         </LinearLayout>
-    </com.google.android.material.card.MaterialCardView>
 
-    <!-- 卡片 2：息屏放电速度 -->
-    <com.google.android.material.card.MaterialCardView
-        android:id="@+id/card_screen_off_speed"
-        android:layout_width="0dp"
-        android:layout_height="wrap_content"
-        android:layout_marginStart="2dp"
-        android:layout_marginEnd="2dp"
-        android:layout_weight="1"
-        android:clickable="true"
-        android:focusable="true"
-        android:foreground="?attr/selectableItemBackground"
-        app:cardBackgroundColor="#14888888"
-        app:cardCornerRadius="14dp"
-        app:cardElevation="0dp"
-        app:strokeWidth="0dp">
-
+        <!-- 2. 亮屏 / 息屏构成双色图例（进度条内嵌于下方融合卡片顶边做柔透发丝收口） -->
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:orientation="vertical"
-            android:paddingHorizontal="5dp"
-            android:paddingVertical="7dp">
+            android:layout_marginBottom="5dp"
+            android:gravity="center_vertical"
+            android:orientation="horizontal"
+            android:paddingHorizontal="2dp">
 
-            <!-- 第一行：放电速度百分比数值（靠左） + 息屏标签文字（靠右） -->
+            <TextView
+                android:id="@+id/tv_fused_legend_hint"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:ellipsize="end"
+                android:singleLine="true"
+                android:text="@string/power_fused_legend_hint"
+                android:textColor="?android:attr/textColorSecondary"
+                android:textSize="10sp" />
+
             <LinearLayout
-                android:layout_width="match_parent"
+                android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:gravity="center_vertical"
                 android:orientation="horizontal">
 
-                <TextView
-                    android:id="@+id/tv_screen_off_speed"
-                    android:layout_width="0dp"
-                    android:layout_height="wrap_content"
-                    android:layout_weight="1"
-                    android:fontFeatureSettings="tnum"
-                    android:gravity="start|center_vertical"
-                    android:textColor="?android:attr/textColorPrimary"
-                    android:textSize="16.5sp"
-                    android:textStyle="bold"
-                    tools:text="0.9%/h" />
+                <View
+                    android:layout_width="5dp"
+                    android:layout_height="5dp"
+                    android:layout_marginEnd="3dp"
+                    android:background="@drawable/bg_power_status_dot"
+                    android:backgroundTint="@color/power_fused_card_on_accent" />
 
                 <TextView
-                    android:id="@+id/tv_screen_off_title"
+                    android:id="@+id/tv_fused_legend_on"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:layout_marginStart="2dp"
-                    android:gravity="end|center_vertical"
-                    android:singleLine="true"
-                    android:text="@string/power_header_screen_off"
-                    android:textColor="?android:attr/textColorSecondary"
-                    android:textSize="11sp" />
-            </LinearLayout>
-
-            <!-- 第二行：剩余续航 / 满电预测续航时间 -->
-            <LinearLayout
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="5dp"
-                android:gravity="center_vertical"
-                android:orientation="horizontal">
-
-                <TextView
-                    android:id="@+id/tv_screen_off_remaining"
-                    android:layout_width="0dp"
-                    android:layout_height="wrap_content"
-                    android:layout_weight="1"
-                    android:ellipsize="end"
                     android:fontFeatureSettings="tnum"
-                    android:gravity="start|center_vertical"
-                    android:letterSpacing="-0.01"
                     android:singleLine="true"
-                    android:textColor="?android:attr/textColorPrimary"
-                    android:textSize="11sp"
+                    android:textColor="@color/power_fused_card_on_accent"
+                    android:textSize="10sp"
                     android:textStyle="bold"
-                    tools:text="21h37m" />
+                    tools:text="亮 77.0%" />
+
+                <View
+                    android:layout_width="5dp"
+                    android:layout_height="5dp"
+                    android:layout_marginStart="8dp"
+                    android:layout_marginEnd="3dp"
+                    android:background="@drawable/bg_power_status_dot"
+                    android:backgroundTint="@color/power_fused_card_off_accent" />
 
                 <TextView
-                    android:id="@+id/tv_screen_off_divider"
+                    android:id="@+id/tv_fused_legend_off"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:layout_marginHorizontal="2dp"
-                    android:gravity="center"
-                    android:singleLine="true"
-                    android:text="/"
-                    android:textColor="?android:attr/textColorSecondary"
-                    android:textSize="11sp" />
-
-                <TextView
-                    android:id="@+id/tv_screen_off_remaining_label"
-                    android:layout_width="0dp"
-                    android:layout_height="wrap_content"
-                    android:layout_weight="1"
-                    android:ellipsize="end"
                     android:fontFeatureSettings="tnum"
-                    android:gravity="end|center_vertical"
-                    android:letterSpacing="-0.01"
                     android:singleLine="true"
-                    android:text="--"
-                    android:textColor="?android:attr/textColorSecondary"
-                    android:textSize="11sp"
-                    tools:text="04d13h" />
+                    android:textColor="@color/power_fused_card_off_accent"
+                    android:textSize="10sp"
+                    android:textStyle="bold"
+                    tools:text="息 23.0%" />
             </LinearLayout>
-
-            <!-- 第三行：剩余续航与满电续航进度占比指示条 (高度 3dp) -->
-            <com.google.android.material.progressindicator.LinearProgressIndicator
-                android:id="@+id/progress_screen_off_remaining"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="6dp"
-                android:max="1000"
-                app:indicatorColor="@color/power_remaining_progress_indicator"
-                app:indicatorInset="0dp"
-                app:trackColor="@color/power_card_track_bg"
-                app:trackCornerRadius="2dp"
-                app:trackThickness="3dp"
-                tools:progress="198" />
         </LinearLayout>
-    </com.google.android.material.card.MaterialCardView>
 
-    <!-- 卡片 3：全局放电速度 -->
-    <com.google.android.material.card.MaterialCardView
-        android:id="@+id/card_global_speed"
-        android:layout_width="0dp"
-        android:layout_height="wrap_content"
-        android:layout_marginStart="2dp"
-        android:layout_weight="1"
-        android:clickable="true"
-        android:focusable="true"
-        android:foreground="?attr/selectableItemBackground"
-        app:cardBackgroundColor="#14888888"
-        app:cardCornerRadius="14dp"
-        app:cardElevation="0dp"
-        app:strokeWidth="0dp">
-
-        <LinearLayout
+        <!-- 3. C-2 单卡片分区微染无缝融合布局（顶边 2dp 柔透发丝占比条 + 左 56% 本次实测 | 右 44% 预测基准双行） -->
+        <com.google.android.material.card.MaterialCardView
+            android:id="@+id/card_discharge_speed_group"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:orientation="vertical"
-            android:paddingHorizontal="5dp"
-            android:paddingVertical="7dp">
+            app:cardBackgroundColor="@android:color/transparent"
+            app:cardCornerRadius="10dp"
+            app:cardElevation="0dp"
+            app:strokeWidth="0dp">
 
-            <!-- 第一行：放电速度百分比数值（靠左） + 全局标签文字（靠右） -->
             <LinearLayout
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:gravity="center_vertical"
-                android:orientation="horizontal">
+                android:orientation="vertical">
 
-                <TextView
-                    android:id="@+id/tv_global_speed"
-                    android:layout_width="0dp"
-                    android:layout_height="wrap_content"
-                    android:layout_weight="1"
-                    android:fontFeatureSettings="tnum"
-                    android:gravity="start|center_vertical"
-                    android:textColor="?android:attr/textColorPrimary"
-                    android:textSize="16.5sp"
-                    android:textStyle="bold"
-                    tools:text="4.2%/h" />
+                <!-- 顶部内嵌 2dp 柔透发丝占比条（贴合 10dp 圆角顶边自然裁切，克制呈现亮屏/息屏构成） -->
+                <LinearLayout
+                    android:id="@+id/layout_fused_composition_bar"
+                    android:layout_width="match_parent"
+                    android:layout_height="2dp"
+                    android:background="@color/power_card_track_bg"
+                    android:orientation="horizontal">
 
-                <TextView
-                    android:id="@+id/tv_global_title"
-                    android:layout_width="wrap_content"
+                    <View
+                        android:id="@+id/view_fused_bar_on"
+                        android:layout_width="0dp"
+                        android:layout_height="match_parent"
+                        android:layout_weight="77"
+                        android:alpha="0.52"
+                        android:background="@color/power_fused_card_on_accent" />
+
+                    <View
+                        android:id="@+id/view_fused_bar_off"
+                        android:layout_width="0dp"
+                        android:layout_height="match_parent"
+                        android:layout_weight="23"
+                        android:alpha="0.44"
+                        android:background="@color/power_fused_card_off_accent" />
+                </LinearLayout>
+
+                <!-- 分区 1：亮屏（冷天青低冲突色调容器） -->
+                <LinearLayout
+                    android:id="@+id/card_screen_on_speed"
+                    android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:layout_marginStart="2dp"
-                    android:gravity="end|center_vertical"
-                    android:singleLine="true"
-                    android:text="@string/power_header_global"
-                    android:textColor="?android:attr/textColorSecondary"
-                    android:textSize="11sp" />
+                    android:background="@color/power_fused_card_on_bg"
+                    android:baselineAligned="false"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal"
+                    android:paddingHorizontal="7dp"
+                    android:paddingVertical="4.5dp"
+                    android:weightSum="100">
+
+                    <!-- 左侧 56%：本次亮屏实测（2 行） -->
+                    <LinearLayout
+                        android:id="@+id/layout_measured_screen_on"
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="56"
+                        android:background="?attr/selectableItemBackground"
+                        android:clickable="true"
+                        android:focusable="true"
+                        android:orientation="vertical">
+
+                        <LinearLayout
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:gravity="center_vertical"
+                            android:orientation="horizontal">
+
+                            <ImageView
+                                android:id="@+id/iv_fused_icon_screen_on"
+                                android:layout_width="17dp"
+                                android:layout_height="17dp"
+                                android:layout_marginEnd="4dp"
+                                android:background="@drawable/bg_power_fused_icon_on"
+                                android:contentDescription="@string/power_header_screen_on"
+                                android:padding="2.5dp"
+                                android:src="@drawable/ic_power_screen_on"
+                                app:tint="@color/power_fused_card_on_accent" />
+
+                            <TextView
+                                android:id="@+id/tv_screen_on_title"
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:singleLine="true"
+                                android:text="@string/power_header_screen_on"
+                                android:textColor="@color/power_fused_card_on_accent"
+                                android:textSize="11.5sp"
+                                android:textStyle="bold" />
+
+                            <TextView
+                                android:id="@+id/tv_measured_screen_on_time"
+                                android:layout_width="0dp"
+                                android:layout_height="wrap_content"
+                                android:layout_marginStart="4dp"
+                                android:layout_weight="1"
+                                android:ellipsize="end"
+                                android:fontFeatureSettings="tnum"
+                                android:letterSpacing="-0.01"
+                                android:singleLine="true"
+                                android:textColor="?android:attr/textColorPrimary"
+                                android:textSize="11.5sp"
+                                android:textStyle="bold"
+                                tools:text="01h23m" />
+
+                            <TextView
+                                android:id="@+id/tv_measured_screen_on_speed"
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:layout_marginStart="3dp"
+                                android:fontFeatureSettings="tnum"
+                                android:gravity="end|center_vertical"
+                                android:letterSpacing="-0.01"
+                                android:singleLine="true"
+                                android:textColor="?android:attr/textColorPrimary"
+                                android:textSize="11sp"
+                                android:textStyle="bold"
+                                tools:text="8.6%/h" />
+                        </LinearLayout>
+
+                        <LinearLayout
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="1.5dp"
+                            android:gravity="center_vertical"
+                            android:orientation="horizontal">
+
+                            <TextView
+                                android:id="@+id/tv_measured_screen_on_power"
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:fontFeatureSettings="tnum"
+                                android:letterSpacing="-0.01"
+                                android:singleLine="true"
+                                android:textColor="?android:attr/textColorSecondary"
+                                android:textSize="10.8sp"
+                                tools:text="2.16W" />
+
+                            <TextView
+                                android:id="@+id/tv_measured_screen_on_energy"
+                                android:layout_width="0dp"
+                                android:layout_height="wrap_content"
+                                android:layout_marginStart="4dp"
+                                android:layout_weight="1"
+                                android:background="?attr/selectableItemBackground"
+                                android:clickable="true"
+                                android:ellipsize="end"
+                                android:focusable="true"
+                                android:fontFeatureSettings="tnum"
+                                android:gravity="end|center_vertical"
+                                android:letterSpacing="-0.01"
+                                android:singleLine="true"
+                                android:textColor="?android:attr/textColorSecondary"
+                                android:textSize="10.8sp"
+                                tools:text="3.020Wh (12.0%)" />
+                        </LinearLayout>
+                    </LinearLayout>
+
+                    <!-- 中间 1dp 竖向微分割线 -->
+                    <View
+                        android:layout_width="1dp"
+                        android:layout_height="match_parent"
+                        android:layout_marginHorizontal="6dp"
+                        android:layout_marginVertical="1dp"
+                        android:background="@color/power_card_divider" />
+
+                    <!-- 右侧 44%：预测基准与续航（C-2 严格 2 行零增高） -->
+                    <LinearLayout
+                        android:id="@+id/layout_predicted_screen_on"
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="44"
+                        android:background="?attr/selectableItemBackground"
+                        android:clickable="true"
+                        android:focusable="true"
+                        android:orientation="vertical">
+
+                        <LinearLayout
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:gravity="center_vertical"
+                            android:orientation="horizontal">
+
+                            <TextView
+                                android:id="@+id/tv_screen_on_speed"
+                                android:layout_width="0dp"
+                                android:layout_height="wrap_content"
+                                android:layout_weight="1"
+                                android:ellipsize="end"
+                                android:fontFeatureSettings="tnum"
+                                android:gravity="start|center_vertical"
+                                android:letterSpacing="-0.01"
+                                android:singleLine="true"
+                                android:textColor="?android:attr/textColorPrimary"
+                                android:textSize="14sp"
+                                android:textStyle="bold"
+                                tools:text="7.5%/h" />
+
+                            <TextView
+                                android:id="@+id/tv_screen_on_remaining"
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:layout_marginStart="3dp"
+                                android:fontFeatureSettings="tnum"
+                                android:gravity="end|center_vertical"
+                                android:letterSpacing="-0.01"
+                                android:singleLine="true"
+                                android:textColor="?android:attr/textColorPrimary"
+                                android:textSize="12sp"
+                                android:textStyle="bold"
+                                tools:text="03h08m" />
+                        </LinearLayout>
+
+                        <LinearLayout
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="1.5dp"
+                            android:gravity="center_vertical"
+                            android:orientation="horizontal">
+
+                            <com.google.android.material.progressindicator.LinearProgressIndicator
+                                android:id="@+id/progress_screen_on_remaining"
+                                android:layout_width="0dp"
+                                android:layout_height="wrap_content"
+                                android:layout_marginEnd="5dp"
+                                android:layout_weight="1"
+                                android:max="1000"
+                                app:indicatorColor="@color/power_remaining_progress_indicator"
+                                app:indicatorInset="0dp"
+                                app:trackColor="@color/power_card_track_bg"
+                                app:trackCornerRadius="2dp"
+                                app:trackThickness="3dp"
+                                tools:progress="234" />
+
+                            <TextView
+                                android:id="@+id/tv_screen_on_remaining_label"
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:fontFeatureSettings="tnum"
+                                android:gravity="end|center_vertical"
+                                android:letterSpacing="-0.01"
+                                android:singleLine="true"
+                                android:text="--"
+                                android:textColor="?android:attr/textColorSecondary"
+                                android:textSize="10.5sp"
+                                tools:text="13h23m" />
+                        </LinearLayout>
+                    </LinearLayout>
+                </LinearLayout>
+
+                <!-- 分区 2：息屏（中性蓝灰底色，与下方「息屏时间构成」左卡严格同源呼应） -->
+                <LinearLayout
+                    android:id="@+id/card_screen_off_speed"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:background="@color/power_fused_card_off_bg"
+                    android:baselineAligned="false"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal"
+                    android:paddingHorizontal="7dp"
+                    android:paddingVertical="4.5dp"
+                    android:weightSum="100">
+
+                    <!-- 左侧 56%：本次息屏实测 -->
+                    <LinearLayout
+                        android:id="@+id/layout_measured_screen_off"
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="56"
+                        android:background="?attr/selectableItemBackground"
+                        android:clickable="true"
+                        android:focusable="true"
+                        android:orientation="vertical">
+
+                        <LinearLayout
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:gravity="center_vertical"
+                            android:orientation="horizontal">
+
+                            <ImageView
+                                android:id="@+id/iv_fused_icon_screen_off"
+                                android:layout_width="17dp"
+                                android:layout_height="17dp"
+                                android:layout_marginEnd="4dp"
+                                android:background="@drawable/bg_power_fused_icon_off"
+                                android:contentDescription="@string/power_header_screen_off"
+                                android:padding="2.5dp"
+                                android:src="@drawable/ic_power_screen_off"
+                                app:tint="@color/power_fused_card_off_accent" />
+
+                            <TextView
+                                android:id="@+id/tv_screen_off_title"
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:singleLine="true"
+                                android:text="@string/power_header_screen_off"
+                                android:textColor="@color/power_fused_card_off_accent"
+                                android:textSize="11.5sp"
+                                android:textStyle="bold" />
+
+                            <TextView
+                                android:id="@+id/tv_measured_screen_off_time"
+                                android:layout_width="0dp"
+                                android:layout_height="wrap_content"
+                                android:layout_marginStart="4dp"
+                                android:layout_weight="1"
+                                android:ellipsize="end"
+                                android:fontFeatureSettings="tnum"
+                                android:letterSpacing="-0.01"
+                                android:singleLine="true"
+                                android:textColor="?android:attr/textColorPrimary"
+                                android:textSize="11.5sp"
+                                android:textStyle="bold"
+                                tools:text="25m09s" />
+
+                            <TextView
+                                android:id="@+id/tv_measured_screen_off_speed"
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:layout_marginStart="3dp"
+                                android:fontFeatureSettings="tnum"
+                                android:gravity="end|center_vertical"
+                                android:letterSpacing="-0.01"
+                                android:singleLine="true"
+                                android:textColor="?android:attr/textColorPrimary"
+                                android:textSize="11sp"
+                                android:textStyle="bold"
+                                tools:text="1.7%/h" />
+                        </LinearLayout>
+
+                        <LinearLayout
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="1.5dp"
+                            android:gravity="center_vertical"
+                            android:orientation="horizontal">
+
+                            <TextView
+                                android:id="@+id/tv_measured_screen_off_power"
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:fontFeatureSettings="tnum"
+                                android:letterSpacing="-0.01"
+                                android:singleLine="true"
+                                android:textColor="?android:attr/textColorSecondary"
+                                android:textSize="10.8sp"
+                                tools:text="0.43W" />
+
+                            <TextView
+                                android:id="@+id/tv_measured_screen_off_energy"
+                                android:layout_width="0dp"
+                                android:layout_height="wrap_content"
+                                android:layout_marginStart="4dp"
+                                android:layout_weight="1"
+                                android:background="?attr/selectableItemBackground"
+                                android:clickable="true"
+                                android:ellipsize="end"
+                                android:focusable="true"
+                                android:fontFeatureSettings="tnum"
+                                android:gravity="end|center_vertical"
+                                android:letterSpacing="-0.01"
+                                android:singleLine="true"
+                                android:textColor="?android:attr/textColorSecondary"
+                                android:textSize="10.8sp"
+                                tools:text="0.181Wh (0.7%)" />
+                        </LinearLayout>
+                    </LinearLayout>
+
+                    <View
+                        android:layout_width="1dp"
+                        android:layout_height="match_parent"
+                        android:layout_marginHorizontal="6dp"
+                        android:layout_marginVertical="1dp"
+                        android:background="@color/power_card_divider" />
+
+                    <!-- 右侧 44%：预测息屏基准与待机续航 -->
+                    <LinearLayout
+                        android:id="@+id/layout_predicted_screen_off"
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="44"
+                        android:background="?attr/selectableItemBackground"
+                        android:clickable="true"
+                        android:focusable="true"
+                        android:orientation="vertical">
+
+                        <LinearLayout
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:gravity="center_vertical"
+                            android:orientation="horizontal">
+
+                            <TextView
+                                android:id="@+id/tv_screen_off_speed"
+                                android:layout_width="0dp"
+                                android:layout_height="wrap_content"
+                                android:layout_weight="1"
+                                android:ellipsize="end"
+                                android:fontFeatureSettings="tnum"
+                                android:gravity="start|center_vertical"
+                                android:letterSpacing="-0.01"
+                                android:singleLine="true"
+                                android:textColor="?android:attr/textColorPrimary"
+                                android:textSize="14sp"
+                                android:textStyle="bold"
+                                tools:text="0.9%/h" />
+
+                            <TextView
+                                android:id="@+id/tv_screen_off_remaining"
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:layout_marginStart="3dp"
+                                android:fontFeatureSettings="tnum"
+                                android:gravity="end|center_vertical"
+                                android:letterSpacing="-0.01"
+                                android:singleLine="true"
+                                android:textColor="?android:attr/textColorPrimary"
+                                android:textSize="12sp"
+                                android:textStyle="bold"
+                                tools:text="15h48m" />
+                        </LinearLayout>
+
+                        <LinearLayout
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="1.5dp"
+                            android:gravity="center_vertical"
+                            android:orientation="horizontal">
+
+                            <com.google.android.material.progressindicator.LinearProgressIndicator
+                                android:id="@+id/progress_screen_off_remaining"
+                                android:layout_width="0dp"
+                                android:layout_height="wrap_content"
+                                android:layout_marginEnd="5dp"
+                                android:layout_weight="1"
+                                android:max="1000"
+                                app:indicatorColor="@color/power_remaining_progress_indicator"
+                                app:indicatorInset="0dp"
+                                app:trackColor="@color/power_card_track_bg"
+                                app:trackCornerRadius="2dp"
+                                app:trackThickness="3dp"
+                                tools:progress="149" />
+
+                            <TextView
+                                android:id="@+id/tv_screen_off_remaining_label"
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:fontFeatureSettings="tnum"
+                                android:gravity="end|center_vertical"
+                                android:letterSpacing="-0.01"
+                                android:singleLine="true"
+                                android:text="--"
+                                android:textColor="?android:attr/textColorSecondary"
+                                android:textSize="10.5sp"
+                                tools:text="04d10h" />
+                        </LinearLayout>
+                    </LinearLayout>
+                </LinearLayout>
+
+                <!-- 分区 3：全局（柔紫低冲突色调容器） -->
+                <LinearLayout
+                    android:id="@+id/card_global_speed"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:background="@color/power_fused_card_global_bg"
+                    android:baselineAligned="false"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal"
+                    android:paddingHorizontal="7dp"
+                    android:paddingVertical="4.5dp"
+                    android:weightSum="100">
+
+                    <!-- 左侧 56%：本次全局实测 -->
+                    <LinearLayout
+                        android:id="@+id/layout_measured_global"
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="56"
+                        android:background="?attr/selectableItemBackground"
+                        android:clickable="true"
+                        android:focusable="true"
+                        android:orientation="vertical">
+
+                        <LinearLayout
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:gravity="center_vertical"
+                            android:orientation="horizontal">
+
+                            <ImageView
+                                android:id="@+id/iv_fused_icon_global"
+                                android:layout_width="17dp"
+                                android:layout_height="17dp"
+                                android:layout_marginEnd="4dp"
+                                android:background="@drawable/bg_power_fused_icon_global"
+                                android:contentDescription="@string/power_header_global"
+                                android:padding="2.5dp"
+                                android:src="@drawable/ic_power_global"
+                                app:tint="@color/power_fused_card_global_accent" />
+
+                            <TextView
+                                android:id="@+id/tv_global_title"
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:singleLine="true"
+                                android:text="@string/power_header_global"
+                                android:textColor="@color/power_fused_card_global_accent"
+                                android:textSize="11.5sp"
+                                android:textStyle="bold" />
+
+                            <TextView
+                                android:id="@+id/tv_measured_global_time"
+                                android:layout_width="0dp"
+                                android:layout_height="wrap_content"
+                                android:layout_marginStart="4dp"
+                                android:layout_weight="1"
+                                android:ellipsize="end"
+                                android:fontFeatureSettings="tnum"
+                                android:letterSpacing="-0.01"
+                                android:singleLine="true"
+                                android:textColor="?android:attr/textColorPrimary"
+                                android:textSize="11.5sp"
+                                android:textStyle="bold"
+                                tools:text="01h49m" />
+
+                            <TextView
+                                android:id="@+id/tv_measured_global_speed"
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:layout_marginStart="3dp"
+                                android:fontFeatureSettings="tnum"
+                                android:gravity="end|center_vertical"
+                                android:letterSpacing="-0.01"
+                                android:singleLine="true"
+                                android:textColor="?android:attr/textColorPrimary"
+                                android:textSize="11sp"
+                                android:textStyle="bold"
+                                tools:text="7.0%/h" />
+                        </LinearLayout>
+
+                        <LinearLayout
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="1.5dp"
+                            android:gravity="center_vertical"
+                            android:orientation="horizontal">
+
+                            <TextView
+                                android:id="@+id/tv_measured_global_power"
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:fontFeatureSettings="tnum"
+                                android:letterSpacing="-0.01"
+                                android:singleLine="true"
+                                android:textColor="?android:attr/textColorSecondary"
+                                android:textSize="10.8sp"
+                                tools:text="1.76W" />
+
+                            <TextView
+                                android:id="@+id/tv_measured_global_energy"
+                                android:layout_width="0dp"
+                                android:layout_height="wrap_content"
+                                android:layout_marginStart="4dp"
+                                android:layout_weight="1"
+                                android:background="?attr/selectableItemBackground"
+                                android:clickable="true"
+                                android:ellipsize="end"
+                                android:focusable="true"
+                                android:fontFeatureSettings="tnum"
+                                android:gravity="end|center_vertical"
+                                android:letterSpacing="-0.01"
+                                android:singleLine="true"
+                                android:textColor="?android:attr/textColorSecondary"
+                                android:textSize="10.8sp"
+                                tools:text="3.201Wh (12.7%)" />
+                        </LinearLayout>
+                    </LinearLayout>
+
+                    <View
+                        android:layout_width="1dp"
+                        android:layout_height="match_parent"
+                        android:layout_marginHorizontal="6dp"
+                        android:layout_marginVertical="1dp"
+                        android:background="@color/power_card_divider" />
+
+                    <!-- 右侧 44%：预测全局基准与综合续航 -->
+                    <LinearLayout
+                        android:id="@+id/layout_predicted_global"
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="44"
+                        android:background="?attr/selectableItemBackground"
+                        android:clickable="true"
+                        android:focusable="true"
+                        android:orientation="vertical">
+
+                        <LinearLayout
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:gravity="center_vertical"
+                            android:orientation="horizontal">
+
+                            <TextView
+                                android:id="@+id/tv_global_speed"
+                                android:layout_width="0dp"
+                                android:layout_height="wrap_content"
+                                android:layout_weight="1"
+                                android:ellipsize="end"
+                                android:fontFeatureSettings="tnum"
+                                android:gravity="start|center_vertical"
+                                android:letterSpacing="-0.01"
+                                android:singleLine="true"
+                                android:textColor="?android:attr/textColorPrimary"
+                                android:textSize="14sp"
+                                android:textStyle="bold"
+                                tools:text="4.4%/h" />
+
+                            <TextView
+                                android:id="@+id/tv_global_remaining"
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:layout_marginStart="3dp"
+                                android:fontFeatureSettings="tnum"
+                                android:gravity="end|center_vertical"
+                                android:letterSpacing="-0.01"
+                                android:singleLine="true"
+                                android:textColor="?android:attr/textColorPrimary"
+                                android:textSize="12sp"
+                                android:textStyle="bold"
+                                tools:text="04h14m" />
+                        </LinearLayout>
+
+                        <LinearLayout
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="1.5dp"
+                            android:gravity="center_vertical"
+                            android:orientation="horizontal">
+
+                            <com.google.android.material.progressindicator.LinearProgressIndicator
+                                android:id="@+id/progress_global_remaining"
+                                android:layout_width="0dp"
+                                android:layout_height="wrap_content"
+                                android:layout_marginEnd="5dp"
+                                android:layout_weight="1"
+                                android:max="1000"
+                                app:indicatorColor="@color/power_remaining_progress_indicator"
+                                app:indicatorInset="0dp"
+                                app:trackColor="@color/power_card_track_bg"
+                                app:trackCornerRadius="2dp"
+                                app:trackThickness="3dp"
+                                tools:progress="185" />
+
+                            <TextView
+                                android:id="@+id/tv_global_remaining_label"
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:fontFeatureSettings="tnum"
+                                android:gravity="end|center_vertical"
+                                android:letterSpacing="-0.01"
+                                android:singleLine="true"
+                                android:text="--"
+                                android:textColor="?android:attr/textColorSecondary"
+                                android:textSize="10.5sp"
+                                tools:text="22h54m" />
+                        </LinearLayout>
+                    </LinearLayout>
+                </LinearLayout>
             </LinearLayout>
-
-            <!-- 第二行：剩余续航 / 满电预测续航时间 -->
-            <LinearLayout
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="5dp"
-                android:gravity="center_vertical"
-                android:orientation="horizontal">
-
-                <TextView
-                    android:id="@+id/tv_global_remaining"
-                    android:layout_width="0dp"
-                    android:layout_height="wrap_content"
-                    android:layout_weight="1"
-                    android:ellipsize="end"
-                    android:fontFeatureSettings="tnum"
-                    android:gravity="start|center_vertical"
-                    android:letterSpacing="-0.01"
-                    android:singleLine="true"
-                    android:textColor="?android:attr/textColorPrimary"
-                    android:textSize="11sp"
-                    android:textStyle="bold"
-                    tools:text="09h55m" />
-
-                <TextView
-                    android:id="@+id/tv_global_divider"
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:layout_marginHorizontal="2dp"
-                    android:gravity="center"
-                    android:singleLine="true"
-                    android:text="/"
-                    android:textColor="?android:attr/textColorSecondary"
-                    android:textSize="11sp" />
-
-                <TextView
-                    android:id="@+id/tv_global_remaining_label"
-                    android:layout_width="0dp"
-                    android:layout_height="wrap_content"
-                    android:layout_weight="1"
-                    android:ellipsize="end"
-                    android:fontFeatureSettings="tnum"
-                    android:gravity="end|center_vertical"
-                    android:letterSpacing="-0.01"
-                    android:singleLine="true"
-                    android:text="--"
-                    android:textColor="?android:attr/textColorSecondary"
-                    android:textSize="11sp"
-                    tools:text="23h57m" />
-            </LinearLayout>
-
-            <!-- 第三行：剩余续航与满电续航进度占比指示条 (高度 3dp) -->
-            <com.google.android.material.progressindicator.LinearProgressIndicator
-                android:id="@+id/progress_global_remaining"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="6dp"
-                android:max="1000"
-                app:indicatorColor="@color/power_remaining_progress_indicator"
-                app:indicatorInset="0dp"
-                app:trackColor="@color/power_card_track_bg"
-                app:trackCornerRadius="2dp"
-                app:trackThickness="3dp"
-                tools:progress="414" />
-        </LinearLayout>
-    </com.google.android.material.card.MaterialCardView>
-</LinearLayout>
+        </com.google.android.material.card.MaterialCardView>
+    </LinearLayout>
+</com.google.android.material.card.MaterialCardView>

@@ -1,6 +1,5 @@
 package com.battery.analysis.ui
 
-import android.graphics.Color
 import android.os.Bundle
 import android.view.LayoutInflater
 import android.view.View
@@ -23,6 +22,7 @@ import kotlinx.coroutines.launch
 import android.content.Intent
 import androidx.activity.result.contract.ActivityResultContracts
 import com.battery.analysis.model.HistoryRecord
+import com.battery.analysis.ui.view.applyThemeStyle
 
 /**
  * 电池健康度顶级页面 Fragment。
@@ -127,7 +127,7 @@ class DetectionFragment : Fragment() {
         })
 
         // 3. 初始化 SwipeRefreshLayout 下拉刷新：根据当前选中的 Tab 精准触发对应独立刷新
-        binding.swipeRefreshLayout.setColorSchemeColors(Color.parseColor("#2196F3"))
+        binding.swipeRefreshLayout.applyThemeStyle()
         binding.swipeRefreshLayout.setOnRefreshListener {
             val ctx = context
             if (ctx == null) {

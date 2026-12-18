@@ -3,7 +3,6 @@ package com.battery.analysis.ui
 import android.content.Context
 import android.graphics.Color
 import android.graphics.Typeface
-import android.graphics.drawable.GradientDrawable
 import android.text.SpannableString
 import android.text.Spanned
 import android.text.style.AbsoluteSizeSpan
@@ -344,17 +343,21 @@ object PowerDischargeMetricsViewBinder {
      * @param binding 融合卡片视图绑定对象 [ItemPowerDischargeSpeedBinding]
      * @param screenOnDurationMs 亮屏累计物理时长（单位：毫秒）
      * @param screenOffDurationMs 息屏累计物理时长（单位：毫秒）
+     * @param legendOnView 亮屏构成百分比图例文本视图，默认为融合卡片内部对应控件
+     * @param legendOffView 息屏构成百分比图例文本视图，默认为融合卡片内部对应控件
      */
     private fun updateFusedCompositionHeader(
         binding: ItemPowerDischargeSpeedBinding,
         screenOnDurationMs: Long,
-        screenOffDurationMs: Long
+        screenOffDurationMs: Long,
+        legendOnView: TextView = binding.tvFusedLegendOn,
+        legendOffView: TextView = binding.tvFusedLegendOff
     ) {
         val context = binding.root.context
         val weights = calculateScreenCompositionWeights(screenOnDurationMs, screenOffDurationMs)
         if (weights == null) {
-            binding.tvFusedLegendOn.text = context.getString(R.string.power_fused_legend_on, "--")
-            binding.tvFusedLegendOff.text = context.getString(R.string.power_fused_legend_off, "--")
+            legendOnView.text = context.getString(R.string.power_fused_legend_on, "--")
+            legendOffView.text = context.getString(R.string.power_fused_legend_off, "--")
             if (binding.viewFusedBarOn.visibility != View.GONE) {
                 binding.viewFusedBarOn.visibility = View.GONE
             }
@@ -364,11 +367,11 @@ object PowerDischargeMetricsViewBinder {
             return
         }
         val (onPct, offPct) = weights
-        binding.tvFusedLegendOn.text = context.getString(
+        legendOnView.text = context.getString(
             R.string.power_fused_legend_on,
             String.format(Locale.US, "%.1f%%", onPct)
         )
-        binding.tvFusedLegendOff.text = context.getString(
+        legendOffView.text = context.getString(
             R.string.power_fused_legend_off,
             String.format(Locale.US, "%.1f%%", offPct)
         )
@@ -390,6 +393,8 @@ object PowerDischargeMetricsViewBinder {
      * @param globalEnergyRatioOverride 外部预先按快照真实掉电校准的全局耗电占比文本（可选）
      * @param onMeasuredRowClick 左侧实测区域点击监听回调，参数为锚点视图与行分类标识
      * @param onMeasuredEnergyClick 左侧能耗文本点击监听回调，参数为锚点视图与行分类标识
+     * @param legendOnView 亮屏构成百分比图例文本视图，默认为融合卡片内部对应控件
+     * @param legendOffView 息屏构成百分比图例文本视图，默认为融合卡片内部对应控件
      */
     fun bindMeasuredMetrics(
         binding: ItemPowerDischargeSpeedBinding,
@@ -400,14 +405,14 @@ object PowerDischargeMetricsViewBinder {
         offEnergyRatioOverride: String? = null,
         globalEnergyRatioOverride: String? = null,
         onMeasuredRowClick: ((anchorView: View, rowType: Int) -> Unit)? = null,
-        onMeasuredEnergyClick: ((anchorView: View, rowType: Int) -> Unit)? = null
+        onMeasuredEnergyClick: ((anchorView: View, rowType: Int) -> Unit)? = null,
+        legendOnView: TextView = binding.tvFusedLegendOn,
+        legendOffView: TextView = binding.tvFusedLegendOff
     ) {
-        val context = binding.root.context
-        val percentColor = ContextCompat.getColor(context, R.color.power_summary_percent_text)
         val validCapWh = totalCapacityWh?.takeIf { it > 0f }
 
         if (overview == null) {
-            updateFusedCompositionHeader(binding, 0L, 0L)
+            updateFusedCompositionHeader(binding, 0L, 0L, legendOnView, legendOffView)
             with(binding) {
                 tvMeasuredScreenOnTime.text = "--"
                 tvMeasuredScreenOffTime.text = "--"
@@ -428,7 +433,7 @@ object PowerDischargeMetricsViewBinder {
         val onDurMs = overview.screenOnDurationMs.coerceAtLeast(0L)
         val offDurMs = overview.screenOffDurationMs.coerceAtLeast(0L)
         val totalDurMs = overview.totalDurationMs.coerceAtLeast(0L)
-        updateFusedCompositionHeader(binding, onDurMs, offDurMs)
+        updateFusedCompositionHeader(binding, onDurMs, offDurMs, legendOnView, legendOffView)
 
         val onEnergyRatio = onEnergyRatioOverride ?: if (validCapWh != null) {
             String.format(Locale.getDefault(), "%.1f%%", overview.screenOnEnergyWh / validCapWh * 100f)
@@ -461,8 +466,7 @@ object PowerDischargeMetricsViewBinder {
             tvMeasuredScreenOnEnergy.setUnitText(
                 UnitSpanFormatter.formatValueWithSmallPercent(
                     mainText = onEnergyText,
-                    percentText = onEnergyRatio,
-                    percentColor = percentColor
+                    percentText = onEnergyRatio
                 )
             )
 
@@ -472,8 +476,7 @@ object PowerDischargeMetricsViewBinder {
             tvMeasuredScreenOffEnergy.setUnitText(
                 UnitSpanFormatter.formatValueWithSmallPercent(
                     mainText = offEnergyText,
-                    percentText = offEnergyRatio,
-                    percentColor = percentColor
+                    percentText = offEnergyRatio
                 )
             )
 
@@ -483,8 +486,7 @@ object PowerDischargeMetricsViewBinder {
             tvMeasuredGlobalEnergy.setUnitText(
                 UnitSpanFormatter.formatValueWithSmallPercent(
                     mainText = globalEnergyText,
-                    percentText = globalEnergyRatio,
-                    percentColor = percentColor
+                    percentText = globalEnergyRatio
                 )
             )
 
@@ -523,6 +525,8 @@ object PowerDischargeMetricsViewBinder {
      * @param onEnergyRatioOverride 外部校准的亮屏耗电占比文本（可选）
      * @param offEnergyRatioOverride 外部校准的息屏耗电占比文本（可选）
      * @param globalEnergyRatioOverride 外部校准的全局耗电占比文本（可选）
+     * @param legendOnView 亮屏构成百分比图例文本视图，默认为融合卡片内部对应控件
+     * @param legendOffView 息屏构成百分比图例文本视图，默认为融合卡片内部对应控件
      */
     fun updateCursorMeasuredMetrics(
         binding: ItemPowerDischargeSpeedBinding,
@@ -531,13 +535,13 @@ object PowerDischargeMetricsViewBinder {
         unit: PowerDisplayUnit = PowerDisplayUnit.WH,
         onEnergyRatioOverride: String? = null,
         offEnergyRatioOverride: String? = null,
-        globalEnergyRatioOverride: String? = null
+        globalEnergyRatioOverride: String? = null,
+        legendOnView: TextView = binding.tvFusedLegendOn,
+        legendOffView: TextView = binding.tvFusedLegendOff
     ) {
-        val context = binding.root.context
-        val percentColor = ContextCompat.getColor(context, R.color.power_summary_percent_text)
         val validCapWh = totalCapacityWh?.takeIf { it > 0f }
 
-        updateFusedCompositionHeader(binding, subStats.screenOnDurationMs, subStats.screenOffDurationMs)
+        updateFusedCompositionHeader(binding, subStats.screenOnDurationMs, subStats.screenOffDurationMs, legendOnView, legendOffView)
 
         val onEnergyRatio = onEnergyRatioOverride ?: if (validCapWh != null) {
             String.format(Locale.getDefault(), "%.1f%%", subStats.screenOnEnergyWh / validCapWh * 100f)
@@ -560,8 +564,7 @@ object PowerDischargeMetricsViewBinder {
             tvMeasuredScreenOnEnergy.setUnitText(
                 UnitSpanFormatter.formatValueWithSmallPercent(
                     mainText = onEnergyText,
-                    percentText = onEnergyRatio,
-                    percentColor = percentColor
+                    percentText = onEnergyRatio
                 )
             )
 
@@ -571,8 +574,7 @@ object PowerDischargeMetricsViewBinder {
             tvMeasuredScreenOffEnergy.setUnitText(
                 UnitSpanFormatter.formatValueWithSmallPercent(
                     mainText = offEnergyText,
-                    percentText = offEnergyRatio,
-                    percentColor = percentColor
+                    percentText = offEnergyRatio
                 )
             )
 
@@ -582,64 +584,9 @@ object PowerDischargeMetricsViewBinder {
             tvMeasuredGlobalEnergy.setUnitText(
                 UnitSpanFormatter.formatValueWithSmallPercent(
                     mainText = globalEnergyText,
-                    percentText = globalEnergyRatio,
-                    percentColor = percentColor
+                    percentText = globalEnergyRatio
                 )
             )
-        }
-    }
-
-    /**
-     * 更新上滑吸顶 1 行极简摘要栏中的亮屏/息屏核心实测数据与全局剩余续航状态胶囊。
-     *
-     * @param tvOnTime 亮屏时长文本视图
-     * @param tvOnSpeed 亮屏实测速率文本视图
-     * @param tvOffTime 息屏时长文本视图
-     * @param tvOffSpeed 息屏实测速率文本视图
-     * @param tvGlobalRemaining 全局剩余续航状态胶囊文本视图
-     * @param onDurationMs 亮屏累计时长（毫秒）
-     * @param offDurationMs 息屏累计时长（毫秒）
-     * @param onDurationFallback 亮屏时长备用文本
-     * @param offDurationFallback 息屏时长备用文本
-     * @param onSessionRate 亮屏实测放电速率（%/h），可为 null
-     * @param offSessionRate 息屏实测放电速率（%/h），可为 null
-     * @param remainingGlobalMs 全局剩余预测续航（毫秒），可为 null
-     * @param fullGlobalMs 全局满电预测续航（毫秒），可为 null
-     */
-    fun bindStickySummaryBar(
-        tvOnTime: TextView,
-        tvOnSpeed: TextView,
-        tvOffTime: TextView,
-        tvOffSpeed: TextView,
-        tvGlobalRemaining: TextView,
-        onDurationMs: Long,
-        offDurationMs: Long,
-        onDurationFallback: String = "",
-        offDurationFallback: String = "",
-        onSessionRate: Float?,
-        offSessionRate: Float?,
-        remainingGlobalMs: Long?,
-        fullGlobalMs: Long?
-    ) {
-        val context = tvGlobalRemaining.context
-        tvOnTime.setUnitText(formatCompactCardDuration(onDurationMs, onDurationFallback))
-        tvOnSpeed.setUnitText(formatDischargeRateSpannable(onSessionRate))
-        tvOffTime.setUnitText(formatCompactCardDuration(offDurationMs, offDurationFallback))
-        tvOffSpeed.setUnitText(formatDischargeRateSpannable(offSessionRate))
-
-        val remText = formatRemainingDurationOnly(remainingGlobalMs)
-        tvGlobalRemaining.setUnitText(context.getString(R.string.power_sticky_remaining_format, remText))
-
-        val level = resolveRuntimeColorLevel(remainingGlobalMs, fullGlobalMs)
-        val statusColor = resolveRuntimeStatusColor(context, level)
-        tvGlobalRemaining.setTextColor(statusColor)
-
-        val density = context.resources.displayMetrics.density
-        val alphaBg = Color.argb(34, Color.red(statusColor), Color.green(statusColor), Color.blue(statusColor))
-        tvGlobalRemaining.background = GradientDrawable().apply {
-            shape = GradientDrawable.RECTANGLE
-            setColor(alphaBg)
-            cornerRadius = 6f * density
         }
     }
 

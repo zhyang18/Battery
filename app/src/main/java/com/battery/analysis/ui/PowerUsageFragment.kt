@@ -115,6 +115,12 @@ class PowerUsageFragment : Fragment() {
     // 记录 AppBarLayout 垂直偏移量，供 SwipeRefreshLayout 下拉判断使用
     private var lastAppBarVerticalOffset: Int = 0
 
+    /** 上次应用至下拉刷新指示器的顶栏高度缓存，避免重复触发 setProgressViewOffset */
+    private var lastSwipeRefreshTitleBarHeight: Int = -1
+
+    /** 当前首页 3 行核心放电卡片是否处于吸顶固定状态 */
+    private var isDischargeCardPinned: Boolean = false
+
     /** 上次计算得到的总内容高度缓存，用于抑制冗余布局参数变更 */
     private var lastTotalContentH: Int = -1
 
@@ -348,6 +354,12 @@ class PowerUsageFragment : Fragment() {
         Shizuku.addBinderReceivedListenerSticky(shizukuBinderReceivedListener)
 
         setupRecyclerView()
+        adapter.attachExternalDischargeViews(
+            capacityHeaderBinding = binding.includePowerCapacityLegend,
+            dischargeSpeedBinding = binding.includeStickyDischargeSpeed,
+            transitionSceneRoot = binding.coordinatorPower
+        )
+        setupUnifiedDischargeCardAppearance()
         setupSwipeRefresh()
         setupClickListeners()
         setupFirstTimeGuideUI()
@@ -414,9 +426,9 @@ class PowerUsageFragment : Fragment() {
     }
 
     /**
-     * 配置 CoordinatorLayout、AppBarLayout 与 NestedScrollView 原生联动滑动折叠效果。
+     * 配置 CoordinatorLayout、AppBarLayout 与 RecyclerView 原生联动滑动折叠效果。
      * 监听列表滑动方向联动控制 MainActivity 底部页签栏显隐，
-     * 并平滑折叠隐藏顶部标题栏，唯一的核心指标卡片 card_power_metrics 随 AppBarLayout 原生吸顶常驻展示；
+     * 并平滑折叠隐藏顶部标题栏与容量图例卡，固定吸顶 3 行核心放电指标卡片并动态切换实底阴影样式；
      * 充电模式下完全禁用折叠动效并常驻展开标题栏，确保页面交互与展示流畅顺畅。
      */
     private fun setupCoordinatorScroll() {
@@ -427,7 +439,7 @@ class PowerUsageFragment : Fragment() {
         binding.collapsingToolbar.setContentScrimColor(android.graphics.Color.TRANSPARENT)
         binding.collapsingToolbar.setStatusBarScrimColor(android.graphics.Color.TRANSPARENT)
 
-        // 1. 顶部 AppBarLayout 偏移联动：标题栏平滑淡出，底部吸顶摘要栏随列表滚出融合大卡自动显隐
+        // 1. 顶部 AppBarLayout 偏移联动：标题栏随滑动平滑淡出，顶部 3 行核心卡片到达吸顶态后切换实底描边样式
         binding.appbarPower.addOnOffsetChangedListener { appBarLayout, verticalOffset ->
             lastAppBarVerticalOffset = verticalOffset
             if (verticalOffset == 0) {
@@ -435,36 +447,44 @@ class PowerUsageFragment : Fragment() {
                 (activity as? MainActivity)?.setBottomNavigationVisibility(true)
             }
             if (currentDisplayTab == 1) {
-                // 充电模式下完全禁用联动折叠动效，固定常驻完整展开标题栏，隐藏吸顶摘要栏
+                // 充电模式下完全禁用联动折叠动效，固定常驻完整展开标题栏，并重置吸顶样式
                 binding.layoutExpandedHeader.alpha = 1f
                 binding.layoutExpandedHeader.visibility = View.VISIBLE
                 binding.layoutTitleBar.alpha = 1f
                 binding.layoutTitleBar.visibility = View.VISIBLE
-                setStickySummaryBarVisible(visible = false, animate = false)
+                updateStickyDischargeCardStyle(pinned = false)
                 return@addOnOffsetChangedListener
             }
 
             val totalRange = appBarLayout.totalScrollRange
             if (totalRange > 0) {
-                val fraction = abs(verticalOffset).toFloat() / totalRange.toFloat()
-
-                // 1. 顶部标题栏（耗电统计栏）：在前半程平滑淡出隐藏
-                val titleAlpha = (1f - fraction * 2.2f).coerceIn(0f, 1f)
+                val titleHeight = binding.layoutTitleBar.height
+                val titleAlpha = if (titleHeight > 0) {
+                    (1f - abs(verticalOffset).toFloat() / titleHeight.toFloat()).coerceIn(0f, 1f)
+                } else {
+                    val fraction = abs(verticalOffset).toFloat() / totalRange.toFloat()
+                    (1f - fraction * 2.2f).coerceIn(0f, 1f)
+                }
                 binding.layoutTitleBar.alpha = titleAlpha
                 binding.layoutTitleBar.visibility = if (titleAlpha > 0f) View.VISIBLE else View.INVISIBLE
 
                 // 展开区域容器保持完全可见且不透明
                 binding.layoutExpandedHeader.alpha = 1f
                 binding.layoutExpandedHeader.visibility = View.VISIBLE
+
+                val pinnedThreshold = (6f * resources.displayMetrics.density).toInt()
+                val isPinned = abs(verticalOffset) >= (totalRange - pinnedThreshold).coerceAtLeast(1)
+                updateStickyDischargeCardStyle(pinned = isPinned)
             } else {
                 binding.layoutExpandedHeader.alpha = 1f
                 binding.layoutExpandedHeader.visibility = View.VISIBLE
                 binding.layoutTitleBar.alpha = 1f
                 binding.layoutTitleBar.visibility = View.VISIBLE
+                updateStickyDischargeCardStyle(pinned = false)
             }
         }
 
-        // 2. 列表滚动监听：滑动期冻结图表重绘，联动隐藏/显示底部导航栏与 1 行吸顶极简摘要栏
+        // 2. 列表滚动监听：滑动期冻结图表重绘，联动隐藏/显示底部导航栏
         binding.recyclerAppUsage.addOnScrollListener(object : androidx.recyclerview.widget.RecyclerView.OnScrollListener() {
             override fun onScrollStateChanged(recyclerView: androidx.recyclerview.widget.RecyclerView, newState: Int) {
                 super.onScrollStateChanged(recyclerView, newState)
@@ -482,153 +502,85 @@ class PowerUsageFragment : Fragment() {
                     // 手指下滑或已回滚至最顶端，平滑恢复展示底部导航栏
                     (activity as? MainActivity)?.setBottomNavigationVisibility(true)
                 }
-                updateStickySummaryVisibility(animate = true)
             }
         })
-
-        // 3. 吸顶 1 行摘要栏轻触一键平滑回顶，快速展开完整融合大卡
-        binding.cardStickyPowerSummary.setOnClickListener {
-            binding.recyclerAppUsage.smoothScrollToPosition(0)
-            binding.appbarPower.setExpanded(true, true)
-            setStickySummaryBarVisible(visible = false, animate = true)
-        }
-    }
-
-    /** 当前上滑吸顶 1 行极简摘要栏是否处于显示状态 */
-    private var isStickySummaryBarShowing: Boolean = false
-
-    /**
-     * 根据列表当前滚动位置判定融合核心大卡是否已滚出顶部视口，自动联动 1 行吸顶摘要栏的显隐。
-     *
-     * @param animate 是否启用平滑淡入淡出与垂直微位移动画
-     */
-    private fun updateStickySummaryVisibility(animate: Boolean) {
-        if (_binding == null) return
-        if (currentDisplayTab != 0 || !powerManager.isPowerModeConfigured()) {
-            setStickySummaryBarVisible(visible = false, animate = false)
-            return
-        }
-        val fusedPos = adapter.findFusedOverviewPosition()
-        val lm = binding.recyclerAppUsage.layoutManager as? LinearLayoutManager
-        if (fusedPos < 0 || lm == null) {
-            setStickySummaryBarVisible(visible = false, animate = false)
-            return
-        }
-        val firstVisible = lm.findFirstVisibleItemPosition()
-        val thresholdPx = (44f * resources.displayMetrics.density).toInt()
-        val shouldShow = when {
-            firstVisible == androidx.recyclerview.widget.RecyclerView.NO_POSITION -> false
-            firstVisible > fusedPos -> true
-            firstVisible == fusedPos -> {
-                val fusedView = lm.findViewByPosition(fusedPos)
-                fusedView != null && fusedView.bottom <= thresholdPx
-            }
-            else -> false
-        }
-        setStickySummaryBarVisible(visible = shouldShow, animate = animate)
     }
 
     /**
-     * 切换 1 行吸顶极简摘要栏的可见性并执行平滑位移动效，杜绝状态重复触发动画闪烁。
+     * 控制首页外部「预估满电容量(SOH) + 图例」卡片与吸顶 3 行核心放电卡片的整体显隐。
+     * 仅在已完成模式配置且处于耗电统计页签时展示；首次引导与充电模式下自动隐藏。
      *
-     * @param visible 目标是否展示吸顶摘要栏
-     * @param animate 是否播放平滑淡入/滑出过渡动画
+     * @param showDischargeCards 是否展示耗电核心卡片区域
      */
-    private fun setStickySummaryBarVisible(visible: Boolean, animate: Boolean) {
+    private fun updateExternalDischargeHeaderVisibility(showDischargeCards: Boolean) {
         if (_binding == null) return
-        val card = binding.cardStickyPowerSummary
-        if (isStickySummaryBarShowing == visible && ((visible && card.visibility == View.VISIBLE) || (!visible && card.visibility == View.GONE))) {
-            return
-        }
-        isStickySummaryBarShowing = visible
-        val slideOffset = -10f * resources.displayMetrics.density
-        card.animate().cancel()
-        if (visible) {
-            if (card.visibility != View.VISIBLE) {
-                card.alpha = if (animate) 0f else 1f
-                card.translationY = if (animate) slideOffset else 0f
-                card.visibility = View.VISIBLE
-            }
-            if (animate) {
-                card.animate()
-                    .alpha(1f)
-                    .translationY(0f)
-                    .setDuration(180L)
-                    .start()
-            } else {
-                card.alpha = 1f
-                card.translationY = 0f
-            }
-        } else {
-            if (card.visibility == View.GONE) return
-            if (animate) {
-                card.animate()
-                    .alpha(0f)
-                    .translationY(slideOffset)
-                    .setDuration(150L)
-                    .withEndAction {
-                        if (_binding != null && !isStickySummaryBarShowing) {
-                            card.visibility = View.GONE
-                        }
-                    }
-                    .start()
-            } else {
-                card.alpha = 0f
-                card.translationY = slideOffset
-                card.visibility = View.GONE
-            }
+        val visibility = if (showDischargeCards) View.VISIBLE else View.GONE
+        binding.includePowerCapacityLegend.root.visibility = visibility
+        binding.includeStickyDischargeSpeed.root.visibility = visibility
+        if (!showDischargeCards) {
+            updateStickyDischargeCardStyle(pinned = false)
         }
     }
 
     /**
-     * 同步刷新 1 行吸顶极简摘要栏中的亮屏/息屏核心实测数据与全局剩余续航胶囊。
-     *
-     * @param tripleResult 最新三维度剩余续航估算结果实体，可为 null
-     * @param sevenDaysStats 最新 10 天放电统计标杆实体，可为 null
+     * 配置首页顶部容量图例卡片与吸顶 3 行核心卡片的无缝一体化外观。
+     * 上半部卡片仅保留顶部 14dp 圆角且底部内边距为 0dp，
+     * 下半部卡片在未吸顶时仅保留底部 14dp 圆角并保留原生顶部 7dp 内边距，
+     * 既保证未吸顶时两段零缝隙融合成同一张 14dp 圆角一体大卡，
+     * 又保证吸顶时顶部 14dp 圆角背景与底部对称并完整包裹内层 10dp 圆角及顶部 2dp 进度发丝，且切换吸顶态时高度零跳动。
      */
-    private fun syncStickySummaryBar(
-        tripleResult: com.battery.analysis.domain.estimator.TripleRuntimeResult?,
-        sevenDaysStats: com.battery.analysis.model.SevenDaysDischargeStats?
-    ) {
-        if (_binding == null) return
-        val pkg = lastRenderedPackage ?: return
-        val overview = pkg.overviewStats
-        val snapshot = pkg.batterySnapshot
-        val totalCapacityWh = snapshot.totalEnergyWh
-            ?: powerManager.getTotalEnergyWh()
-            ?: powerManager.getEffectiveDeviceCapacityMah().takeIf { it > 0f }?.let {
-                BatteryEnergyCalculator.calculateTotalEnergyWh(it)
-            }
-        val (predictionCapacityWh, _) = BatteryCapacityManager.getInstance(requireContext())
-            .getPredictedFullCapacityWithFallback(totalCapacityWh)
-        val capWh = predictionCapacityWh ?: totalCapacityWh
+    private fun setupUnifiedDischargeCardAppearance() {
+        val density = resources.displayMetrics.density
+        val radiusPx = 14f * density
+        val topCardShape = com.google.android.material.shape.ShapeAppearanceModel.builder()
+            .setTopLeftCorner(com.google.android.material.shape.CornerFamily.ROUNDED, radiusPx)
+            .setTopRightCorner(com.google.android.material.shape.CornerFamily.ROUNDED, radiusPx)
+            .setBottomLeftCorner(com.google.android.material.shape.CornerFamily.ROUNDED, 0f)
+            .setBottomRightCorner(com.google.android.material.shape.CornerFamily.ROUNDED, 0f)
+            .build()
+        binding.includePowerCapacityLegend.cardPowerCapacityLegend.shapeAppearanceModel = topCardShape
 
-        val onDurMs = if (overview.screenOnDurationMs > 0L) overview.screenOnDurationMs else parseDurationTextToMs(overview.screenOnDurationText)
-        val offDurMs = if (overview.screenOffDurationMs > 0L) overview.screenOffDurationMs else parseDurationTextToMs(overview.screenOffDurationText)
-        val (onSessionRate, _) = PowerDischargeMetricsViewBinder.calculateSessionDischargeRate(
-            BatteryEnergyCalculator.ROW_SCREEN_ON, capWh, overview
-        )
-        val (offSessionRate, _) = PowerDischargeMetricsViewBinder.calculateSessionDischargeRate(
-            BatteryEnergyCalculator.ROW_SCREEN_OFF, capWh, overview
-        )
-        val remGlobalMs = tripleResult?.globalEstimate?.remainingMs
-        val fullGlobalMs = sevenDaysStats?.v2Result?.fullRuntimeMs
-            ?: tripleResult?.globalEstimate?.benchmarkFullMs
+        binding.includeStickyDischargeSpeed.layoutDischargeSpeedRoot.shapeAppearanceModel =
+            buildStickyDischargeCardShape(topRadiusPx = 0f, bottomRadiusPx = radiusPx)
+    }
 
-        PowerDischargeMetricsViewBinder.bindStickySummaryBar(
-            tvOnTime = binding.tvStickyOnTime,
-            tvOnSpeed = binding.tvStickyOnSpeed,
-            tvOffTime = binding.tvStickyOffTime,
-            tvOffSpeed = binding.tvStickyOffSpeed,
-            tvGlobalRemaining = binding.tvStickyGlobalRemaining,
-            onDurationMs = onDurMs,
-            offDurationMs = offDurMs,
-            onDurationFallback = overview.screenOnDurationText,
-            offDurationFallback = overview.screenOffDurationText,
-            onSessionRate = onSessionRate,
-            offSessionRate = offSessionRate,
-            remainingGlobalMs = remGlobalMs,
-            fullGlobalMs = fullGlobalMs
+    /**
+     * 构建吸顶 3 行核心放电卡片的圆角外观模型。
+     *
+     * @param topRadiusPx 顶部左右圆角半径（单位：像素）
+     * @param bottomRadiusPx 底部左右圆角半径（单位：像素）
+     * @return 对应圆角配置的 [com.google.android.material.shape.ShapeAppearanceModel]
+     */
+    private fun buildStickyDischargeCardShape(
+        topRadiusPx: Float,
+        bottomRadiusPx: Float
+    ): com.google.android.material.shape.ShapeAppearanceModel {
+        return com.google.android.material.shape.ShapeAppearanceModel.builder()
+            .setTopLeftCorner(com.google.android.material.shape.CornerFamily.ROUNDED, topRadiusPx)
+            .setTopRightCorner(com.google.android.material.shape.CornerFamily.ROUNDED, topRadiusPx)
+            .setBottomLeftCorner(com.google.android.material.shape.CornerFamily.ROUNDED, bottomRadiusPx)
+            .setBottomRightCorner(com.google.android.material.shape.CornerFamily.ROUNDED, bottomRadiusPx)
+            .build()
+    }
+
+    /**
+     * 切换首页 3 行核心放电卡片在一体卡片态与吸顶固定态下的圆角与外层样式（带幂等拦截）。
+     * 两种状态下均保留原卡片半透背景 `0x14888888`、无边框与无阴影；
+     * 吸顶态切换为四角 14dp 圆角避免顶部直角外露，未吸顶态恢复仅底部 14dp 圆角以无缝衔接上方卡片。
+     *
+     * @param pinned 是否处于顶部吸顶固定态
+     */
+    private fun updateStickyDischargeCardStyle(pinned: Boolean) {
+        if (_binding == null || isDischargeCardPinned == pinned) return
+        isDischargeCardPinned = pinned
+        val card = binding.includeStickyDischargeSpeed.layoutDischargeSpeedRoot
+        val radiusPx = 14f * resources.displayMetrics.density
+        card.setCardBackgroundColor(0x14888888)
+        card.strokeWidth = 0
+        card.cardElevation = 0f
+        card.shapeAppearanceModel = buildStickyDischargeCardShape(
+            topRadiusPx = if (pinned) radiusPx else 0f,
+            bottomRadiusPx = radiusPx
         )
     }
 
@@ -649,7 +601,7 @@ class PowerUsageFragment : Fragment() {
                 PowerUsageManager.MODE_NORMAL
             }
             adapter.setFirstTimeSetup(true, tempSelectedSetupMode, isShizukuInstalled)
-            setStickySummaryBarVisible(visible = false, animate = false)
+            updateExternalDischargeHeaderVisibility(showDischargeCards = false)
         }
     }
 
@@ -825,7 +777,10 @@ class PowerUsageFragment : Fragment() {
         lastCoordinatorH = -1
         lastAppliedScrollFlags = -1
         lastAppBarVerticalOffset = 0
-        // 清空 RecyclerView Adapter 持有的应用列表，避免 Adapter 阻止列表数据被 GC 回收
+        lastSwipeRefreshTitleBarHeight = -1
+        isDischargeCardPinned = false
+        // 清空 RecyclerView Adapter 持有的应用列表与外部吸顶视图引用，避免内存泄漏
+        adapter.detachExternalDischargeViews()
         adapter.submitList(emptyList())
         adapter.onOpenCapacityDiagnosisListener = null
         _binding = null
@@ -1128,6 +1083,16 @@ class PowerUsageFragment : Fragment() {
      */
     private fun setupSwipeRefresh() {
         binding.swipeRefreshLayout.applyThemeStyle()
+        // 首次进入尚未完成布局测量时先按估算顶栏高度定位，待布局测量后自动校准到实际高度
+        val estimatedTitleBarHeight = binding.layoutTitleBar.height.takeIf { it > 0 }
+            ?: (52f * resources.displayMetrics.density).toInt()
+        updateSwipeRefreshIndicatorOffset(estimatedTitleBarHeight)
+        binding.layoutTitleBar.addOnLayoutChangeListener { v, _, _, _, _, _, _, _, _ ->
+            if (v.height > 0 && v.height != lastSwipeRefreshTitleBarHeight) {
+                updateSwipeRefreshIndicatorOffset(v.height)
+            }
+        }
+
         binding.swipeRefreshLayout.setOnRefreshListener {
             if (currentDisplayTab == 1) {
                 // 充电统计界面下无需下拉刷新，自动停止刷新状态
@@ -1153,6 +1118,32 @@ class PowerUsageFragment : Fragment() {
             } else {
                 lastAppBarVerticalOffset != 0 || binding.recyclerAppUsage.canScrollVertically(-1)
             }
+        }
+    }
+
+    /**
+     * 根据顶栏实际高度动态更新下拉刷新指示器的起始、悬停偏移与最大下拉弹性行程，
+     * 使刷新圆圈从顶栏“耗电统计”栏正下方缩放滑出并悬停在其下方。
+     *
+     * @param titleBarHeight 顶栏“耗电统计”栏（layout_title_bar）的测量高度（单位：像素）
+     */
+    private fun updateSwipeRefreshIndicatorOffset(titleBarHeight: Int) {
+        if (_binding == null || titleBarHeight <= 0 || titleBarHeight == lastSwipeRefreshTitleBarHeight) {
+            return
+        }
+        val wasRefreshing = binding.swipeRefreshLayout.isRefreshing
+        val density = resources.displayMetrics.density
+        val startOffset = titleBarHeight
+        val endOffset = titleBarHeight + (16f * density).toInt()
+        val slingshotDistance = (56f * density).toInt()
+
+        binding.swipeRefreshLayout.setProgressViewOffset(true, startOffset, endOffset)
+        binding.swipeRefreshLayout.setSlingshotDistance(slingshotDistance)
+        lastSwipeRefreshTitleBarHeight = titleBarHeight
+
+        // setProgressViewOffset 内部会调用 reset() 清除 refreshing 状态，需按原状态恢复
+        if (wasRefreshing) {
+            binding.swipeRefreshLayout.isRefreshing = true
         }
     }
 
@@ -1309,11 +1300,6 @@ class PowerUsageFragment : Fragment() {
         // 融合卡片左侧能耗数值点击弹出等效电量（mAh）详细说明气泡弹框
         adapter.onMeasuredEnergyClickedListener = { anchorView, rowType ->
             showMetricEnergyDetailBubble(anchorView, rowType)
-        }
-
-        // 融合卡片续航刷新回调：同步驱动上滑 1 行吸顶摘要栏
-        adapter.onStickyRuntimeUpdatedListener = { tripleResult, sevenDaysStats ->
-            syncStickySummaryBar(tripleResult, sevenDaysStats)
         }
 
         // 列表内放电速度预测区点击弹出详细信息说明气泡弹框（不自动消失）
@@ -1752,7 +1738,7 @@ class PowerUsageFragment : Fragment() {
 
         if (!powerManager.isPowerModeConfigured()) {
             adapter.setFirstTimeSetup(true, tempSelectedSetupMode, powerManager.isShizukuInstalled())
-            setStickySummaryBarVisible(visible = false, animate = false)
+            updateExternalDischargeHeaderVisibility(showDischargeCards = false)
             return
         }
 
@@ -1768,7 +1754,7 @@ class PowerUsageFragment : Fragment() {
             binding.tvPowerTitle.text = getString(R.string.charging_stats_title)
             binding.tvPowerCursorTime.text = ""
             binding.tvPowerCursorTime.visibility = View.GONE
-            setStickySummaryBarVisible(visible = false, animate = false)
+            updateExternalDischargeHeaderVisibility(showDischargeCards = false)
 
             // 充电状态下完全禁用联动折叠：展开并锁定 AppBarLayout，恢复底部页签栏常驻展示
             binding.appbarPower.setExpanded(true, false)
@@ -1805,7 +1791,7 @@ class PowerUsageFragment : Fragment() {
             binding.tvPowerCursorTime.visibility = View.GONE
             binding.layoutTitleBar.alpha = 1f
             binding.layoutTitleBar.visibility = View.VISIBLE
-            updateStickySummaryVisibility(animate = false)
+            updateExternalDischargeHeaderVisibility(showDischargeCards = true)
 
             // 耗电模式下联动折叠能力交由 updateScrollLimitForShortList 自适应校准（一屏内完全禁用上滑，超出一屏时启用折叠）
             updateScrollLimitForShortList()
@@ -2548,33 +2534,13 @@ class PowerUsageFragment : Fragment() {
     }
 
     /**
-     * 响应时间轴游标滑动事件，实时刷新 1 行吸顶摘要栏与标题栏游标时间点。
-     * 列表内融合卡片的实测与预测指标同步由适配器 [AppPowerUsageAdapter.updateCursorInspectionStats] 驱动。
+     * 响应时间轴游标滑动事件，实时刷新标题栏游标时间点。
+     * 吸顶 3 行核心卡片与图例的实测及预测指标同步由适配器 [AppPowerUsageAdapter.updateCursorInspectionStats] 驱动。
      *
      * @param subStats 阶段子区间累计统计快照对象
      */
     private fun updateCursorPowerMetrics(subStats: com.battery.analysis.timeline.util.SubIntervalOverviewStats) {
         if (_binding == null) return
-
-        val cachedResult = adapter.getCachedTripleRuntimeResult()
-        val cachedSevenDays = adapter.getCachedSevenDaysStats()
-        val remGlobalMs = cachedResult?.globalEstimate?.remainingMs
-        val fullGlobalMs = cachedSevenDays?.v2Result?.fullRuntimeMs
-            ?: cachedResult?.globalEstimate?.benchmarkFullMs
-
-        PowerDischargeMetricsViewBinder.bindStickySummaryBar(
-            tvOnTime = binding.tvStickyOnTime,
-            tvOnSpeed = binding.tvStickyOnSpeed,
-            tvOffTime = binding.tvStickyOffTime,
-            tvOffSpeed = binding.tvStickyOffSpeed,
-            tvGlobalRemaining = binding.tvStickyGlobalRemaining,
-            onDurationMs = subStats.screenOnDurationMs,
-            offDurationMs = subStats.screenOffDurationMs,
-            onSessionRate = subStats.screenOnDischargeRate,
-            offSessionRate = subStats.screenOffDischargeRate,
-            remainingGlobalMs = remGlobalMs,
-            fullGlobalMs = fullGlobalMs
-        )
 
         // 动态指示当前查看阶段的时间点，在主标题右侧以 14sp 规格呈现
         val timeStr = threadLocalCursorTimeFormatter.get()?.format(Date(subStats.targetTimestamp)) ?: ""
@@ -2589,14 +2555,10 @@ class PowerUsageFragment : Fragment() {
     }
 
     /**
-     * 还原 1 行吸顶摘要栏至全周期常规统计数据，并重置标题文本与清空隐藏游标时刻。
+     * 还原标题文本与清空隐藏游标时刻（外部吸顶卡片全周期常规数据由适配器还原）。
      */
     private fun restoreNormalPowerMetrics() {
         if (_binding == null) return
-        syncStickySummaryBar(
-            tripleResult = adapter.getCachedTripleRuntimeResult(),
-            sevenDaysStats = adapter.getCachedSevenDaysStats()
-        )
         binding.tvPowerTitle.text = getString(R.string.power_stats_title)
         binding.tvPowerCursorTime.text = ""
         binding.tvPowerCursorTime.visibility = View.GONE
@@ -2978,7 +2940,7 @@ class PowerUsageFragment : Fragment() {
 
         val hint = getString(R.string.power_history_banner_format, record.recordTime)
         adapter.setSnapshotBanner(visible = true, hint = hint)
-        updateStickySummaryVisibility(animate = false)
+        updateExternalDischargeHeaderVisibility(showDischargeCards = true)
 
         viewLifecycleOwner.lifecycleScope.launch(Dispatchers.IO) {
             val fullPackage = record.toFullPowerPackage(requireContext())

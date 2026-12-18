@@ -91,7 +91,7 @@
             android:id="@+id/card_sleep_awake_group"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            app:cardBackgroundColor="@android:color/transparent"
+            app:cardBackgroundColor="@color/power_sleep_card_screen_off_bg"
             app:cardCornerRadius="10dp"
             app:cardElevation="0dp"
             app:strokeWidth="0dp">
@@ -218,6 +218,13 @@
                         </LinearLayout>
                     </LinearLayout>
 
+                    <!-- 列间极细竖向分割线（上下内缩发丝过渡） -->
+                    <View
+                        android:layout_width="1px"
+                        android:layout_height="match_parent"
+                        android:layout_marginVertical="8dp"
+                        android:background="@color/power_fused_card_row_divider" />
+
                     <!-- 分区 2：唤醒时间与能耗（暖琥珀橙专属低冲突色系，2 行极简） -->
                     <LinearLayout
                         android:id="@+id/card_awake"
@@ -302,6 +309,13 @@
                                 tools:text="0.285Wh" />
                         </LinearLayout>
                     </LinearLayout>
+
+                    <!-- 列间极细竖向分割线（上下内缩发丝过渡） -->
+                    <View
+                        android:layout_width="1px"
+                        android:layout_height="match_parent"
+                        android:layout_marginVertical="8dp"
+                        android:background="@color/power_fused_card_row_divider" />
 
                     <!-- 分区 3：深度睡眠时间与能耗（午夜靛蓝专属低冲突色系，2 行极简） -->
                     <LinearLayout

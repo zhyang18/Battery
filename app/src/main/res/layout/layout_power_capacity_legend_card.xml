@@ -1,0 +1,307 @@
+<?xml version="1.0" encoding="utf-8"?>
+<com.google.android.material.card.MaterialCardView xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    xmlns:tools="http://schemas.android.com/tools"
+    android:id="@+id/card_power_capacity_legend"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:layout_marginTop="2dp"
+    android:layout_marginBottom="0dp"
+    app:cardBackgroundColor="#14888888"
+    app:cardCornerRadius="14dp"
+    app:cardElevation="0dp"
+    app:strokeWidth="0dp">
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="vertical"
+        android:paddingHorizontal="6dp"
+        android:paddingTop="7dp"
+        android:paddingBottom="0dp">
+
+        <!-- 1. 顶部预估满电容量 + SOH 可折叠标题栏与双轨容量详情 -->
+        <LinearLayout
+            android:id="@+id/layout_fused_capacity_section"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical"
+            android:visibility="visible">
+
+            <LinearLayout
+                android:id="@+id/layout_collapsed_header"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:background="?attr/selectableItemBackground"
+                android:clickable="true"
+                android:focusable="true"
+                android:gravity="center_vertical"
+                android:orientation="horizontal"
+                android:paddingHorizontal="2dp"
+                android:paddingVertical="2dp">
+
+                <TextView
+                    android:id="@+id/tv_collapsed_charge"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:ellipsize="end"
+                    android:fontFeatureSettings="tnum"
+                    android:maxLines="1"
+                    android:singleLine="true"
+                    android:textColor="?android:attr/textColorSecondary"
+                    android:textSize="11.5sp"
+                    tools:text="预估满电容量: 6546 mAh • 25.20 Wh" />
+
+                <TextView
+                    android:id="@+id/tv_collapsed_badge"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginStart="4dp"
+                    android:fontFeatureSettings="tnum"
+                    android:gravity="center"
+                    android:paddingHorizontal="7dp"
+                    android:paddingVertical="2dp"
+                    android:textColor="#10b981"
+                    android:textSize="10sp"
+                    android:textStyle="bold"
+                    tools:text="SOH 81.8%" />
+
+                <ImageView
+                    android:id="@+id/iv_expand_arrow"
+                    android:layout_width="16dp"
+                    android:layout_height="16dp"
+                    android:layout_marginStart="2dp"
+                    android:contentDescription="@null"
+                    android:src="@drawable/ic_arrow_drop_down"
+                    app:tint="?android:attr/textColorSecondary" />
+            </LinearLayout>
+
+            <!-- 点击 SOH 标题栏后平滑展开的双轨容量与全景诊断区 -->
+            <LinearLayout
+                android:id="@+id/layout_expanded_content"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="5dp"
+                android:orientation="vertical"
+                android:visibility="gone"
+                tools:visibility="gone">
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:baselineAligned="false"
+                    android:orientation="horizontal">
+
+                    <LinearLayout
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_marginEnd="3dp"
+                        android:layout_weight="1"
+                        android:background="@drawable/bg_capacity_sub_card"
+                        android:orientation="vertical"
+                        android:paddingHorizontal="9dp"
+                        android:paddingVertical="7dp">
+
+                        <TextView
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:text="@string/capacity_remaining_charge_title"
+                            android:textColor="?android:attr/textColorSecondary"
+                            android:textSize="9.5sp" />
+
+                        <TextView
+                            android:id="@+id/tv_val_remaining_charge"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="2dp"
+                            android:fontFeatureSettings="tnum"
+                            android:textColor="?android:attr/textColorPrimary"
+                            android:textSize="15sp"
+                            android:textStyle="bold"
+                            tools:text="1,506 mAh" />
+
+                        <TextView
+                            android:id="@+id/tv_sub_remaining_charge"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="1dp"
+                            android:textColor="?android:attr/textColorSecondary"
+                            android:textSize="9sp"
+                            tools:text="物理电荷 · 23%" />
+                    </LinearLayout>
+
+                    <LinearLayout
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_marginStart="3dp"
+                        android:layout_weight="1"
+                        android:background="@drawable/bg_capacity_sub_card"
+                        android:orientation="vertical"
+                        android:paddingHorizontal="9dp"
+                        android:paddingVertical="7dp">
+
+                        <TextView
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:text="@string/capacity_remaining_energy_title"
+                            android:textColor="?android:attr/textColorSecondary"
+                            android:textSize="9.5sp" />
+
+                        <TextView
+                            android:id="@+id/tv_val_remaining_energy"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="2dp"
+                            android:fontFeatureSettings="tnum"
+                            android:textColor="#10b981"
+                            android:textSize="15sp"
+                            android:textStyle="bold"
+                            tools:text="5.80 Wh" />
+
+                        <TextView
+                            android:id="@+id/tv_sub_remaining_energy"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="1dp"
+                            android:textColor="?android:attr/textColorSecondary"
+                            android:textSize="9sp"
+                            tools:text="3.85V 标称工作平台" />
+                    </LinearLayout>
+                </LinearLayout>
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="5dp"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal"
+                    android:paddingHorizontal="2dp">
+
+                    <TextView
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:text="@string/capacity_fcc_baseline_label"
+                        android:textColor="?android:attr/textColorSecondary"
+                        android:textSize="10.5sp" />
+
+                    <TextView
+                        android:id="@+id/tv_val_fcc_baseline"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:fontFeatureSettings="tnum"
+                        android:textColor="?android:attr/textColorPrimary"
+                        android:textSize="10.5sp"
+                        android:textStyle="bold"
+                        tools:text="6,546 mAh" />
+
+                    <TextView
+                        android:id="@+id/tv_val_fcc_badge"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_marginStart="5dp"
+                        android:gravity="center"
+                        android:paddingHorizontal="6dp"
+                        android:paddingVertical="2.5dp"
+                        android:textColor="#10b981"
+                        android:textSize="9sp"
+                        tools:text="已收敛" />
+
+                    <View
+                        android:layout_width="0dp"
+                        android:layout_height="1dp"
+                        android:layout_weight="1" />
+
+                    <TextView
+                        android:id="@+id/btn_open_diagnosis"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:background="@drawable/bg_capacity_diagnosis_btn"
+                        android:clickable="true"
+                        android:focusable="true"
+                        android:gravity="center"
+                        android:paddingHorizontal="8dp"
+                        android:paddingVertical="2.5dp"
+                        android:text="@string/capacity_open_diagnosis"
+                        android:textColor="#10b981"
+                        android:textSize="9.5sp"
+                        android:textStyle="bold" />
+                </LinearLayout>
+            </LinearLayout>
+
+            <View
+                android:id="@+id/view_capacity_divider"
+                android:layout_width="match_parent"
+                android:layout_height="1dp"
+                android:layout_marginTop="5dp"
+                android:layout_marginBottom="5dp"
+                android:background="@color/power_card_divider" />
+        </LinearLayout>
+
+        <!-- 2. 亮屏 / 息屏构成双色图例 -->
+        <LinearLayout
+            android:id="@+id/layout_fused_legend_row"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:gravity="center_vertical"
+            android:orientation="horizontal"
+            android:paddingHorizontal="2dp">
+
+            <TextView
+                android:id="@+id/tv_fused_legend_hint"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:ellipsize="end"
+                android:singleLine="true"
+                android:text="@string/power_fused_legend_hint"
+                android:textColor="?android:attr/textColorSecondary"
+                android:textSize="10sp" />
+
+            <LinearLayout
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:gravity="center_vertical"
+                android:orientation="horizontal">
+
+                <View
+                    android:layout_width="5dp"
+                    android:layout_height="5dp"
+                    android:layout_marginEnd="3dp"
+                    android:background="@drawable/bg_power_status_dot"
+                    android:backgroundTint="@color/power_fused_card_on_accent" />
+
+                <TextView
+                    android:id="@+id/tv_fused_legend_on"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:fontFeatureSettings="tnum"
+                    android:singleLine="true"
+                    android:textColor="@color/power_fused_card_on_accent"
+                    android:textSize="10sp"
+                    android:textStyle="bold"
+                    tools:text="亮屏 77.0%" />
+
+                <View
+                    android:layout_width="5dp"
+                    android:layout_height="5dp"
+                    android:layout_marginStart="8dp"
+                    android:layout_marginEnd="3dp"
+                    android:background="@drawable/bg_power_status_dot"
+                    android:backgroundTint="@color/power_fused_card_off_accent" />
+
+                <TextView
+                    android:id="@+id/tv_fused_legend_off"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:fontFeatureSettings="tnum"
+                    android:singleLine="true"
+                    android:textColor="@color/power_fused_card_off_accent"
+                    android:textSize="10sp"
+                    android:textStyle="bold"
+                    tools:text="息屏 23.0%" />
+            </LinearLayout>
+        </LinearLayout>
+
+    </LinearLayout>
+</com.google.android.material.card.MaterialCardView>

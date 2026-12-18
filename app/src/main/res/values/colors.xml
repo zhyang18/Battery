@@ -76,21 +76,22 @@
     <color name="power_remaining_status_low_stroke">#3DDC2626</color>
     <color name="power_sleep_awake_accent">#D97706</color>
     <color name="power_sleep_deep_accent">#4F46E5</color>
-    <!-- 息屏时间构成子卡片实底分层背景色（浅色模式 Material You 色调容器） -->
-    <color name="power_sleep_card_screen_off_bg">#ECEFF4</color>
-    <color name="power_sleep_card_awake_bg">#FDF3E7</color>
-    <color name="power_sleep_card_deep_bg">#EFF1FE</color>
+    <!-- 息屏时间构成子卡片实底分层背景色（浅色模式纯净统一底） -->
+    <color name="power_sleep_card_screen_off_bg">#F4F6F9</color>
+    <color name="power_sleep_card_awake_bg">#F4F6F9</color>
+    <color name="power_sleep_card_deep_bg">#F4F6F9</color>
 
-    <!-- 三合一融合核心看板 C-2 色调容器与吸顶摘要栏色彩体系（浅色模式） -->
-    <color name="power_fused_card_on_bg">#EDF6FC</color>
+    <!-- 三合一融合核心看板 C-2 色调容器与吸顶摘要栏色彩体系（浅色模式：纯净统一底 + 发丝分割线） -->
+    <color name="power_fused_card_on_bg">#F4F6F9</color>
     <color name="power_fused_card_on_accent">#0284C7</color>
     <color name="power_fused_card_on_icon_bg">#1F0284C7</color>
-    <color name="power_fused_card_off_bg">#ECEFF4</color>
+    <color name="power_fused_card_off_bg">#F4F6F9</color>
     <color name="power_fused_card_off_accent">#475569</color>
     <color name="power_fused_card_off_icon_bg">#1F475569</color>
-    <color name="power_fused_card_global_bg">#F3EEFC</color>
+    <color name="power_fused_card_global_bg">#F4F6F9</color>
     <color name="power_fused_card_global_accent">#7E22CE</color>
     <color name="power_fused_card_global_icon_bg">#1A7E22CE</color>
+    <color name="power_fused_card_row_divider">#0F0F172A</color>
     <color name="power_sticky_bar_bg">#F8FFFFFF</color>
     <color name="power_sticky_bar_stroke">#160F172A</color>
 

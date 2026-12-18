@@ -883,9 +883,9 @@
     <string name="capacity_session_conditions_title">Conditions ▾</string>
 
     <!-- Power & Charging Tooltips -->
-    <string name="power_bubble_screen_on_summary">Screen On: Time, Power, Rate, Energy</string>
-    <string name="power_bubble_screen_off_summary">Screen Off: Time, Power, Rate, Energy</string>
-    <string name="power_bubble_global_summary">Global: Time, Power, Rate, Energy</string>
+    <string name="power_bubble_screen_on_summary">Screen On: Time, Rate\n\tEnergy, Avg Power</string>
+    <string name="power_bubble_screen_off_summary">Screen Off: Time, Rate\n\tEnergy, Avg Power</string>
+    <string name="power_bubble_global_summary">Global: Time, Rate\n\tEnergy, Avg Power</string>
     <string name="charging_record_label">Charge Record</string>
     <string name="power_mode_system">System</string>
     <string name="charging_card_charged_duration_format">Charged: %s</string>

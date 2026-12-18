@@ -21,6 +21,7 @@ import com.battery.analysis.databinding.ItemPowerSleepAwakeMetricsBinding
 import com.battery.analysis.databinding.ItemPowerSnapshotBannerBinding
 import com.battery.analysis.databinding.ItemPowerUsageOverviewBinding
 import com.battery.analysis.databinding.LayoutChargingStatsBinding
+import com.battery.analysis.databinding.LayoutPowerCapacityLegendCardBinding
 import com.battery.analysis.manager.PowerOverviewStats
 import com.battery.analysis.manager.PowerUsageManager
 import com.battery.analysis.model.AppPowerUsageItem
@@ -218,11 +219,6 @@ class AppPowerUsageAdapter : RecyclerView.Adapter<RecyclerView.ViewHolder>() {
     var onMeasuredEnergyClickedListener: ((View, Int) -> Unit)? = null
 
     /**
-     * 融合卡片剩余续航更新完成回调，供首页 1 行吸顶摘要栏同步刷新全局剩余续航胶囊。
-     */
-    var onStickyRuntimeUpdatedListener: ((com.battery.analysis.domain.estimator.TripleRuntimeResult, SevenDaysDischargeStats?) -> Unit)? = null
-
-    /**
      * 息屏、唤醒与深度睡眠卡片点击事件监听回调。
      * 参数 1：触发点击的卡片锚点 View
      * 参数 2：卡片分类标识（[CARD_SCREEN_OFF] 为息屏卡片，[CARD_AWAKE] 为唤醒卡片，[CARD_DEEP_SLEEP] 为深度睡眠卡片）
@@ -254,6 +250,51 @@ class AppPowerUsageAdapter : RecyclerView.Adapter<RecyclerView.ViewHolder>() {
 
     private var capacityHolder: CapacityOverviewViewHolder? = null
 
+    // 首页外部独立承载「预估满电容量/SOH + 图例」卡片的视图绑定引用
+    private var externalCapacityHeaderBinding: LayoutPowerCapacityLegendCardBinding? = null
+
+    // 首页外部展开/收起过渡动画根容器（通常为 CoordinatorLayout）
+    private var externalTransitionSceneRoot: ViewGroup? = null
+
+    /**
+     * 是否由首页外部吸顶容器托管 3 行核心放电卡片（为 true 时不再在 RecyclerView 内部重复注入该卡片）。
+     */
+    var useExternalStickyDischargeSpeed: Boolean = false
+        private set
+
+    /**
+     * 挂载首页外部的容量/图例卡片与吸顶 3 行核心放电卡片视图绑定，并立即同步最新缓存数据。
+     *
+     * @param capacityHeaderBinding 顶部可随上滑滚出的「预估满电容量(SOH) + 亮/息图例」卡片绑定对象
+     * @param dischargeSpeedBinding 吸顶固定的「亮屏 / 息屏 / 全局」3 行核心指标卡片绑定对象
+     * @param transitionSceneRoot 容量详情展开/折叠过渡动画根容器（用于联动重算 AppBarLayout 高度）
+     */
+    fun attachExternalDischargeViews(
+        capacityHeaderBinding: LayoutPowerCapacityLegendCardBinding,
+        dischargeSpeedBinding: ItemPowerDischargeSpeedBinding,
+        transitionSceneRoot: ViewGroup
+    ) {
+        useExternalStickyDischargeSpeed = true
+        externalCapacityHeaderBinding = capacityHeaderBinding
+        externalTransitionSceneRoot = transitionSceneRoot
+        dischargeSpeedBinding.layoutFusedCapacitySection.visibility = View.GONE
+        dischargeSpeedBinding.layoutFusedLegendRow.visibility = View.GONE
+        dischargeSpeedHolder = DischargeSpeedViewHolder(dischargeSpeedBinding)
+        dischargeSpeedHolder?.let {
+            bindDischargeSpeed(it, forceRecalculate = false, animateProgress = false)
+        }
+    }
+
+    /**
+     * 解除首页外部吸顶放电视图与容量图例绑定，防止视图销毁后持有引用导致内存泄漏。
+     */
+    fun detachExternalDischargeViews() {
+        useExternalStickyDischargeSpeed = false
+        externalCapacityHeaderBinding = null
+        externalTransitionSceneRoot = null
+        dischargeSpeedHolder = null
+    }
+
     /**
      * 更新最新的电池容量与自学习状态结果，并安全刷新对应卡片。
      * 若预估满电容量发生变化，同步触发放电速度三维度（亮屏、息屏、全局）预测卡片的重算与刷新。
@@ -269,15 +310,6 @@ class AppPowerUsageAdapter : RecyclerView.Adapter<RecyclerView.ViewHolder>() {
         if (previousEstWh != newEstWh && newEstWh != null) {
             dischargeSpeedHolder?.let { bindDischargeSpeed(it, forceRecalculate = true, animateProgress = false) }
         }
-    }
-
-    /**
-     * 查找当前列表中三合一融合核心看板所在的适配器下标，供首页吸顶摘要栏精准联动显隐。
-     *
-     * @return 融合卡片下标；若当前模式（如充电或首次配置）不存在该条目则返回 -1
-     */
-    fun findFusedOverviewPosition(): Int {
-        return items.indexOfFirst { it is PowerUsageItem.DischargeSpeedMetrics }
     }
 
     /**
@@ -949,15 +981,31 @@ class AppPowerUsageAdapter : RecyclerView.Adapter<RecyclerView.ViewHolder>() {
 
     /**
      * 绑定融合核心看板顶部的预估满电容量 + SOH 可折叠标题栏与双轨详情展开区。
+     * 若首页已挂载独立外部容量图例卡片 [externalCapacityHeaderBinding]，则直接绑定到该外部卡片并隐藏吸顶卡片内部对应分区；
      * 严格遵循物理真实数据规范，无有效容量结果时如实展示学习中与占位符。
      *
      * @param holder 融合核心看板 ViewHolder [DischargeSpeedViewHolder]
      */
     private fun bindFusedCapacitySection(holder: DischargeSpeedViewHolder) {
-        val binding = holder.binding
-        val context = binding.root.context
+        val ext = externalCapacityHeaderBinding
+        if (ext != null) {
+            holder.binding.layoutFusedCapacitySection.visibility = View.GONE
+            holder.binding.layoutFusedLegendRow.visibility = View.GONE
+        }
+        val section = ext?.layoutFusedCapacitySection ?: holder.binding.layoutFusedCapacitySection
+        val collapsedHeader = ext?.layoutCollapsedHeader ?: holder.binding.layoutCollapsedHeader
+        val btnOpenDiagnosis = ext?.btnOpenDiagnosis ?: holder.binding.btnOpenDiagnosis
+        val tvCollapsedCharge = ext?.tvCollapsedCharge ?: holder.binding.tvCollapsedCharge
+        val tvCollapsedBadge = ext?.tvCollapsedBadge ?: holder.binding.tvCollapsedBadge
+        val tvValRemainingCharge = ext?.tvValRemainingCharge ?: holder.binding.tvValRemainingCharge
+        val tvSubRemainingCharge = ext?.tvSubRemainingCharge ?: holder.binding.tvSubRemainingCharge
+        val tvValRemainingEnergy = ext?.tvValRemainingEnergy ?: holder.binding.tvValRemainingEnergy
+        val tvSubRemainingEnergy = ext?.tvSubRemainingEnergy ?: holder.binding.tvSubRemainingEnergy
+        val tvValFccBaseline = ext?.tvValFccBaseline ?: holder.binding.tvValFccBaseline
+        val tvValFccBadge = ext?.tvValFccBadge ?: holder.binding.tvValFccBadge
+        val context = section.context
 
-        binding.layoutFusedCapacitySection.visibility = View.VISIBLE
+        section.visibility = View.VISIBLE
 
         if (isCapacityCardExpanded == null) {
             val sp = context.getSharedPreferences("capacity_prefs", Context.MODE_PRIVATE)
@@ -979,9 +1027,9 @@ class AppPowerUsageAdapter : RecyclerView.Adapter<RecyclerView.ViewHolder>() {
             sp.edit().putBoolean("pref_capacity_card_expanded", nextState).apply()
             updateFusedCapacityExpandState(holder, nextState, animate = true)
         }
-        binding.layoutCollapsedHeader.setOnClickListener(toggleListener)
+        collapsedHeader.setOnClickListener(toggleListener)
 
-        binding.btnOpenDiagnosis.setOnClickListener {
+        btnOpenDiagnosis.setOnClickListener {
             onOpenCapacityDiagnosisListener?.invoke()
         }
 
@@ -995,19 +1043,19 @@ class AppPowerUsageAdapter : RecyclerView.Adapter<RecyclerView.ViewHolder>() {
                 setSpan(ForegroundColorSpan(learningColor), prefix.length, fullText.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
                 setSpan(StyleSpan(Typeface.BOLD), prefix.length, fullText.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
             }
-            binding.tvCollapsedCharge.text = spannable
-            binding.tvCollapsedBadge.text = context.getString(R.string.capacity_initializing)
-            binding.tvCollapsedBadge.setTextColor(Color.parseColor("#64748b"))
-            setRoundedBadgeBackground(binding.tvCollapsedBadge, Color.parseColor("#64748b"), 6f)
+            tvCollapsedCharge.text = spannable
+            tvCollapsedBadge.text = context.getString(R.string.capacity_initializing)
+            tvCollapsedBadge.setTextColor(Color.parseColor("#64748b"))
+            setRoundedBadgeBackground(tvCollapsedBadge, Color.parseColor("#64748b"), 6f)
 
-            binding.tvValRemainingCharge.setUnitText("-- mAh")
-            binding.tvSubRemainingCharge.text = context.getString(R.string.capacity_awaiting_data)
-            binding.tvValRemainingEnergy.setUnitText("-- Wh")
-            binding.tvSubRemainingEnergy.text = context.getString(R.string.capacity_nominal_voltage)
-            binding.tvValFccBaseline.setUnitText("-- mAh")
-            binding.tvValFccBadge.text = context.getString(R.string.capacity_not_ready)
-            binding.tvValFccBadge.setTextColor(Color.parseColor("#64748b"))
-            setRoundedBadgeBackground(binding.tvValFccBadge, Color.parseColor("#64748b"), 5f)
+            tvValRemainingCharge.setUnitText("-- mAh")
+            tvSubRemainingCharge.text = context.getString(R.string.capacity_awaiting_data)
+            tvValRemainingEnergy.setUnitText("-- Wh")
+            tvSubRemainingEnergy.text = context.getString(R.string.capacity_nominal_voltage)
+            tvValFccBaseline.setUnitText("-- mAh")
+            tvValFccBadge.text = context.getString(R.string.capacity_not_ready)
+            tvValFccBadge.setTextColor(Color.parseColor("#64748b"))
+            setRoundedBadgeBackground(tvValFccBadge, Color.parseColor("#64748b"), 5f)
             return
         }
 
@@ -1018,7 +1066,7 @@ class AppPowerUsageAdapter : RecyclerView.Adapter<RecyclerView.ViewHolder>() {
                 setSpan(ForegroundColorSpan(learningColor), prefix.length, fullText.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
                 setSpan(StyleSpan(Typeface.BOLD), prefix.length, fullText.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
             }
-            binding.tvCollapsedCharge.text = spannable
+            tvCollapsedCharge.text = spannable
         } else {
             val styledText = buildCapacityOverviewText(
                 context = context,
@@ -1026,7 +1074,7 @@ class AppPowerUsageAdapter : RecyclerView.Adapter<RecyclerView.ViewHolder>() {
                 fccText = result.getFormattedFcc(),
                 energyText = result.getFormattedFullEnergy()
             )
-            binding.tvCollapsedCharge.setUnitText(styledText)
+            tvCollapsedCharge.setUnitText(styledText)
         }
 
         val (badgeText, badgeColor) = when (result.maturityLevel) {
@@ -1043,29 +1091,29 @@ class AppPowerUsageAdapter : RecyclerView.Adapter<RecyclerView.ViewHolder>() {
                 context.getString(R.string.capacity_learning_progress_format, result.validSessionCount) to Color.parseColor("#64748b")
             }
         }
-        binding.tvCollapsedBadge.text = badgeText
-        binding.tvCollapsedBadge.setTextColor(badgeColor)
-        setRoundedBadgeBackground(binding.tvCollapsedBadge, badgeColor, 6f)
+        tvCollapsedBadge.text = badgeText
+        tvCollapsedBadge.setTextColor(badgeColor)
+        setRoundedBadgeBackground(tvCollapsedBadge, badgeColor, 6f)
 
-        binding.tvValRemainingCharge.setUnitText(result.getFormattedRemainingCharge())
-        binding.tvSubRemainingCharge.text = if (result.currentSoc != null) {
+        tvValRemainingCharge.setUnitText(result.getFormattedRemainingCharge())
+        tvSubRemainingCharge.text = if (result.currentSoc != null) {
             context.getString(R.string.capacity_physical_charge_format, result.currentSoc)
         } else {
             context.getString(R.string.capacity_physical_charge)
         }
 
-        binding.tvValRemainingEnergy.setUnitText(result.getFormattedRemainingEnergy())
-        binding.tvSubRemainingEnergy.text = result.getFormattedRemainingEnergySubtitle(context)
+        tvValRemainingEnergy.setUnitText(result.getFormattedRemainingEnergy())
+        tvSubRemainingEnergy.text = result.getFormattedRemainingEnergySubtitle(context)
 
-        binding.tvValFccBaseline.setUnitText(result.getFormattedFcc())
-        binding.tvValFccBadge.text = when (result.maturityLevel) {
+        tvValFccBaseline.setUnitText(result.getFormattedFcc())
+        tvValFccBadge.text = when (result.maturityLevel) {
             MaturityLevel.STABLE_TRACKING,
             MaturityLevel.CONVERGED -> context.getString(R.string.capacity_status_converged)
             MaturityLevel.INITIAL_OBSERVATION -> context.getString(R.string.capacity_status_observing)
             MaturityLevel.PENDING -> context.getString(R.string.capacity_status_pending)
         }
-        binding.tvValFccBadge.setTextColor(badgeColor)
-        setRoundedBadgeBackground(binding.tvValFccBadge, badgeColor, 5f)
+        tvValFccBadge.setTextColor(badgeColor)
+        setRoundedBadgeBackground(tvValFccBadge, badgeColor, 5f)
     }
 
     /**
@@ -1080,9 +1128,12 @@ class AppPowerUsageAdapter : RecyclerView.Adapter<RecyclerView.ViewHolder>() {
         isExpanded: Boolean,
         animate: Boolean
     ) {
-        val binding = holder.binding
+        val ext = externalCapacityHeaderBinding
+        val expandedContent = ext?.layoutExpandedContent ?: holder.binding.layoutExpandedContent
+        val expandArrow = ext?.ivExpandArrow ?: holder.binding.ivExpandArrow
+        val fallbackRoot = (ext?.root ?: holder.binding.root) as ViewGroup
         if (animate) {
-            val sceneRoot = (holder.itemView.parent as? ViewGroup) ?: (binding.root as ViewGroup)
+            val sceneRoot = externalTransitionSceneRoot ?: (holder.itemView.parent as? ViewGroup) ?: fallbackRoot
             val interpolator = FastOutSlowInInterpolator()
             val transitionSet = TransitionSet().apply {
                 ordering = TransitionSet.ORDERING_TOGETHER
@@ -1093,21 +1144,21 @@ class AppPowerUsageAdapter : RecyclerView.Adapter<RecyclerView.ViewHolder>() {
                 addTransition(Fade().apply {
                     duration = if (isExpanded) 240L else 120L
                     this.interpolator = interpolator
-                    addTarget(binding.layoutExpandedContent)
+                    addTarget(expandedContent)
                 })
             }
             TransitionManager.beginDelayedTransition(sceneRoot, transitionSet)
         }
-        binding.layoutExpandedContent.visibility = if (isExpanded) View.VISIBLE else View.GONE
+        expandedContent.visibility = if (isExpanded) View.VISIBLE else View.GONE
         val targetRotation = if (isExpanded) 180f else 0f
         if (animate) {
-            binding.ivExpandArrow.animate()
+            expandArrow.animate()
                 .rotation(targetRotation)
                 .setDuration(280L)
                 .setInterpolator(FastOutSlowInInterpolator())
                 .start()
         } else {
-            binding.ivExpandArrow.rotation = targetRotation
+            expandArrow.rotation = targetRotation
         }
     }
 
@@ -1139,6 +1190,9 @@ class AppPowerUsageAdapter : RecyclerView.Adapter<RecyclerView.ViewHolder>() {
         }
         val predictedFullWh = getPredictedFullEnergyWh()
 
+        val legendOnView = externalCapacityHeaderBinding?.tvFusedLegendOn ?: holder.binding.tvFusedLegendOn
+        val legendOffView = externalCapacityHeaderBinding?.tvFusedLegendOff ?: holder.binding.tvFusedLegendOff
+
         // 2. 绑定左侧本周期实测区与顶部双色构成条
         PowerDischargeMetricsViewBinder.bindMeasuredMetrics(
             binding = holder.binding,
@@ -1150,7 +1204,9 @@ class AppPowerUsageAdapter : RecyclerView.Adapter<RecyclerView.ViewHolder>() {
             },
             onMeasuredEnergyClick = { anchorView, rowType ->
                 onMeasuredEnergyClickedListener?.invoke(anchorView, rowType)
-            }
+            },
+            legendOnView = legendOnView,
+            legendOffView = legendOffView
         )
 
         val effectiveRemainingWh = if (predictedFullWh != null && predictedFullWh > 0f && cachedBatteryLevelPercent != null && cachedBatteryLevelPercent!! > 0f) {
@@ -1177,7 +1233,6 @@ class AppPowerUsageAdapter : RecyclerView.Adapter<RecyclerView.ViewHolder>() {
         )
         cachedTripleRuntimeResult = result
         lastTripleRuntimeCalculationTimestamp = System.currentTimeMillis()
-        onStickyRuntimeUpdatedListener?.invoke(result, cachedSevenDaysStats)
     }
 
     /**
@@ -1719,7 +1774,9 @@ class AppPowerUsageAdapter : RecyclerView.Adapter<RecyclerView.ViewHolder>() {
         if (showShizukuGuide) {
             items.add(PowerUsageItem.ShizukuGuide(shizukuGuideTitle, shizukuGuideDesc, shizukuGuideActionText))
         }
-        items.add(PowerUsageItem.DischargeSpeedMetrics)
+        if (!useExternalStickyDischargeSpeed) {
+            items.add(PowerUsageItem.DischargeSpeedMetrics)
+        }
         items.add(PowerUsageItem.SleepAwakeMetrics)
         items.add(PowerUsageItem.UsageOverview)
         items.add(PowerUsageItem.SceneHeader(displayAppItems.size, showBackgroundStats))
@@ -2096,7 +2153,6 @@ class AppPowerUsageAdapter : RecyclerView.Adapter<RecyclerView.ViewHolder>() {
             tripleResult = updatedResult,
             sevenDaysStats = cachedSevenDaysStats
         )
-        onStickyRuntimeUpdatedListener?.invoke(updatedResult, cachedSevenDaysStats)
     }
 
     /**
@@ -2169,11 +2225,15 @@ class AppPowerUsageAdapter : RecyclerView.Adapter<RecyclerView.ViewHolder>() {
         val sleepHolder = sleepAwakeHolder
         val capWh = totalCapacityWh?.takeIf { it > 0f } ?: getPredictedFullEnergyWh()
         if (speedHolder != null) {
+            val legendOnView = externalCapacityHeaderBinding?.tvFusedLegendOn ?: speedHolder.binding.tvFusedLegendOn
+            val legendOffView = externalCapacityHeaderBinding?.tvFusedLegendOff ?: speedHolder.binding.tvFusedLegendOff
             PowerDischargeMetricsViewBinder.updateCursorMeasuredMetrics(
                 binding = speedHolder.binding,
                 subStats = subStats,
                 totalCapacityWh = capWh,
-                unit = currentDisplayUnit
+                unit = currentDisplayUnit,
+                legendOnView = legendOnView,
+                legendOffView = legendOffView
             )
         }
         if (speedHolder != null && sleepHolder != null) {

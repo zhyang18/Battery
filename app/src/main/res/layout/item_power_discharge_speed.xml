@@ -13,6 +13,7 @@
     app:strokeWidth="0dp">
 
     <LinearLayout
+        android:id="@+id/layout_discharge_speed_inner"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:orientation="vertical"
@@ -240,6 +241,7 @@
 
         <!-- 2. 亮屏 / 息屏构成双色图例（进度条内嵌于下方融合卡片顶边做柔透发丝收口） -->
         <LinearLayout
+            android:id="@+id/layout_fused_legend_row"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginBottom="5dp"
@@ -280,7 +282,7 @@
                     android:textColor="@color/power_fused_card_on_accent"
                     android:textSize="10sp"
                     android:textStyle="bold"
-                    tools:text="亮 77.0%" />
+                    tools:text="亮屏 77.0%" />
 
                 <View
                     android:layout_width="5dp"
@@ -299,7 +301,7 @@
                     android:textColor="@color/power_fused_card_off_accent"
                     android:textSize="10sp"
                     android:textStyle="bold"
-                    tools:text="息 23.0%" />
+                    tools:text="息屏 23.0%" />
             </LinearLayout>
         </LinearLayout>
 
@@ -308,7 +310,7 @@
             android:id="@+id/card_discharge_speed_group"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            app:cardBackgroundColor="@android:color/transparent"
+            app:cardBackgroundColor="@color/power_fused_card_off_bg"
             app:cardCornerRadius="10dp"
             app:cardElevation="0dp"
             app:strokeWidth="0dp">
@@ -350,6 +352,8 @@
                     android:layout_height="wrap_content"
                     android:background="@color/power_fused_card_on_bg"
                     android:baselineAligned="false"
+                    android:clipChildren="false"
+                    android:clipToPadding="false"
                     android:gravity="center_vertical"
                     android:orientation="horizontal"
                     android:paddingHorizontal="7dp"
@@ -364,6 +368,8 @@
                         android:layout_weight="56"
                         android:background="?attr/selectableItemBackground"
                         android:clickable="true"
+                        android:clipChildren="false"
+                        android:clipToPadding="false"
                         android:focusable="true"
                         android:orientation="vertical">
 
@@ -404,7 +410,7 @@
                                 android:fontFeatureSettings="tnum"
                                 android:letterSpacing="-0.01"
                                 android:singleLine="true"
-                                android:textColor="?android:attr/textColorPrimary"
+                                android:textColor="@color/power_fused_card_on_accent"
                                 android:textSize="11.5sp"
                                 android:textStyle="bold"
                                 tools:text="01h23m" />
@@ -418,7 +424,7 @@
                                 android:gravity="end|center_vertical"
                                 android:letterSpacing="-0.01"
                                 android:singleLine="true"
-                                android:textColor="?android:attr/textColorPrimary"
+                                android:textColor="@color/power_fused_card_on_accent"
                                 android:textSize="11sp"
                                 android:textStyle="bold"
                                 tools:text="8.6%/h" />
@@ -429,36 +435,38 @@
                             android:layout_height="wrap_content"
                             android:layout_marginTop="1.5dp"
                             android:gravity="center_vertical"
-                            android:orientation="horizontal">
-
-                            <TextView
-                                android:id="@+id/tv_measured_screen_on_power"
-                                android:layout_width="wrap_content"
-                                android:layout_height="wrap_content"
-                                android:fontFeatureSettings="tnum"
-                                android:letterSpacing="-0.01"
-                                android:singleLine="true"
-                                android:textColor="?android:attr/textColorSecondary"
-                                android:textSize="10.8sp"
-                                tools:text="2.16W" />
+                            android:orientation="horizontal"
+                            android:translationY="2dp">
 
                             <TextView
                                 android:id="@+id/tv_measured_screen_on_energy"
                                 android:layout_width="0dp"
                                 android:layout_height="wrap_content"
-                                android:layout_marginStart="4dp"
                                 android:layout_weight="1"
                                 android:background="?attr/selectableItemBackground"
                                 android:clickable="true"
                                 android:ellipsize="end"
                                 android:focusable="true"
                                 android:fontFeatureSettings="tnum"
+                                android:gravity="start|center_vertical"
+                                android:letterSpacing="-0.01"
+                                android:singleLine="true"
+                                android:textColor="@color/power_fused_card_on_accent"
+                                android:textSize="10.8sp"
+                                tools:text="3.020Wh (12.0%)" />
+
+                            <TextView
+                                android:id="@+id/tv_measured_screen_on_power"
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:layout_marginStart="4dp"
+                                android:fontFeatureSettings="tnum"
                                 android:gravity="end|center_vertical"
                                 android:letterSpacing="-0.01"
                                 android:singleLine="true"
-                                android:textColor="?android:attr/textColorSecondary"
+                                android:textColor="@color/power_fused_card_on_accent"
                                 android:textSize="10.8sp"
-                                tools:text="3.020Wh (12.0%)" />
+                                tools:text="2.16W" />
                         </LinearLayout>
                     </LinearLayout>
 
@@ -478,6 +486,8 @@
                         android:layout_weight="44"
                         android:background="?attr/selectableItemBackground"
                         android:clickable="true"
+                        android:clipChildren="false"
+                        android:clipToPadding="false"
                         android:focusable="true"
                         android:orientation="vertical">
 
@@ -522,7 +532,8 @@
                             android:layout_height="wrap_content"
                             android:layout_marginTop="1.5dp"
                             android:gravity="center_vertical"
-                            android:orientation="horizontal">
+                            android:orientation="horizontal"
+                            android:translationY="2dp">
 
                             <com.google.android.material.progressindicator.LinearProgressIndicator
                                 android:id="@+id/progress_screen_on_remaining"
@@ -548,11 +559,19 @@
                                 android:singleLine="true"
                                 android:text="--"
                                 android:textColor="?android:attr/textColorSecondary"
-                                android:textSize="10.5sp"
+                                android:textSize="12sp"
+                                android:textStyle="bold"
                                 tools:text="13h23m" />
                         </LinearLayout>
                     </LinearLayout>
                 </LinearLayout>
+
+                <!-- 行间极细分割线（左右内缩发丝过渡） -->
+                <View
+                    android:layout_width="match_parent"
+                    android:layout_height="1px"
+                    android:layout_marginHorizontal="10dp"
+                    android:background="@color/power_fused_card_row_divider" />
 
                 <!-- 分区 2：息屏（中性蓝灰底色，与下方「息屏时间构成」左卡严格同源呼应） -->
                 <LinearLayout
@@ -561,6 +580,8 @@
                     android:layout_height="wrap_content"
                     android:background="@color/power_fused_card_off_bg"
                     android:baselineAligned="false"
+                    android:clipChildren="false"
+                    android:clipToPadding="false"
                     android:gravity="center_vertical"
                     android:orientation="horizontal"
                     android:paddingHorizontal="7dp"
@@ -575,6 +596,8 @@
                         android:layout_weight="56"
                         android:background="?attr/selectableItemBackground"
                         android:clickable="true"
+                        android:clipChildren="false"
+                        android:clipToPadding="false"
                         android:focusable="true"
                         android:orientation="vertical">
 
@@ -615,7 +638,7 @@
                                 android:fontFeatureSettings="tnum"
                                 android:letterSpacing="-0.01"
                                 android:singleLine="true"
-                                android:textColor="?android:attr/textColorPrimary"
+                                android:textColor="@color/power_fused_card_off_accent"
                                 android:textSize="11.5sp"
                                 android:textStyle="bold"
                                 tools:text="25m09s" />
@@ -629,7 +652,7 @@
                                 android:gravity="end|center_vertical"
                                 android:letterSpacing="-0.01"
                                 android:singleLine="true"
-                                android:textColor="?android:attr/textColorPrimary"
+                                android:textColor="@color/power_fused_card_off_accent"
                                 android:textSize="11sp"
                                 android:textStyle="bold"
                                 tools:text="1.7%/h" />
@@ -640,36 +663,38 @@
                             android:layout_height="wrap_content"
                             android:layout_marginTop="1.5dp"
                             android:gravity="center_vertical"
-                            android:orientation="horizontal">
-
-                            <TextView
-                                android:id="@+id/tv_measured_screen_off_power"
-                                android:layout_width="wrap_content"
-                                android:layout_height="wrap_content"
-                                android:fontFeatureSettings="tnum"
-                                android:letterSpacing="-0.01"
-                                android:singleLine="true"
-                                android:textColor="?android:attr/textColorSecondary"
-                                android:textSize="10.8sp"
-                                tools:text="0.43W" />
+                            android:orientation="horizontal"
+                            android:translationY="2dp">
 
                             <TextView
                                 android:id="@+id/tv_measured_screen_off_energy"
                                 android:layout_width="0dp"
                                 android:layout_height="wrap_content"
-                                android:layout_marginStart="4dp"
                                 android:layout_weight="1"
                                 android:background="?attr/selectableItemBackground"
                                 android:clickable="true"
                                 android:ellipsize="end"
                                 android:focusable="true"
                                 android:fontFeatureSettings="tnum"
+                                android:gravity="start|center_vertical"
+                                android:letterSpacing="-0.01"
+                                android:singleLine="true"
+                                android:textColor="@color/power_fused_card_off_accent"
+                                android:textSize="10.8sp"
+                                tools:text="0.181Wh (0.7%)" />
+
+                            <TextView
+                                android:id="@+id/tv_measured_screen_off_power"
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:layout_marginStart="4dp"
+                                android:fontFeatureSettings="tnum"
                                 android:gravity="end|center_vertical"
                                 android:letterSpacing="-0.01"
                                 android:singleLine="true"
-                                android:textColor="?android:attr/textColorSecondary"
+                                android:textColor="@color/power_fused_card_off_accent"
                                 android:textSize="10.8sp"
-                                tools:text="0.181Wh (0.7%)" />
+                                tools:text="0.43W" />
                         </LinearLayout>
                     </LinearLayout>
 
@@ -688,6 +713,8 @@
                         android:layout_weight="44"
                         android:background="?attr/selectableItemBackground"
                         android:clickable="true"
+                        android:clipChildren="false"
+                        android:clipToPadding="false"
                         android:focusable="true"
                         android:orientation="vertical">
 
@@ -732,7 +759,8 @@
                             android:layout_height="wrap_content"
                             android:layout_marginTop="1.5dp"
                             android:gravity="center_vertical"
-                            android:orientation="horizontal">
+                            android:orientation="horizontal"
+                            android:translationY="2dp">
 
                             <com.google.android.material.progressindicator.LinearProgressIndicator
                                 android:id="@+id/progress_screen_off_remaining"
@@ -758,11 +786,19 @@
                                 android:singleLine="true"
                                 android:text="--"
                                 android:textColor="?android:attr/textColorSecondary"
-                                android:textSize="10.5sp"
+                                android:textSize="12sp"
+                                android:textStyle="bold"
                                 tools:text="04d10h" />
                         </LinearLayout>
                     </LinearLayout>
                 </LinearLayout>
+
+                <!-- 行间极细分割线（左右内缩发丝过渡） -->
+                <View
+                    android:layout_width="match_parent"
+                    android:layout_height="1px"
+                    android:layout_marginHorizontal="10dp"
+                    android:background="@color/power_fused_card_row_divider" />
 
                 <!-- 分区 3：全局（柔紫低冲突色调容器） -->
                 <LinearLayout
@@ -771,6 +807,8 @@
                     android:layout_height="wrap_content"
                     android:background="@color/power_fused_card_global_bg"
                     android:baselineAligned="false"
+                    android:clipChildren="false"
+                    android:clipToPadding="false"
                     android:gravity="center_vertical"
                     android:orientation="horizontal"
                     android:paddingHorizontal="7dp"
@@ -785,6 +823,8 @@
                         android:layout_weight="56"
                         android:background="?attr/selectableItemBackground"
                         android:clickable="true"
+                        android:clipChildren="false"
+                        android:clipToPadding="false"
                         android:focusable="true"
                         android:orientation="vertical">
 
@@ -825,7 +865,7 @@
                                 android:fontFeatureSettings="tnum"
                                 android:letterSpacing="-0.01"
                                 android:singleLine="true"
-                                android:textColor="?android:attr/textColorPrimary"
+                                android:textColor="@color/power_fused_card_global_accent"
                                 android:textSize="11.5sp"
                                 android:textStyle="bold"
                                 tools:text="01h49m" />
@@ -839,7 +879,7 @@
                                 android:gravity="end|center_vertical"
                                 android:letterSpacing="-0.01"
                                 android:singleLine="true"
-                                android:textColor="?android:attr/textColorPrimary"
+                                android:textColor="@color/power_fused_card_global_accent"
                                 android:textSize="11sp"
                                 android:textStyle="bold"
                                 tools:text="7.0%/h" />
@@ -850,36 +890,38 @@
                             android:layout_height="wrap_content"
                             android:layout_marginTop="1.5dp"
                             android:gravity="center_vertical"
-                            android:orientation="horizontal">
-
-                            <TextView
-                                android:id="@+id/tv_measured_global_power"
-                                android:layout_width="wrap_content"
-                                android:layout_height="wrap_content"
-                                android:fontFeatureSettings="tnum"
-                                android:letterSpacing="-0.01"
-                                android:singleLine="true"
-                                android:textColor="?android:attr/textColorSecondary"
-                                android:textSize="10.8sp"
-                                tools:text="1.76W" />
+                            android:orientation="horizontal"
+                            android:translationY="2dp">
 
                             <TextView
                                 android:id="@+id/tv_measured_global_energy"
                                 android:layout_width="0dp"
                                 android:layout_height="wrap_content"
-                                android:layout_marginStart="4dp"
                                 android:layout_weight="1"
                                 android:background="?attr/selectableItemBackground"
                                 android:clickable="true"
                                 android:ellipsize="end"
                                 android:focusable="true"
                                 android:fontFeatureSettings="tnum"
+                                android:gravity="start|center_vertical"
+                                android:letterSpacing="-0.01"
+                                android:singleLine="true"
+                                android:textColor="@color/power_fused_card_global_accent"
+                                android:textSize="10.8sp"
+                                tools:text="3.201Wh (12.7%)" />
+
+                            <TextView
+                                android:id="@+id/tv_measured_global_power"
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:layout_marginStart="4dp"
+                                android:fontFeatureSettings="tnum"
                                 android:gravity="end|center_vertical"
                                 android:letterSpacing="-0.01"
                                 android:singleLine="true"
-                                android:textColor="?android:attr/textColorSecondary"
+                                android:textColor="@color/power_fused_card_global_accent"
                                 android:textSize="10.8sp"
-                                tools:text="3.201Wh (12.7%)" />
+                                tools:text="1.76W" />
                         </LinearLayout>
                     </LinearLayout>
 
@@ -898,6 +940,8 @@
                         android:layout_weight="44"
                         android:background="?attr/selectableItemBackground"
                         android:clickable="true"
+                        android:clipChildren="false"
+                        android:clipToPadding="false"
                         android:focusable="true"
                         android:orientation="vertical">
 
@@ -942,7 +986,8 @@
                             android:layout_height="wrap_content"
                             android:layout_marginTop="1.5dp"
                             android:gravity="center_vertical"
-                            android:orientation="horizontal">
+                            android:orientation="horizontal"
+                            android:translationY="2dp">
 
                             <com.google.android.material.progressindicator.LinearProgressIndicator
                                 android:id="@+id/progress_global_remaining"
@@ -968,7 +1013,8 @@
                                 android:singleLine="true"
                                 android:text="--"
                                 android:textColor="?android:attr/textColorSecondary"
-                                android:textSize="10.5sp"
+                                android:textSize="12sp"
+                                android:textStyle="bold"
                                 tools:text="22h54m" />
                         </LinearLayout>
                     </LinearLayout>

@@ -214,4 +214,31 @@ class BubbleTooltipHelperTest {
         )
         assertEquals(794, yAbove)
     }
+
+    /**
+     * 测试中英文冒号前缀提取逻辑，确保可准确识别并截取用于左对齐的首行前缀。
+     */
+    @Test
+    fun testExtractColonPrefix_SupportsChineseAndEnglishColons() {
+        assertEquals("亮屏：", BubbleTooltipHelper.extractColonPrefix("亮屏：时间、放电速度"))
+        assertEquals("Screen On: ", BubbleTooltipHelper.extractColonPrefix("Screen On: Time, Rate"))
+        assertEquals("Global:", BubbleTooltipHelper.extractColonPrefix("Global:Time"))
+        assertEquals("", BubbleTooltipHelper.extractColonPrefix("无冒号文本"))
+    }
+
+    /**
+     * 测试包含前导制表符的冒号对齐续行在计算最大行宽时已计入首行冒号前缀宽度，防止气泡容器过窄导致折行。
+     */
+    @Test
+    fun testCalculateMaxDesiredLineWidth_IncludesColonPrefixIndentForTabContinuation() {
+        val paint = TestPaint()
+        // 第一行："亮屏：时间、放电速度" -> 10 个非空格字符 * 14f = 140f
+        // 第二行："\t能量、平均功耗" -> 前缀 "亮屏："(3 * 14f = 42f) + "能量、平均功耗"(7 * 14f = 98f) = 140f
+        val message = "亮屏：时间、放电速度\n\t能量、平均功耗"
+        assertEquals(140f, BubbleTooltipHelper.calculateMaxDesiredLineWidth(paint, message), 0.01f)
+
+        // 若第二行文本长于第一行，验证前缀宽度 42f 确实计入总宽度（42f + 11 * 14f = 196f）
+        val longerSecondLine = "亮屏：时间、放电速度\n\t能量、平均功耗超长测试"
+        assertEquals(196f, BubbleTooltipHelper.calculateMaxDesiredLineWidth(paint, longerSecondLine), 0.01f)
+    }
 }

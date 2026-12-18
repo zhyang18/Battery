@@ -47,8 +47,8 @@
     <string name="power_sleep_composition_title">息屏时间构成 (%1$s)</string>
     <string name="power_sleep_composition_empty">息屏时间构成</string>
     <string name="power_fused_legend_hint">左：本次实测 · 右：续航预测</string>
-    <string name="power_fused_legend_on">亮 %1$s</string>
-    <string name="power_fused_legend_off">息 %1$s</string>
+    <string name="power_fused_legend_on">亮屏 %1$s</string>
+    <string name="power_fused_legend_off">息屏 %1$s</string>
     <string name="power_sticky_remaining_format">余 %1$s</string>
     <string name="power_metric_no_record">暂无记录</string>
     <string name="power_discharge_full_label">满电续航</string>
@@ -885,9 +885,9 @@
 
 
     <!-- 耗电与充电卡片提示 -->
-    <string name="power_bubble_screen_on_summary">亮屏：时间、平均功耗、放电速度、能量</string>
-    <string name="power_bubble_screen_off_summary">息屏：时间、平均功耗、放电速度、能量</string>
-    <string name="power_bubble_global_summary">全局：时间、平均功耗、放电速度、能量</string>
+    <string name="power_bubble_screen_on_summary">亮屏：时间、放电速度\n\t能量、平均功耗</string>
+    <string name="power_bubble_screen_off_summary">息屏：时间、放电速度\n\t能量、平均功耗</string>
+    <string name="power_bubble_global_summary">全局：时间、放电速度\n\t能量、平均功耗</string>
     <string name="charging_record_label">充电记录</string>
     <string name="power_mode_system">系统模式</string>
     <string name="charging_card_charged_duration_format">已充电: %s</string>

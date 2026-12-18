@@ -8,7 +8,7 @@ import android.view.View
 import android.view.ViewGroup
 import android.graphics.Paint
 import android.text.Spannable
-import android.text.SpannableString
+import android.text.SpannableStringBuilder
 import android.text.Spanned
 import android.text.style.LeadingMarginSpan
 import android.widget.PopupWindow
@@ -302,32 +302,75 @@ object BubbleTooltipHelper {
     }
 
     /**
-     * 将气泡说明文本格式化为包含优雅悬挂缩进的富文本对象。
+     * 从首行文本中提取包含冒号的前缀字符串（用于续行正文与首行冒号后正文像素级左对齐）。
+     * 优先匹配中文全角冒号“：”，其次匹配英文半角冒号加空格“: ”，再次匹配英文半角冒号“:”。
+     *
+     * @param firstLine 气泡提示文本的首行字符串
+     * @return 提取到的冒号前缀（含冒号及紧随空格）；若首行不含冒号则返回空串
+     */
+    fun extractColonPrefix(firstLine: String): String {
+        val cnIdx = firstLine.indexOf('：')
+        if (cnIdx >= 0) {
+            return firstLine.substring(0, cnIdx + 1)
+        }
+        val enSpaceIdx = firstLine.indexOf(": ")
+        if (enSpaceIdx >= 0) {
+            return firstLine.substring(0, enSpaceIdx + 2)
+        }
+        val enIdx = firstLine.indexOf(':')
+        if (enIdx >= 0) {
+            return firstLine.substring(0, enIdx + 1)
+        }
+        return ""
+    }
+
+    /**
+     * 将气泡说明文本格式化为包含优雅悬挂缩进与冒号后对齐的富文本对象。
      * 1. 当段落以列表标识符号（如 "• "、"💡 "、"- "、"* " 等）开头且内容发生自动折行时，
      *    折行后的后续行文本自动向右缩进避开首行标识符号，与首行的正文字符完美垂直对齐；
      * 2. 当段落以前导空格（如以两个空格 "  " 开头的子级描述行、工况范围行、统计范围行等）开头时，
      *    首行通过设置前置 LeadingMargin 动态补齐空格像素与标准圆点符号（"• "）的宽度差额，
      *    使子级正文首字符与上一行的列表正文字符严格垂直对齐；
-     *    折行后的后续行文本自动向右缩进标准符号宽度，确保整个子段落与上方文字完全对齐。
+     *    折行后的后续行文本自动向右缩进标准符号宽度，确保整个子段落与上方文字完全对齐；
+     * 3. 当非首行段落以前导制表符 `"\t"` 开头且首行包含冒号前缀时，移除前导 `"\t"` 并应用首行冒号前缀像素缩进，
+     *    使续行正文与首行冒号后的首字符像素级严格左对齐。
      *
      * @param textView 目标呈现提示文本的 [TextView] 实例，用于测量字体排版像素宽度
      * @param text 待处理的原始文本内容
-     * @return 包含悬挂缩进样式的富文本对象 [CharSequence]
+     * @return 包含悬挂缩进与冒号后左对齐样式的富文本对象 [CharSequence]
      */
     fun applyHangingIndent(textView: TextView, text: CharSequence): CharSequence {
         val str = text.toString()
         if (str.isEmpty()) return text
 
-        val spannable = if (text is Spannable) SpannableString(text) else SpannableString(str)
+        val builder = if (text is Spannable) SpannableStringBuilder(text) else SpannableStringBuilder(str)
         val paint = textView.paint
 
         val lines = str.split("\n")
+        val colonPrefix = extractColonPrefix(lines.firstOrNull().orEmpty())
+        val colonPrefixIndent = if (colonPrefix.isNotEmpty()) paint.measureText(colonPrefix).toInt() else 0
+
         var currentStart = 0
         val standardBulletIndent = paint.measureText("• ").toInt()
-        for (line in lines) {
+        lines.forEachIndexed { index, line ->
             val lineLength = line.length
-            val lineEnd = currentStart + lineLength
+            if (index > 0 && line.startsWith("\t") && colonPrefixIndent > 0) {
+                builder.delete(currentStart, currentStart + 1)
+                val effectiveLen = lineLength - 1
+                val lineEnd = currentStart + effectiveLen
+                if (effectiveLen > 0) {
+                    builder.setSpan(
+                        LeadingMarginSpan.Standard(colonPrefixIndent, colonPrefixIndent),
+                        currentStart,
+                        lineEnd,
+                        Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
+                    )
+                }
+                currentStart = lineEnd + 1
+                return@forEachIndexed
+            }
 
+            val lineEnd = currentStart + lineLength
             val leadingSpaces = line.takeWhile { it == ' ' }.length
             val contentAfterSpaces = line.substring(leadingSpaces)
 
@@ -352,7 +395,7 @@ object BubbleTooltipHelper {
                     val spacesWidth = paint.measureText(line.substring(0, leadingSpaces)).toInt()
                     val firstIndent = (standardBulletIndent - spacesWidth).coerceAtLeast(0)
                     val restIndent = standardBulletIndent
-                    spannable.setSpan(
+                    builder.setSpan(
                         LeadingMarginSpan.Standard(firstIndent, restIndent),
                         currentStart,
                         lineEnd,
@@ -363,7 +406,7 @@ object BubbleTooltipHelper {
                     val indentWidth = paint.measureText(prefixStr).toInt()
                     // 为该段落应用悬挂缩进：首行 0 缩进（前导空格或符号已在首行字符流中占位），
                     // 自动折行后的后续行文本自动向右缩进 indentWidth 像素，与首行正文字符完美垂直左对齐
-                    spannable.setSpan(
+                    builder.setSpan(
                         LeadingMarginSpan.Standard(0, indentWidth),
                         currentStart,
                         lineEnd,
@@ -374,12 +417,12 @@ object BubbleTooltipHelper {
 
             currentStart = lineEnd + 1 // +1 跳过换行符 '\n'
         }
-        return spannable
+        return builder
     }
 
     /**
      * 计算单行文本所能展开的最大期望宽度。
-     * 遍历文本中的各段换行行，测量每行文字所需的单行宽度，并自动计入子级描述行的前置对齐边距，返回其中的最大值。
+     * 遍历文本中的各段换行行，测量每行文字所需的单行宽度，并自动计入子级描述行与冒号对齐续行的前置边距，返回其中的最大值。
      *
      * @param paint 绘制文本所使用的 [Paint] 对象
      * @param message 待计算的文本内容
@@ -390,26 +433,32 @@ object BubbleTooltipHelper {
         if (str.isEmpty()) return 0f
         var maxWidth = 0f
         val lines = str.split("\n")
+        val colonPrefix = extractColonPrefix(lines.firstOrNull().orEmpty())
+        val colonPrefixWidth = if (colonPrefix.isNotEmpty()) paint.measureText(colonPrefix) else 0f
         val standardBulletIndent = paint.measureText("• ")
-        for (line in lines) {
-            val leadingSpaces = line.takeWhile { it == ' ' }.length
-            val contentAfterSpaces = line.substring(leadingSpaces)
-            val bulletPrefixLength = when {
-                contentAfterSpaces.startsWith("• ") -> 2
-                contentAfterSpaces.startsWith("•") -> 1
-                contentAfterSpaces.startsWith("💡 ") -> 2
-                contentAfterSpaces.startsWith("💡") -> 1
-                contentAfterSpaces.startsWith("- ") -> 2
-                contentAfterSpaces.startsWith("* ") -> 2
-                else -> 0
-            }
-            val extraIndent = if (leadingSpaces > 0 && bulletPrefixLength == 0) {
-                val spacesWidth = paint.measureText(line.substring(0, leadingSpaces))
-                (standardBulletIndent - spacesWidth).coerceAtLeast(0f)
+        lines.forEachIndexed { index, line ->
+            val lineWidth = if (index > 0 && line.startsWith("\t") && colonPrefixWidth > 0f) {
+                colonPrefixWidth + paint.measureText(line.substring(1))
             } else {
-                0f
+                val leadingSpaces = line.takeWhile { it == ' ' }.length
+                val contentAfterSpaces = line.substring(leadingSpaces)
+                val bulletPrefixLength = when {
+                    contentAfterSpaces.startsWith("• ") -> 2
+                    contentAfterSpaces.startsWith("•") -> 1
+                    contentAfterSpaces.startsWith("💡 ") -> 2
+                    contentAfterSpaces.startsWith("💡") -> 1
+                    contentAfterSpaces.startsWith("- ") -> 2
+                    contentAfterSpaces.startsWith("* ") -> 2
+                    else -> 0
+                }
+                val extraIndent = if (leadingSpaces > 0 && bulletPrefixLength == 0) {
+                    val spacesWidth = paint.measureText(line.substring(0, leadingSpaces))
+                    (standardBulletIndent - spacesWidth).coerceAtLeast(0f)
+                } else {
+                    0f
+                }
+                paint.measureText(line) + extraIndent
             }
-            val lineWidth = paint.measureText(line) + extraIndent
             if (lineWidth > maxWidth) {
                 maxWidth = lineWidth
             }

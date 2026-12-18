@@ -1,17 +1,24 @@
 <?xml version="1.0" encoding="utf-8"?>
-<androidx.coordinatorlayout.widget.CoordinatorLayout xmlns:android="http://schemas.android.com/apk/res/android"
+<androidx.swiperefreshlayout.widget.SwipeRefreshLayout xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:app="http://schemas.android.com/apk/res-auto"
     xmlns:tools="http://schemas.android.com/tools"
-    android:id="@+id/coordinator_power"
+    android:id="@+id/swipe_refresh_layout"
     android:layout_width="match_parent"
     android:layout_height="match_parent">
 
-    <!-- 原生可折叠顶部 AppBar：承载标题栏联动折叠效果 -->
+    <androidx.coordinatorlayout.widget.CoordinatorLayout
+        android:id="@+id/coordinator_power"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent">
+
+    <!-- 原生可折叠顶部 AppBar：承载可滚出标题栏/容量图例卡 + 吸顶 3 行核心放电卡片 -->
     <com.google.android.material.appbar.AppBarLayout
         android:id="@+id/appbar_power"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:background="@android:color/transparent"
+        android:clipChildren="false"
+        android:clipToPadding="false"
         app:backgroundTint="@android:color/transparent"
         app:elevation="0dp">
 
@@ -168,21 +175,36 @@
                         android:src="@drawable/ic_power_reset_sync"
                         app:tint="?android:attr/textColorPrimary" />
                 </LinearLayout>
+
+                <!-- 首页顶部第一张独立圆角卡片：预估满电容量(SOH) + 亮屏/息屏构成双色图例（随上滑滚出） -->
+                <include
+                    android:id="@+id/include_power_capacity_legend"
+                    layout="@layout/layout_power_capacity_legend_card"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginHorizontal="10dp"
+                    android:layout_marginTop="2dp"
+                    android:layout_marginBottom="0dp" />
             </LinearLayout>
 
         </com.google.android.material.appbar.CollapsingToolbarLayout>
+
+        <!-- 首页顶部第二张独立圆角卡片：亮屏 / 息屏 / 全局 3 行核心指标卡片（原生吸顶固定） -->
+        <include
+            android:id="@+id/include_sticky_discharge_speed"
+            layout="@layout/item_power_discharge_speed"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginHorizontal="10dp"
+            android:layout_marginTop="0dp"
+            android:layout_marginBottom="2dp" />
     </com.google.android.material.appbar.AppBarLayout>
 
-    <!-- 主内容滚动容器 + 上滑自动显隐的 1 行吸顶极简摘要悬浮栏（零 AppBar 抖动） -->
-    <FrameLayout
-        android:layout_width="match_parent"
-        android:layout_height="match_parent"
-        app:layout_behavior="@string/appbar_scrolling_view_behavior">
-
-        <androidx.swiperefreshlayout.widget.SwipeRefreshLayout
-            android:id="@+id/swipe_refresh_layout"
+        <!-- 主内容滚动容器 -->
+        <FrameLayout
             android:layout_width="match_parent"
-            android:layout_height="match_parent">
+            android:layout_height="match_parent"
+            app:layout_behavior="@string/appbar_scrolling_view_behavior">
 
             <androidx.recyclerview.widget.RecyclerView
                 android:id="@+id/recycler_app_usage"
@@ -192,135 +214,8 @@
                 android:paddingStart="10dp"
                 android:paddingEnd="10dp"
                 android:paddingBottom="10dp" />
-        </androidx.swiperefreshlayout.widget.SwipeRefreshLayout>
+        </FrameLayout>
 
-        <!-- 上滑后自动浮现的 1 行吸顶极简摘要条（亮屏实测 | 息屏实测 | 全局剩余续航，轻触一键回顶展开） -->
-        <com.google.android.material.card.MaterialCardView
-            android:id="@+id/card_sticky_power_summary"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_gravity="top"
-            android:layout_marginHorizontal="10dp"
-            android:layout_marginTop="3dp"
-            android:clickable="true"
-            android:focusable="true"
-            android:foreground="?attr/selectableItemBackground"
-            android:visibility="gone"
-            app:cardBackgroundColor="@color/power_sticky_bar_bg"
-            app:cardCornerRadius="12dp"
-            app:cardElevation="3dp"
-            app:strokeColor="@color/power_sticky_bar_stroke"
-            app:strokeWidth="1dp"
-            tools:visibility="visible">
+    </androidx.coordinatorlayout.widget.CoordinatorLayout>
 
-            <LinearLayout
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:gravity="center_vertical"
-                android:orientation="horizontal"
-                android:paddingHorizontal="9dp"
-                android:paddingVertical="6dp">
-
-                <!-- 亮屏实测速览 -->
-                <ImageView
-                    android:layout_width="15dp"
-                    android:layout_height="15dp"
-                    android:layout_marginEnd="4dp"
-                    android:background="@drawable/bg_power_fused_icon_on"
-                    android:contentDescription="@string/power_header_screen_on"
-                    android:padding="2.5dp"
-                    android:src="@drawable/ic_power_screen_on"
-                    app:tint="@color/power_fused_card_on_accent" />
-
-                <TextView
-                    android:id="@+id/tv_sticky_on_time"
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:fontFeatureSettings="tnum"
-                    android:letterSpacing="-0.01"
-                    android:singleLine="true"
-                    android:textColor="?android:attr/textColorPrimary"
-                    android:textSize="10.5sp"
-                    android:textStyle="bold"
-                    tools:text="01h23m" />
-
-                <TextView
-                    android:id="@+id/tv_sticky_on_speed"
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:layout_marginStart="4dp"
-                    android:fontFeatureSettings="tnum"
-                    android:letterSpacing="-0.01"
-                    android:singleLine="true"
-                    android:textColor="@color/power_fused_card_on_accent"
-                    android:textSize="10.5sp"
-                    android:textStyle="bold"
-                    tools:text="8.6%/h" />
-
-                <View
-                    android:layout_width="1dp"
-                    android:layout_height="11dp"
-                    android:layout_marginHorizontal="7dp"
-                    android:background="@color/power_card_divider" />
-
-                <!-- 息屏实测速览 -->
-                <ImageView
-                    android:layout_width="15dp"
-                    android:layout_height="15dp"
-                    android:layout_marginEnd="4dp"
-                    android:background="@drawable/bg_power_fused_icon_off"
-                    android:contentDescription="@string/power_header_screen_off"
-                    android:padding="2.5dp"
-                    android:src="@drawable/ic_power_screen_off"
-                    app:tint="@color/power_fused_card_off_accent" />
-
-                <TextView
-                    android:id="@+id/tv_sticky_off_time"
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:fontFeatureSettings="tnum"
-                    android:letterSpacing="-0.01"
-                    android:singleLine="true"
-                    android:textColor="?android:attr/textColorPrimary"
-                    android:textSize="10.5sp"
-                    android:textStyle="bold"
-                    tools:text="25m09s" />
-
-                <TextView
-                    android:id="@+id/tv_sticky_off_speed"
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:layout_marginStart="4dp"
-                    android:fontFeatureSettings="tnum"
-                    android:letterSpacing="-0.01"
-                    android:singleLine="true"
-                    android:textColor="@color/power_fused_card_off_accent"
-                    android:textSize="10.5sp"
-                    android:textStyle="bold"
-                    tools:text="1.7%/h" />
-
-                <View
-                    android:layout_width="0dp"
-                    android:layout_height="1dp"
-                    android:layout_weight="1" />
-
-                <!-- 全局剩余续航状态胶囊 -->
-                <TextView
-                    android:id="@+id/tv_sticky_global_remaining"
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:layout_marginStart="4dp"
-                    android:fontFeatureSettings="tnum"
-                    android:gravity="center"
-                    android:paddingHorizontal="6dp"
-                    android:paddingVertical="2dp"
-                    android:singleLine="true"
-                    android:textColor="?android:attr/textColorPrimary"
-                    android:textSize="10sp"
-                    android:textStyle="bold"
-                    tools:text="余 04h14m" />
-            </LinearLayout>
-        </com.google.android.material.card.MaterialCardView>
-    </FrameLayout>
-
-</androidx.coordinatorlayout.widget.CoordinatorLayout>
+</androidx.swiperefreshlayout.widget.SwipeRefreshLayout>

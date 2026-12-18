@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- 暗色模式零改动保护：保持原有 0dp 无阴影无描边 -->
+    <dimen name="card_surface_elevation">0dp</dimen>
+    <dimen name="card_surface_stroke_width">0dp</dimen>
+    <dimen name="bottom_nav_elevation">0dp</dimen>
+</resources>

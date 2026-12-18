@@ -565,7 +565,7 @@ class PowerUsageFragment : Fragment() {
 
     /**
      * 切换首页 3 行核心放电卡片在一体卡片态与吸顶固定态下的圆角与外层样式（带幂等拦截）。
-     * 两种状态下均保留原卡片半透背景 `0x14888888`、无边框与无阴影；
+     * 两种状态下均保持当前主题语义背景色 `@color/card_surface_bg`，无边框（`strokeWidth = 0`）且无轮廓阴影（`cardElevation = 0f`）；
      * 吸顶态切换为四角 14dp 圆角避免顶部直角外露，未吸顶态恢复仅底部 14dp 圆角以无缝衔接上方卡片。
      *
      * @param pinned 是否处于顶部吸顶固定态
@@ -573,9 +573,10 @@ class PowerUsageFragment : Fragment() {
     private fun updateStickyDischargeCardStyle(pinned: Boolean) {
         if (_binding == null || isDischargeCardPinned == pinned) return
         isDischargeCardPinned = pinned
+        val ctx = requireContext()
         val card = binding.includeStickyDischargeSpeed.layoutDischargeSpeedRoot
         val radiusPx = 14f * resources.displayMetrics.density
-        card.setCardBackgroundColor(0x14888888)
+        card.setCardBackgroundColor(ContextCompat.getColor(ctx, R.color.card_surface_bg))
         card.strokeWidth = 0
         card.cardElevation = 0f
         card.shapeAppearanceModel = buildStickyDischargeCardShape(

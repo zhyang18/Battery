@@ -11,10 +11,11 @@
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:layout_marginBottom="2dp"
-        app:cardBackgroundColor="#14888888"
+        app:cardBackgroundColor="@color/card_surface_bg"
         app:cardCornerRadius="14dp"
-        app:cardElevation="0dp"
-        app:strokeWidth="0dp">
+        app:cardElevation="@dimen/card_surface_elevation"
+        app:strokeColor="@color/card_surface_stroke"
+        app:strokeWidth="@dimen/card_surface_stroke_width">
 
         <LinearLayout
             android:layout_width="match_parent"
@@ -221,10 +222,11 @@
         android:layout_height="wrap_content"
         android:layout_marginTop="2dp"
         android:layout_marginBottom="2dp"
-        app:cardBackgroundColor="#14888888"
+        app:cardBackgroundColor="@color/card_surface_bg"
         app:cardCornerRadius="14dp"
-        app:cardElevation="0dp"
-        app:strokeWidth="0dp">
+        app:cardElevation="@dimen/card_surface_elevation"
+        app:strokeColor="@color/card_surface_stroke"
+        app:strokeWidth="@dimen/card_surface_stroke_width">
 
         <LinearLayout
             android:layout_width="match_parent"
@@ -255,7 +257,7 @@
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:layout_marginTop="2dp"
-        app:cardBackgroundColor="#14888888"
+        app:cardBackgroundColor="@color/card_surface_bg"
         app:shapeAppearanceOverlay="@style/ShapeAppearance_SceneHeader"
         app:cardElevation="0dp"
         app:strokeWidth="0dp">

@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- 亮色模式（方案 A：经典清透）卡片轻投影与 1dp 柔和描边尺寸 -->
+    <dimen name="card_surface_elevation">1dp</dimen>
+    <dimen name="card_surface_stroke_width">1dp</dimen>
+    <dimen name="bottom_nav_elevation">0dp</dimen>
+</resources>

@@ -16,14 +16,15 @@
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:layout_alignParentBottom="true"
-        android:background="?android:attr/colorBackground"
+        android:background="@color/bottom_nav_surface_bg"
+        android:elevation="@dimen/bottom_nav_elevation"
         android:orientation="vertical">
 
         <!-- 底部分割线 -->
         <View
             android:layout_width="match_parent"
             android:layout_height="1dp"
-            android:background="#14888888" />
+            android:background="@color/bottom_nav_divider" />
 
         <!-- 底部 Material 3 导航栏：高度定制为 60dp，纯图标沉浸导航（去除文字） -->
         <com.google.android.material.bottomnavigation.BottomNavigationView

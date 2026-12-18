@@ -4,10 +4,10 @@
     <item>
         <shape android:shape="rectangle">
             <corners android:radius="14dp" />
-            <solid android:color="#1A888888" />
+            <solid android:color="@color/top_badge_btn_bg" />
             <stroke
                 android:width="1dp"
-                android:color="#2E888888" />
+                android:color="@color/top_badge_btn_stroke" />
         </shape>
     </item>
     <item android:id="@android:id/mask">

@@ -85,4 +85,36 @@
     <!-- 下拉刷新（SwipeRefreshLayout）色彩体系（深色模式：高阶深灰浮层 + 柔和亮蓝指示器） -->
     <color name="swipe_refresh_bg">#27272A</color>
     <color name="swipe_refresh_indicator">#38BDF8</color>
+
+    <!-- 暗色模式零改动保护：为全局亮色新增语义色精确回填原有暗色值 -->
+    <color name="nav_item_selected">#2196F3</color>
+    <color name="nav_item_unselected">#8E8E93</color>
+    <color name="nav_indicator_color">#262196F3</color>
+    <color name="bottom_nav_surface_bg">@color/black</color>
+    <color name="bottom_nav_divider">#14888888</color>
+    <color name="card_surface_bg">#14888888</color>
+    <color name="card_surface_stroke">@android:color/transparent</color>
+    <color name="top_badge_btn_bg">#1A888888</color>
+    <color name="top_badge_btn_stroke">#2E888888</color>
+    <color name="rounded_card_bg">#0D888888</color>
+    <color name="rounded_card_stroke">#1A888888</color>
+
+    <!-- 暗色模式零改动保护：图表 6 维曲线与顶栏保持原暗色取值 -->
+    <color name="timeline_metric_battery">#3A7FF0</color>
+    <color name="timeline_metric_battery_curve">#B33A7FF0</color>
+    <color name="timeline_metric_energy">#AB47BC</color>
+    <color name="timeline_metric_energy_curve">#B3AB47BC</color>
+    <color name="timeline_metric_power">#90CAF9</color>
+    <color name="timeline_metric_power_curve">#B390CAF9</color>
+    <color name="timeline_metric_temperature">#FF5252</color>
+    <color name="timeline_metric_temperature_curve">#B3FF5252</color>
+    <color name="timeline_metric_voltage">#FFD54F</color>
+    <color name="timeline_metric_voltage_curve">#B3FFCA28</color>
+    <color name="timeline_metric_app">#5F9EA0</color>
+    <color name="timeline_header_bg">#12888888</color>
+    <color name="timeline_header_border">#1F888888</color>
+    <color name="timeline_header_time">#9E9E9E</color>
+    <color name="timeline_header_separator">#55888888</color>
+    <color name="timeline_grid_line">#18888888</color>
+    <color name="timeline_axis_text">#9E9E9E</color>
 </resources>

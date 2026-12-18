@@ -7,19 +7,19 @@
     <color name="black">#000000</color>
     <color name="white">#FFFFFF</color>
     
-    <color name="surface_light">#F8FAFC</color>
+    <color name="surface_light">#F2F4F7</color>
     <color name="surface_dark">#000000</color>
     <color name="popup_bg">#FFFFFF</color>
-    <color name="popup_item_text">#1E293B</color>
+    <color name="popup_item_text">#0F172A</color>
     
-    <color name="text_primary_light">#1E293B</color>
+    <color name="text_primary_light">#0F172A</color>
     <color name="text_primary_dark">#CCCCCC</color>
     <color name="text_secondary_light">#64748B</color>
     <color name="text_secondary_dark">#B0BEC5</color>
     
-    <color name="nav_item_selected">#2196F3</color>
-    <color name="nav_item_unselected">#8E8E93</color>
-    <color name="nav_indicator_color">#262196F3</color>
+    <color name="nav_item_selected">#0284C7</color>
+    <color name="nav_item_unselected">#64748B</color>
+    <color name="nav_indicator_color">#1F0284C7</color>
 
     <!-- 弹窗分层色彩体系（浅色模式） -->
     <color name="dialog_surface_bg">#FFFFFF</color>
@@ -63,10 +63,10 @@
     <color name="power_remaining_status_medium">#D97706</color>
     <color name="power_remaining_status_low">#DC2626</color>
 
-    <!-- 耗电与续航核心卡片组（融合 A+B 方案：浅色模式分层表面、描边、轨道与待机专属低冲突色系） -->
+    <!-- 耗电与续航核心卡片组（方案 A：经典清透 - 纯白浮卡、6% 轻描边微影与 #F7F9FC 内层） -->
     <color name="power_card_surface_bg">#FFFFFF</color>
-    <color name="power_card_sub_bg">#F5F7FA</color>
-    <color name="power_card_stroke">#120F172A</color>
+    <color name="power_card_sub_bg">#F7F9FC</color>
+    <color name="power_card_stroke">#0F0F172A</color>
     <color name="power_card_divider">#0F0F172A</color>
     <color name="power_card_track_bg">#140F172A</color>
     <color name="power_summary_on_bar">#475569</color>
@@ -77,25 +77,54 @@
     <color name="power_sleep_awake_accent">#D97706</color>
     <color name="power_sleep_deep_accent">#4F46E5</color>
     <!-- 息屏时间构成子卡片实底分层背景色（浅色模式纯净统一底） -->
-    <color name="power_sleep_card_screen_off_bg">#F4F6F9</color>
-    <color name="power_sleep_card_awake_bg">#F4F6F9</color>
-    <color name="power_sleep_card_deep_bg">#F4F6F9</color>
+    <color name="power_sleep_card_screen_off_bg">#F7F9FC</color>
+    <color name="power_sleep_card_awake_bg">#F7F9FC</color>
+    <color name="power_sleep_card_deep_bg">#F7F9FC</color>
 
-    <!-- 三合一融合核心看板 C-2 色调容器与吸顶摘要栏色彩体系（浅色模式：纯净统一底 + 发丝分割线） -->
-    <color name="power_fused_card_on_bg">#F4F6F9</color>
+    <!-- 三合一融合核心看板 C-2 色调容器与吸顶摘要栏色彩体系（方案 A：#F7F9FC 纯净内层 + 校准语义色） -->
+    <color name="power_fused_card_on_bg">#F7F9FC</color>
     <color name="power_fused_card_on_accent">#0284C7</color>
     <color name="power_fused_card_on_icon_bg">#1F0284C7</color>
-    <color name="power_fused_card_off_bg">#F4F6F9</color>
+    <color name="power_fused_card_off_bg">#F7F9FC</color>
     <color name="power_fused_card_off_accent">#475569</color>
-    <color name="power_fused_card_off_icon_bg">#1F475569</color>
-    <color name="power_fused_card_global_bg">#F4F6F9</color>
+    <color name="power_fused_card_off_icon_bg">#1C475569</color>
+    <color name="power_fused_card_global_bg">#F7F9FC</color>
     <color name="power_fused_card_global_accent">#7E22CE</color>
     <color name="power_fused_card_global_icon_bg">#1A7E22CE</color>
     <color name="power_fused_card_row_divider">#0F0F172A</color>
-    <color name="power_sticky_bar_bg">#F8FFFFFF</color>
-    <color name="power_sticky_bar_stroke">#160F172A</color>
+    <color name="power_sticky_bar_bg">#FAFFFFFF</color>
+    <color name="power_sticky_bar_stroke">#100F172A</color>
 
     <!-- 下拉刷新（SwipeRefreshLayout）色彩体系（浅色模式） -->
     <color name="swipe_refresh_bg">#FFFFFF</color>
-    <color name="swipe_refresh_indicator">#2196F3</color>
+    <color name="swipe_refresh_indicator">#0284C7</color>
+
+    <!-- 全局亮色底座扩展语义色（方案 A：经典清透） -->
+    <color name="bottom_nav_surface_bg">#FFFFFF</color>
+    <color name="bottom_nav_divider">#120F172A</color>
+    <color name="card_surface_bg">#FFFFFF</color>
+    <color name="card_surface_stroke">#0F0F172A</color>
+    <color name="top_badge_btn_bg">#FFFFFF</color>
+    <color name="top_badge_btn_stroke">#140F172A</color>
+    <color name="rounded_card_bg">#FFFFFF</color>
+    <color name="rounded_card_stroke">#140F172A</color>
+
+    <!-- 耗电趋势图表 6 维曲线与顶栏校准色板（亮色模式高对比度） -->
+    <color name="timeline_metric_battery">#2563EB</color>
+    <color name="timeline_metric_battery_curve">#CC2563EB</color>
+    <color name="timeline_metric_energy">#7E22CE</color>
+    <color name="timeline_metric_energy_curve">#CC7E22CE</color>
+    <color name="timeline_metric_power">#0284C7</color>
+    <color name="timeline_metric_power_curve">#C80284C7</color>
+    <color name="timeline_metric_temperature">#DC2626</color>
+    <color name="timeline_metric_temperature_curve">#CCDC2626</color>
+    <color name="timeline_metric_voltage">#B45309</color>
+    <color name="timeline_metric_voltage_curve">#CCB45309</color>
+    <color name="timeline_metric_app">#0F766E</color>
+    <color name="timeline_header_bg">#F4F6FA</color>
+    <color name="timeline_header_border">#0F0F172A</color>
+    <color name="timeline_header_time">#64748B</color>
+    <color name="timeline_header_separator">#3364748B</color>
+    <color name="timeline_grid_line">#0F0F172A</color>
+    <color name="timeline_axis_text">#64748B</color>
 </resources>

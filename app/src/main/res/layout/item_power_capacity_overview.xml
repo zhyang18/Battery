@@ -10,10 +10,11 @@
     android:clickable="true"
     android:focusable="true"
     android:foreground="?attr/selectableItemBackground"
-    app:cardBackgroundColor="#14888888"
+    app:cardBackgroundColor="@color/card_surface_bg"
     app:cardCornerRadius="14dp"
-    app:cardElevation="0dp"
-    app:strokeWidth="0dp">
+    app:cardElevation="@dimen/card_surface_elevation"
+    app:strokeColor="@color/card_surface_stroke"
+    app:strokeWidth="@dimen/card_surface_stroke_width">
 
     <LinearLayout
         android:layout_width="match_parent"

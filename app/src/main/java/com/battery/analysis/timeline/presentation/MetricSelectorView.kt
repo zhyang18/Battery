@@ -1,6 +1,7 @@
 package com.battery.analysis.timeline.presentation
 
 import android.content.Context
+import android.content.res.Configuration
 import android.graphics.Color
 import android.graphics.Typeface
 import android.util.AttributeSet
@@ -8,6 +9,7 @@ import android.view.Gravity
 import android.view.View
 import android.widget.LinearLayout
 import android.widget.TextView
+import androidx.core.content.ContextCompat
 import com.battery.analysis.R
 
 /**
@@ -253,6 +255,16 @@ class MetricSelectorView @JvmOverloads constructor(
     }
 
     /**
+     * 当系统主题或配置变更时，重新从当前主题资源刷新指标圆点与文字色彩。
+     *
+     * @param newConfig 最新的系统配置信息 [Configuration]
+     */
+    override fun onConfigurationChanged(newConfig: Configuration?) {
+        super.onConfigurationChanged(newConfig)
+        updateSelectionVisuals()
+    }
+
+    /**
      * 更新各选项标签的选中/反选视觉状态（圆角点色彩、选中高亮与置灰半透明）。
      */
     private fun updateSelectionVisuals() {
@@ -265,12 +277,12 @@ class MetricSelectorView @JvmOverloads constructor(
             val isSelected = selectedMetrics.contains(metric)
 
             val activeColor = when (metric) {
-                TimelineMetric.BATTERY -> Color.parseColor("#3A7FF0") // 蓝色电量（统一为 3A7FF0）
-                TimelineMetric.ENERGY -> Color.parseColor("#AB47BC") // 紫色能量
-                TimelineMetric.POWER -> Color.parseColor("#90CAF9") // 淡蓝功耗
-                TimelineMetric.TEMPERATURE -> Color.parseColor("#FF5252") // 红色温度（与充电统计趋势图表一致）
-                TimelineMetric.VOLTAGE -> Color.parseColor("#FFD54F") // 金黄电压
-                TimelineMetric.APP -> Color.parseColor("#5F9EA0") // 应用
+                TimelineMetric.BATTERY -> ContextCompat.getColor(context, R.color.timeline_metric_battery)
+                TimelineMetric.ENERGY -> ContextCompat.getColor(context, R.color.timeline_metric_energy)
+                TimelineMetric.POWER -> ContextCompat.getColor(context, R.color.timeline_metric_power)
+                TimelineMetric.TEMPERATURE -> ContextCompat.getColor(context, R.color.timeline_metric_temperature)
+                TimelineMetric.VOLTAGE -> ContextCompat.getColor(context, R.color.timeline_metric_voltage)
+                TimelineMetric.APP -> ContextCompat.getColor(context, R.color.timeline_metric_app)
             }
 
             val dotDrawable = android.graphics.drawable.GradientDrawable().apply {

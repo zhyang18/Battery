@@ -199,19 +199,19 @@ class BatteryTimelineView @JvmOverloads constructor(
     private val gridPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
         strokeWidth = dp1
-        color = Color.parseColor("#18888888")
+        color = ContextCompat.getColor(context, R.color.timeline_grid_line)
         pathEffect = DashPathEffect(floatArrayOf(dp3, dp3), 0f)
     }
 
     private val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         textSize = sp9_5
-        color = Color.parseColor("#9E9E9E")
+        color = ContextCompat.getColor(context, R.color.timeline_axis_text)
         textAlign = Paint.Align.CENTER
     }
 
     private val yAxisTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         textSize = sp9_5
-        color = Color.parseColor("#8E9AA8")
+        color = ContextCompat.getColor(context, R.color.timeline_axis_text)
         textAlign = Paint.Align.RIGHT
     }
 
@@ -242,9 +242,9 @@ class BatteryTimelineView @JvmOverloads constructor(
         get() = (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
 
     /**
-     * 根据当前系统深色/浅色主题模式动态配置图表小数值标签与描边光晕画笔的样式属性。
-     * 暗色模式下严格保持原有微暗描边光晕（#CC121820）与常规字重，确保既有视觉体验不受影响；
-     * 亮色模式下动态应用柔白高透描边光晕（#F5FFFFFF）与加粗字重，彻底消除深色描边在浅色背景上的脏污模糊缺陷。
+     * 根据当前系统深色/浅色主题模式动态配置图表小数值标签、描边光晕以及曲线/顶栏/网格画笔色彩。
+     * 暗色模式下严格保持原有微暗描边光晕（#CC121820）、常规字重与原色系，确保既有视觉体验不受影响；
+     * 亮色模式下动态应用柔白高透描边光晕（#F5FFFFFF）、加粗字重以及高对比亮色色板。
      *
      * @param isNight 当前是否处于暗色/深色主题模式
      */
@@ -262,6 +262,18 @@ class BatteryTimelineView @JvmOverloads constructor(
             metricLabelHaloPaint.isFakeBoldText = true
             metricLabelPaint.isFakeBoldText = true
         }
+        gridPaint.color = ContextCompat.getColor(context, R.color.timeline_grid_line)
+        textPaint.color = ContextCompat.getColor(context, R.color.timeline_axis_text)
+        yAxisTextPaint.color = ContextCompat.getColor(context, R.color.timeline_axis_text)
+        tooltipBgPaint.color = ContextCompat.getColor(context, R.color.timeline_header_bg)
+        tooltipBorderPaint.color = ContextCompat.getColor(context, R.color.timeline_header_border)
+        headerTimePaint.color = ContextCompat.getColor(context, R.color.timeline_header_time)
+        headerSeparatorPaint.color = ContextCompat.getColor(context, R.color.timeline_header_separator)
+        colorPower = ContextCompat.getColor(context, R.color.timeline_metric_power)
+        colorBattery = ContextCompat.getColor(context, R.color.timeline_metric_battery)
+        colorTemp = ContextCompat.getColor(context, R.color.timeline_metric_temperature)
+        colorVoltage = ContextCompat.getColor(context, R.color.timeline_metric_voltage)
+        colorEnergy = ContextCompat.getColor(context, R.color.timeline_metric_energy)
     }
 
     /**
@@ -342,13 +354,13 @@ class BatteryTimelineView @JvmOverloads constructor(
 
     private val tooltipBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.FILL
-        color = Color.parseColor("#12888888")
+        color = ContextCompat.getColor(context, R.color.timeline_header_bg)
     }
 
     private val tooltipBorderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
         strokeWidth = dp1
-        color = Color.parseColor("#1F888888")
+        color = ContextCompat.getColor(context, R.color.timeline_header_border)
     }
 
     private val tooltipTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -359,12 +371,12 @@ class BatteryTimelineView @JvmOverloads constructor(
     // 顶部固定读数看板分段绘制画笔体系
     private val headerTimePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         textSize = sp9_5
-        color = Color.parseColor("#9E9E9E")
+        color = ContextCompat.getColor(context, R.color.timeline_header_time)
     }
 
     private val headerSeparatorPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         textSize = sp9_5
-        color = Color.parseColor("#55888888")
+        color = ContextCompat.getColor(context, R.color.timeline_header_separator)
     }
 
     private val headerMetricValuePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -378,12 +390,12 @@ class BatteryTimelineView @JvmOverloads constructor(
         isFakeBoldText = true
     }
 
-    // 各指标折线主题颜色（与充电趋势图规范完全统一）
-    private val colorPower = Color.parseColor("#90CAF9")
-    private val colorBattery = Color.parseColor("#3A7FF0")
-    private val colorTemp = Color.parseColor("#FF5252")
-    private val colorVoltage = Color.parseColor("#FFD54F")
-    private val colorEnergy = Color.parseColor("#AB47BC")
+    // 各指标折线主题颜色（暗色保持原色，亮色由 values/colors.xml 校准高对比度）
+    private var colorPower = ContextCompat.getColor(context, R.color.timeline_metric_power)
+    private var colorBattery = ContextCompat.getColor(context, R.color.timeline_metric_battery)
+    private var colorTemp = ContextCompat.getColor(context, R.color.timeline_metric_temperature)
+    private var colorVoltage = ContextCompat.getColor(context, R.color.timeline_metric_voltage)
+    private var colorEnergy = ContextCompat.getColor(context, R.color.timeline_metric_energy)
 
     // 探查游标折线交点彩色外圈画笔
     private val dotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -1583,7 +1595,7 @@ class BatteryTimelineView @JvmOverloads constructor(
         cache: CachedCurveData
     ) {
         val isNight = isNightMode
-        val strokeColor = Color.parseColor("#B390CAF9")
+        val strokeColor = ContextCompat.getColor(context, R.color.timeline_metric_power_curve)
         linePaint.color = strokeColor
 
         // 1. 绘制连续平滑基线（GPU 单一几何三角带，性能飞跃）
@@ -1596,8 +1608,8 @@ class BatteryTimelineView @JvmOverloads constructor(
         }
 
         applyMetricLabelTheme(isNight)
-        val markerColor = if (isNight) strokeColor else Color.parseColor("#0288D1")
-        val dotColor = if (isNight) strokeColor else Color.parseColor("#0288D1")
+        val markerColor = if (isNight) strokeColor else colorPower
+        val dotColor = if (isNight) strokeColor else colorPower
         metricDotPaint.color = dotColor
         metricLabelPaint.color = markerColor
         drawSmartMarkers(canvas, cache, metricLabelPaint, metricLabelHaloPaint, metricDotPaint)
@@ -1689,13 +1701,13 @@ class BatteryTimelineView @JvmOverloads constructor(
         cache: CachedCurveData
     ) {
         val isNight = isNightMode
-        val color = Color.parseColor("#B33A7FF0")
+        val color = ContextCompat.getColor(context, R.color.timeline_metric_battery_curve)
         linePaint.color = color
 
         canvas.drawPath(cache.path, linePaint)
         applyMetricLabelTheme(isNight)
-        val markerColor = if (isNight) color else Color.parseColor("#1976D2")
-        val dotColor = if (isNight) Color.parseColor("#3A7FF0") else Color.parseColor("#1976D2")
+        val markerColor = if (isNight) color else colorBattery
+        val dotColor = if (isNight) Color.parseColor("#3A7FF0") else colorBattery
         metricDotPaint.color = dotColor
         metricLabelPaint.color = markerColor
         drawSmartMarkers(canvas, cache, metricLabelPaint, metricLabelHaloPaint, metricDotPaint)
@@ -1813,13 +1825,13 @@ class BatteryTimelineView @JvmOverloads constructor(
         cache: CachedCurveData
     ) {
         val isNight = isNightMode
-        val color = Color.parseColor("#B3AB47BC")
+        val color = ContextCompat.getColor(context, R.color.timeline_metric_energy_curve)
         linePaint.color = color
 
         canvas.drawPath(cache.path, linePaint)
         applyMetricLabelTheme(isNight)
-        val markerColor = if (isNight) color else Color.parseColor("#7B1FA2")
-        val dotColor = if (isNight) Color.parseColor("#AB47BC") else Color.parseColor("#7B1FA2")
+        val markerColor = if (isNight) color else colorEnergy
+        val dotColor = if (isNight) Color.parseColor("#AB47BC") else colorEnergy
         metricDotPaint.color = dotColor
         metricLabelPaint.color = markerColor
         drawSmartMarkers(canvas, cache, metricLabelPaint, metricLabelHaloPaint, metricDotPaint)
@@ -1903,13 +1915,13 @@ class BatteryTimelineView @JvmOverloads constructor(
         cache: CachedCurveData
     ) {
         val isNight = isNightMode
-        val color = Color.parseColor("#B3FF5252")
+        val color = ContextCompat.getColor(context, R.color.timeline_metric_temperature_curve)
         linePaint.color = color
 
         canvas.drawPath(cache.path, linePaint)
         applyMetricLabelTheme(isNight)
-        val markerColor = if (isNight) color else Color.parseColor("#D32F2F")
-        val dotColor = if (isNight) color else Color.parseColor("#D32F2F")
+        val markerColor = if (isNight) color else colorTemp
+        val dotColor = if (isNight) color else colorTemp
         metricDotPaint.color = dotColor
         metricLabelPaint.color = markerColor
         drawSmartMarkers(canvas, cache, metricLabelPaint, metricLabelHaloPaint, metricDotPaint)
@@ -1994,13 +2006,13 @@ class BatteryTimelineView @JvmOverloads constructor(
         cache: CachedCurveData
     ) {
         val isNight = isNightMode
-        val color = Color.parseColor("#B3FFCA28")
+        val color = ContextCompat.getColor(context, R.color.timeline_metric_voltage_curve)
         linePaint.color = color
 
         canvas.drawPath(cache.path, linePaint)
         applyMetricLabelTheme(isNight)
-        val markerColor = if (isNight) color else Color.parseColor("#C77800")
-        val dotColor = if (isNight) color else Color.parseColor("#C77800")
+        val markerColor = if (isNight) color else colorVoltage
+        val dotColor = if (isNight) color else colorVoltage
         metricDotPaint.color = dotColor
         metricLabelPaint.color = markerColor
         drawSmartMarkers(canvas, cache, metricLabelPaint, metricLabelHaloPaint, metricDotPaint)
@@ -2490,10 +2502,10 @@ class BatteryTimelineView @JvmOverloads constructor(
             drawMetricTextWithSmallUnit(canvas, levelStr, colLevelCenter, textY, headerMetricValuePaint, headerMetricUnitPaint)
         }
 
-        // 绘制能量（紧随电量之后，同深天蓝 #3A7FF0，第 2 列居中，触摸检测区域动态同步）
+        // 绘制能量（暗色沿用原深天蓝，亮色使用高对比紫罗兰色）
         energyTouchRect.set(colEnergyLeft, 0f, colEnergyRight, dp28)
         if (energyStr != null) {
-            headerMetricValuePaint.color = colorBattery
+            headerMetricValuePaint.color = if (isNightMode) colorBattery else colorEnergy
             drawMetricTextWithSmallUnit(canvas, energyStr, colEnergyCenter, textY, headerMetricValuePaint, headerMetricUnitPaint)
         }
 

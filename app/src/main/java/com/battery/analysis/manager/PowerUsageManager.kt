@@ -2461,7 +2461,7 @@ class PowerUsageManager private constructor(private val context: Context) {
                 appInfoCache.clear()
             }
             cachedPowerPackage = null
-        cachedSevenDaysStats = null
+            // 保留极轻量级的 cachedSevenDaysStats（10 天大样本权威统计不足 1KB），避免切回前台或视图重建时缺失长期权威基准导致续航跳变
         }
     }
 
@@ -3351,6 +3351,9 @@ class PowerUsageManager private constructor(private val context: Context) {
             shizukuParser.resetBatteryStats()
         }
 
+        // 开启全新放电周期时彻底重置三维度剩余续航平滑记忆，杜绝残留上一周期（尤其满电 100% 时息屏/全局）历史低值
+        com.battery.analysis.domain.estimator.EnduranceRuntimeSmoother.getInstance().reset()
+
         // 开启全新的 RUNNING 放电会话并立即完成首个检查点持久化入库
         startDischargeSession(now, unplugLevel, force)
     }
@@ -3658,7 +3661,7 @@ class PowerUsageManager private constructor(private val context: Context) {
         ensureDischargeSamplesLoaded()
 
         val chargingDb = com.battery.analysis.db.ChargingHistoryDbHelper.getInstance(context)
-        val latestCharge = chargingDb.getAllRecords().firstOrNull() ?: return false
+        val latestCharge = chargingDb.getLatestRecord() ?: return false
         val chargeEndTs = latestCharge.endTimestamp
         val chargeStartTs = latestCharge.startTimestamp
         if (chargeEndTs <= 0L) return false
@@ -3729,6 +3732,9 @@ class PowerUsageManager private constructor(private val context: Context) {
                 startDischargeSession(targetUnplugTime, targetUnplugLevel, force = true)
             }
         } catch (_: Exception) {}
+
+        // 检测到离线充电结束并对齐新拔电起点时，重置剩余续航时序平滑状态，确保新放电周期以最新物理电量重新确立基线
+        com.battery.analysis.domain.estimator.EnduranceRuntimeSmoother.getInstance().reset()
 
         return true
     }

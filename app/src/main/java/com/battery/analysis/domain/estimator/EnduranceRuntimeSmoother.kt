@@ -66,13 +66,15 @@ class EnduranceRuntimeSmoother {
      * @property lastBatteryLevel 上次记录的电池剩余百分比
      * @property hasAuthoritativeLongTerm 上次基准是否由完整权威的 10 天历史大样本驱动
      * @property lastActiveDurationMs 上次记录的本维度累计物理活跃做功时长（毫秒，用于隔离跨状态时间流逝）
+     * @property lastCycleTotalDurationMs 上次记录的当前放电周期全局累计物理总时长（毫秒，用于跨维度联动识别全新放电周期）
      */
     private data class DimensionState(
         val lastSmoothedRemainingMs: Long,
         val lastTimestampMs: Long,
         val lastBatteryLevel: Float?,
         val hasAuthoritativeLongTerm: Boolean = false,
-        val lastActiveDurationMs: Long? = null
+        val lastActiveDurationMs: Long? = null,
+        val lastCycleTotalDurationMs: Long? = null
     )
 
     /** 独立维度的时序平滑状态缓存字典 */
@@ -113,6 +115,7 @@ class EnduranceRuntimeSmoother {
      * @param drainRateMultiplier 动态能耗流速倍率（即时做功功率 / 基准稳态功率，默认 1.0）
      * @param hasAuthoritativeLongTerm 本次预测是否基于完整权威的 10 天历史大样本习惯支撑
      * @param activeDurationMs 本维度当前统计周期内真实累计的物理活跃时长（毫秒，可选，用于严格隔离亮屏与息屏各自流逝，杜绝跨态误扣）
+     * @param cycleTotalDurationMs 当前放电周期的全局累计物理总时长（毫秒，可选，用于跨维度联动感知进入全新放电周期并同步清理旧周期状态）
      * @return 经过动态流速递减与工况阻尼平滑后的最终剩余续航毫秒数，数据不可用时如实返回 null
      */
     @Synchronized
@@ -125,7 +128,8 @@ class EnduranceRuntimeSmoother {
         batteryLevelPercent: Float? = null,
         drainRateMultiplier: Double = 1.0,
         hasAuthoritativeLongTerm: Boolean = false,
-        activeDurationMs: Long? = null
+        activeDurationMs: Long? = null,
+        cycleTotalDurationMs: Long? = null
     ): Long? {
         // 原始推算值无效时，如实返回 null
         if (rawTargetRemainingMs == null || rawTargetRemainingMs <= 0L) {
@@ -141,12 +145,13 @@ class EnduranceRuntimeSmoother {
                 lastTimestampMs = currentTimestampMs,
                 lastBatteryLevel = batteryLevelPercent,
                 hasAuthoritativeLongTerm = hasAuthoritativeLongTerm,
-                lastActiveDurationMs = activeDurationMs
+                lastActiveDurationMs = activeDurationMs,
+                lastCycleTotalDurationMs = cycleTotalDurationMs
             )
             return rawTargetRemainingMs
         }
 
-        // 核心物理第一性原理：检测能量外源注入（电池被充入电量，电量百分比显著增加）或新周期重置（活跃时长回退）
+        // 核心物理第一性原理：检测能量外源注入（电池被充入电量，电量百分比显著增加）或新周期重置（本维度活跃时长或全局周期总时长回退）
         // 增加 0.5% 物理迟滞门限，彻底消除电芯开路电压自然回弹与浮点精度噪声
         val isEnergyInjected = batteryLevelPercent != null &&
                 prevState.lastBatteryLevel != null &&
@@ -154,38 +159,42 @@ class EnduranceRuntimeSmoother {
         val isNewDischargeCycle = activeDurationMs != null &&
                 prevState.lastActiveDurationMs != null &&
                 activeDurationMs < prevState.lastActiveDurationMs
+        val isGlobalCycleReset = cycleTotalDurationMs != null &&
+                prevState.lastCycleTotalDurationMs != null &&
+                cycleTotalDurationMs < prevState.lastCycleTotalDurationMs
 
-        if (isEnergyInjected || isNewDischargeCycle) {
+        if (isEnergyInjected || isNewDischargeCycle || isGlobalCycleReset) {
+            // 跨维度联动清空时间戳严格早于当前时刻的其他维度旧记忆，彻底杜绝亮屏重置而息屏/全局仍锁死上周期低值的分裂状态
+            dimensionStates.entries.removeAll { (key, state) ->
+                key != dimension && state.lastTimestampMs < currentTimestampMs
+            }
             dimensionStates[dimension] = DimensionState(
                 lastSmoothedRemainingMs = rawTargetRemainingMs,
                 lastTimestampMs = currentTimestampMs,
                 lastBatteryLevel = batteryLevelPercent,
-                hasAuthoritativeLongTerm = hasAuthoritativeLongTerm || prevState.hasAuthoritativeLongTerm,
-                lastActiveDurationMs = activeDurationMs
+                hasAuthoritativeLongTerm = hasAuthoritativeLongTerm,
+                lastActiveDurationMs = activeDurationMs,
+                lastCycleTotalDurationMs = cycleTotalDurationMs
             )
             return rawTargetRemainingMs
         }
 
         // 核心控制工程准则：检测算法模型权威基线升级（Authoritative Baseline Upgrade）
-        // 若上次平滑基准是在缺失 10 天历史大样本（无长期习惯）的退化状态下确立的（如冷启动首次粗暴推算），
-        // 而本次计算迎来了权威 10 天大样本（具备长期习惯支撑），此跃迁属于测量模型精度的质变升级。
-        // 为保障单向非递增准则：若权威模型计算出剩余续航更短（纠正了早期的虚高乐观预测），允许立即平滑重基准对齐；
-        // 若权威模型计算值反而更高，则严禁表显逆向跳涨，保持以已输出值单向自然衰减，同时更新权威标记 hasAuthoritativeLongTerm = true。
+        // 若上次平滑基准是在缺失 10 天历史大样本（无长期习惯）的退化状态下确立的（如冷启动首次或短时唤醒粗暴推算），
+        // 而本次计算迎来了权威 10 天大样本（具备长期习惯支撑），此跃迁属于底层物理基准模型的质变校准。
+        // 无论权威模型纠正了早期的虚高乐观预测还是纠正了早期的短时偏低误判（如满电 100% 息屏/全局被短时高功耗锁低），
+        // 均必须立即双向重基准对齐至真实权威物理目标 rawTargetRemainingMs，杜绝退化初态永久锁死权威模型。
         val isAuthoritativeUpgrade = !prevState.hasAuthoritativeLongTerm && hasAuthoritativeLongTerm
         if (isAuthoritativeUpgrade) {
-            val upgradedRemainingMs = if (rawTargetRemainingMs < prevState.lastSmoothedRemainingMs) {
-                rawTargetRemainingMs
-            } else {
-                prevState.lastSmoothedRemainingMs
-            }
             dimensionStates[dimension] = DimensionState(
-                lastSmoothedRemainingMs = upgradedRemainingMs,
+                lastSmoothedRemainingMs = rawTargetRemainingMs,
                 lastTimestampMs = currentTimestampMs,
                 lastBatteryLevel = batteryLevelPercent,
                 hasAuthoritativeLongTerm = true,
-                lastActiveDurationMs = activeDurationMs ?: prevState.lastActiveDurationMs
+                lastActiveDurationMs = activeDurationMs ?: prevState.lastActiveDurationMs,
+                lastCycleTotalDurationMs = cycleTotalDurationMs ?: prevState.lastCycleTotalDurationMs
             )
-            return upgradedRemainingMs
+            return rawTargetRemainingMs
         }
 
         val elapsedMs = currentTimestampMs - prevState.lastTimestampMs
@@ -196,8 +205,9 @@ class EnduranceRuntimeSmoother {
                 lastSmoothedRemainingMs = rawTargetRemainingMs,
                 lastTimestampMs = currentTimestampMs,
                 lastBatteryLevel = batteryLevelPercent,
-                hasAuthoritativeLongTerm = hasAuthoritativeLongTerm || prevState.hasAuthoritativeLongTerm,
-                lastActiveDurationMs = activeDurationMs
+                hasAuthoritativeLongTerm = hasAuthoritativeLongTerm,
+                lastActiveDurationMs = activeDurationMs,
+                lastCycleTotalDurationMs = cycleTotalDurationMs
             )
             return rawTargetRemainingMs
         }
@@ -259,7 +269,8 @@ class EnduranceRuntimeSmoother {
                 lastTimestampMs = currentTimestampMs,
                 lastBatteryLevel = batteryLevelPercent,
                 hasAuthoritativeLongTerm = hasAuthoritativeLongTerm || prevState.hasAuthoritativeLongTerm,
-                lastActiveDurationMs = activeDurationMs
+                lastActiveDurationMs = activeDurationMs,
+                lastCycleTotalDurationMs = cycleTotalDurationMs ?: prevState.lastCycleTotalDurationMs
             )
             return rawTargetRemainingMs
         }
@@ -314,7 +325,8 @@ class EnduranceRuntimeSmoother {
             lastTimestampMs = currentTimestampMs,
             lastBatteryLevel = batteryLevelPercent,
             hasAuthoritativeLongTerm = hasAuthoritativeLongTerm || prevState.hasAuthoritativeLongTerm,
-            lastActiveDurationMs = activeDurationMs ?: prevState.lastActiveDurationMs
+            lastActiveDurationMs = activeDurationMs ?: prevState.lastActiveDurationMs,
+            lastCycleTotalDurationMs = cycleTotalDurationMs ?: prevState.lastCycleTotalDurationMs
         )
 
         return smoothedMs

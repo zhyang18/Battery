@@ -143,6 +143,18 @@ class PowerUsageFragment : Fragment() {
     /** 当前执行中的数据异步加载协程任务，用于保证单任务并发安全 */
     private var loadDataJob: kotlinx.coroutines.Job? = null
 
+    /** 前台恢复充放电状态异步对账协程任务，避免阻塞 onResume 首帧渲染 */
+    private var resumeReconcileJob: kotlinx.coroutines.Job? = null
+
+    /** 从本地/内存缓存异步恢复耗电数据包并构建时间轴的协程任务，避免主线程卡顿 */
+    private var cacheRestoreJob: kotlinx.coroutines.Job? = null
+
+    /** 记录上次 applySmartChargingMode 生效的页签索引（-1 表示未初始化），用于抑制返回页面时的冗余 requestLayout */
+    private var lastAppliedSmartModeTab: Int = -1
+
+    /** 记录上次 applySmartChargingMode 生效的首次配置状态，用于幂等判定 */
+    private var lastAppliedModeConfigured: Boolean? = null
+
     /**
      * 活跃对话框跟踪列表，防止退入后台或界面销毁时遗留悬挂 Window 导致内存泄漏。
      */
@@ -665,9 +677,6 @@ class PowerUsageFragment : Fragment() {
     override fun onResume() {
         super.onResume()
 
-        chargingManager.checkAndReconcileChargingState()
-        powerManager.checkAndReconcileDischargeState()
-
         val pending = pendingSnapshotRecord
         if (pending != null) {
             pendingSnapshotRecord = null
@@ -704,9 +713,16 @@ class PowerUsageFragment : Fragment() {
                 if (com.battery.analysis.manager.AppLifecycleTracker.shouldRefreshPowerStats(hasAvailableData)) {
                     loadData()
                 } else if (lastRenderedPackage == null && hasCache) {
-                    // 处于防刷新周期内（如冷启动 2 分钟内或视图重建），从本地/内存缓存直接快速还原数据，免除重复解析与闪烁
-                    powerManager.getCachedPowerPackage()?.let { cached ->
-                        renderFullPowerData(cached, markAsRefreshed = false)
+                    // 处于防刷新周期内（如冷启动 2 分钟内或视图重建），在后台 IO 协程中异步反序列化缓存并预构建时间轴，彻底消除主线程卡顿
+                    cacheRestoreJob?.cancel()
+                    cacheRestoreJob = viewLifecycleOwner.lifecycleScope.launch(Dispatchers.IO) {
+                        val cached = powerManager.getCachedPowerPackage() ?: return@launch
+                        val timelineState = powerManager.buildTimelineState(cached, isHistoryRecord = false)
+                        withContext(Dispatchers.Main) {
+                            if (isAdded && _binding != null && !isViewingSnapshot && !chargingManager.isCharging() && currentDisplayTab == 0 && lastRenderedPackage == null) {
+                                renderFullPowerData(cached, prebuiltTimelineState = timelineState, markAsRefreshed = false)
+                            }
+                        }
                     }
                 } else if (hasRendered) {
                     // 处于防刷新周期内切回前台：绝不追扣后台或熄屏期间流逝时间，重置前台倒计时起点，从当前时刻起继续平滑递减
@@ -717,6 +733,40 @@ class PowerUsageFragment : Fragment() {
             updateShizukuBannerState()
             checkNormalPermissionBanner()
             updateScrollLimitForShortList()
+        }
+
+        // 将耗时的 SQLite 与底层充放电状态自愈对账完全下沉至后台 IO 协程执行，绝不阻塞返回页面时的主线程渲染；
+        // 仅在检测到真实充放电状态变化或放电周期发生自愈重置时，切回主线程刷新界面
+        resumeReconcileJob?.cancel()
+        resumeReconcileJob = viewLifecycleOwner.lifecycleScope.launch(Dispatchers.IO) {
+            val reconciledCharging = try {
+                chargingManager.checkAndReconcileChargingState()
+            } catch (_: Throwable) {
+                false
+            }
+            val reconciledDischarge = try {
+                powerManager.checkAndReconcileDischargeState()
+            } catch (_: Throwable) {
+                false
+            }
+            val latestCharging = chargingManager.isCharging()
+            withContext(Dispatchers.Main) {
+                if (!isAdded || _binding == null) return@withContext
+                val expectedTab = if (latestCharging) 1 else 0
+                if (latestCharging != isCharging || currentDisplayTab != expectedTab) {
+                    applySmartChargingMode(isCharging = latestCharging, showToast = false)
+                    applyKeepScreenOn(latestCharging)
+                    if (!latestCharging && !isViewingSnapshot && powerManager.isPowerModeConfigured()) {
+                        adapter.clearCachedRuntimeResult()
+                        loadData()
+                    }
+                } else if (reconciledDischarge && !latestCharging && !isViewingSnapshot && powerManager.isPowerModeConfigured()) {
+                    adapter.clearCachedRuntimeResult()
+                    loadData()
+                } else if (reconciledCharging && latestCharging) {
+                    renderChargingData()
+                }
+            }
         }
     }
 
@@ -756,6 +806,12 @@ class PowerUsageFragment : Fragment() {
         stopDischargePolling()
         loadDataJob?.cancel()
         loadDataJob = null
+        resumeReconcileJob?.cancel()
+        resumeReconcileJob = null
+        cacheRestoreJob?.cancel()
+        cacheRestoreJob = null
+        lastAppliedSmartModeTab = -1
+        lastAppliedModeConfigured = null
         lastRenderedPointsCount = -1
         lastRenderedSessionStart = -1L
         activity?.window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
@@ -1732,17 +1788,24 @@ class PowerUsageFragment : Fragment() {
      */
     fun applySmartChargingMode(isCharging: Boolean, showToast: Boolean = false) {
         if (_binding == null) return
-        currentDisplayTab = if (isCharging) 1 else 0
+        val targetTab = if (isCharging) 1 else 0
+        val isConfigured = powerManager.isPowerModeConfigured()
+        val isSameMode = (lastAppliedSmartModeTab == targetTab && lastAppliedModeConfigured == isConfigured)
+        currentDisplayTab = targetTab
 
         // 智能联动更新 MainActivity 底部导航栏第一个页签的标题（充电 / 耗电）与图标
         (activity as? MainActivity)?.updateBottomNavPowerTab(isCharging)
 
-        if (!powerManager.isPowerModeConfigured()) {
+        if (!isConfigured) {
+            lastAppliedSmartModeTab = targetTab
+            lastAppliedModeConfigured = false
             adapter.setFirstTimeSetup(true, tempSelectedSetupMode, powerManager.isShizukuInstalled())
             updateExternalDischargeHeaderVisibility(showDischargeCards = false)
             return
         }
 
+        lastAppliedSmartModeTab = targetTab
+        lastAppliedModeConfigured = true
         adapter.setFirstTimeSetup(false)
 
         if (isCharging) {
@@ -1757,19 +1820,21 @@ class PowerUsageFragment : Fragment() {
             binding.tvPowerCursorTime.visibility = View.GONE
             updateExternalDischargeHeaderVisibility(showDischargeCards = false)
 
-            // 充电状态下完全禁用联动折叠：展开并锁定 AppBarLayout，恢复底部页签栏常驻展示
-            binding.appbarPower.setExpanded(true, false)
-            (binding.collapsingToolbar.layoutParams as? com.google.android.material.appbar.AppBarLayout.LayoutParams)?.let { params ->
-                params.scrollFlags = 0
-                binding.collapsingToolbar.layoutParams = params
-            }
-            binding.layoutExpandedHeader.alpha = 1f
-            binding.layoutExpandedHeader.visibility = View.VISIBLE
-            (activity as? MainActivity)?.setBottomNavigationVisibility(true)
+            if (!isSameMode) {
+                // 充电状态下完全禁用联动折叠：展开并锁定 AppBarLayout，恢复底部页签栏常驻展示
+                binding.appbarPower.setExpanded(true, false)
+                (binding.collapsingToolbar.layoutParams as? com.google.android.material.appbar.AppBarLayout.LayoutParams)?.let { params ->
+                    params.scrollFlags = 0
+                    binding.collapsingToolbar.layoutParams = params
+                }
+                binding.layoutExpandedHeader.alpha = 1f
+                binding.layoutExpandedHeader.visibility = View.VISIBLE
+                (activity as? MainActivity)?.setBottomNavigationVisibility(true)
 
-            // 触发表层与内层容器重新布局
-            binding.appbarPower.requestLayout()
-            binding.coordinatorPower.requestLayout()
+                // 仅在模式发生实际切换时触发表层与内层容器重新布局，避免返回页面时冗余全树重排
+                binding.appbarPower.requestLayout()
+                binding.coordinatorPower.requestLayout()
+            }
 
             stopDischargePolling()
             stopDischargeRuntimeTicker()
@@ -1787,17 +1852,19 @@ class PowerUsageFragment : Fragment() {
             binding.swipeRefreshLayout.isEnabled = true
             stopChargingPolling()
             startDischargeRuntimeTicker()
-            binding.tvPowerTitle.text = getString(R.string.power_stats_title)
-            binding.tvPowerCursorTime.text = ""
-            binding.tvPowerCursorTime.visibility = View.GONE
-            binding.layoutTitleBar.alpha = 1f
-            binding.layoutTitleBar.visibility = View.VISIBLE
-            updateExternalDischargeHeaderVisibility(showDischargeCards = true)
+            if (!isSameMode) {
+                binding.tvPowerTitle.text = getString(R.string.power_stats_title)
+                binding.tvPowerCursorTime.text = ""
+                binding.tvPowerCursorTime.visibility = View.GONE
+                binding.layoutTitleBar.alpha = 1f
+                binding.layoutTitleBar.visibility = View.VISIBLE
+                updateExternalDischargeHeaderVisibility(showDischargeCards = true)
 
-            // 耗电模式下联动折叠能力交由 updateScrollLimitForShortList 自适应校准（一屏内完全禁用上滑，超出一屏时启用折叠）
-            updateScrollLimitForShortList()
-            binding.appbarPower.requestLayout()
-            binding.coordinatorPower.requestLayout()
+                // 耗电模式下联动折叠能力交由 updateScrollLimitForShortList 自适应校准（一屏内完全禁用上滑，超出一屏时启用折叠）
+                updateScrollLimitForShortList()
+                binding.appbarPower.requestLayout()
+                binding.coordinatorPower.requestLayout()
+            }
 
             if (showToast) {
 //                Toast.makeText(requireContext(), getString(R.string.toast_auto_switch_discharging), Toast.LENGTH_SHORT).show()
@@ -1834,6 +1901,7 @@ class PowerUsageFragment : Fragment() {
         if (_binding == null) return
         lastSevenDaysStatsCache = null
         lastSevenDaysCalculateTime = 0L
+        adapter.clearCachedRuntimeResult()
         applySmartChargingMode(isCharging = false, showToast = true)
         loadData()
     }
@@ -2376,8 +2444,8 @@ class PowerUsageFragment : Fragment() {
         markAsRefreshed: Boolean = true
     ) {
         lastRenderedPackage = fullPackage
-        powerManager.setCachedPowerPackage(fullPackage)
         if (markAsRefreshed && !isViewingSnapshot) {
+            powerManager.setCachedPowerPackage(fullPackage)
             com.battery.analysis.manager.AppLifecycleTracker.markDischargeRefreshed()
         }
         val snapshot = fullPackage.batterySnapshot
@@ -2475,13 +2543,14 @@ class PowerUsageFragment : Fragment() {
             forceRecalculateRuntime = shouldForceRecalculateNow
         )
 
-        // 异步更新过去 7 天加权放电统计速度与充满电使用时间（仅在全量有效刷新时启动异步计算，防抖期内/缓存恢复严格保持已有缓存，杜绝重复计算与续航跳动）
-        if (isFullDischargeRefresh) {
+        // 异步更新过去 7 天加权放电统计速度与充满电使用时间：
+        // 全量刷新时按 20 秒防抖更新；从缓存恢复时若缺失 10 天权威大样本（例如冷启动恢复磁盘缓存），自动补算一次并原子对齐权威续航，杜绝界面停留在退化预测值
+        if (isFullDischargeRefresh || (!isViewingSnapshot && !hasSevenDaysStats)) {
             val baseTs = System.currentTimeMillis()
             val fullDataAppContext = requireContext().applicationContext
             // 20 秒内高频连续刷新时复用上次已计算好的 7 天加权统计，避免重复扫描 SQLite 历史数据库造成 CPU 功耗尖峰
             val cachedStats = lastSevenDaysStatsCache
-            if (cachedStats != null && (baseTs - lastSevenDaysCalculateTime) in 0..20_000L) {
+            if (isFullDischargeRefresh && cachedStats != null && (baseTs - lastSevenDaysCalculateTime) in 0..20_000L) {
                 adapter.updateSevenDaysStats(cachedStats, forceRecalculateRuntime = false)
             } else {
                 viewLifecycleOwner.lifecycleScope.launch(Dispatchers.IO) {

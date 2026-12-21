@@ -307,7 +307,15 @@ class AppPowerUsageAdapter : RecyclerView.Adapter<RecyclerView.ViewHolder>() {
         capacityHolder?.let { bindCapacityOverview(it) }
         dischargeSpeedHolder?.let { bindFusedCapacitySection(it) }
         val newEstWh = getPredictedFullEnergyWh()
-        if (previousEstWh != newEstWh && newEstWh != null) {
+        val hasSignificantCapacityChange = newEstWh != null &&
+            (previousEstWh == null || kotlin.math.abs(newEstWh - previousEstWh) >= 0.01f)
+        val hasReadyDischargeContext = cachedOverviewStats != null &&
+            cachedBatteryLevelPercent != null &&
+            cachedBatteryLevelPercent!! > 0f &&
+            cachedSevenDaysStats != null
+        // 仅在满电容量发生实质变化（>= 0.01Wh）且放电概览与 10 天权威统计均已就绪时触发续航重算，
+        // 彻底杜绝返回页面重放 capacityState 时的无效重算或用残缺冷启动数据污染平滑器
+        if (hasSignificantCapacityChange && hasReadyDischargeContext) {
             dischargeSpeedHolder?.let { bindDischargeSpeed(it, forceRecalculate = true, animateProgress = false) }
         }
     }
@@ -1215,6 +1223,8 @@ class AppPowerUsageAdapter : RecyclerView.Adapter<RecyclerView.ViewHolder>() {
             cachedRemainingEnergyWh
         }
         // 3. 绑定右侧预测基准速率与剩余/满电续航区
+        // 实时模式下仅当 10 天权威历史统计已就绪时才接入全局时序平滑器，彻底杜绝无长期大样本时的短时退化推算污染平滑记忆
+        val shouldUseSmoother = !showSnapshotBanner && cachedSevenDaysStats != null
         val result = PowerDischargeMetricsViewBinder.bindDischargeSpeed(
             binding = holder.binding,
             overview = cachedOverviewStats,
@@ -1226,7 +1236,7 @@ class AppPowerUsageAdapter : RecyclerView.Adapter<RecyclerView.ViewHolder>() {
             currentTrendPoints = cachedTrendPoints,
             precalculatedRuntimeResult = precalculated,
             animateProgress = animateProgress,
-            useSmoother = !showSnapshotBanner,
+            useSmoother = shouldUseSmoother,
             onCardClick = { anchorView, rowType ->
                 onMetricModuleClickedListener?.invoke(anchorView, rowType)
             }
@@ -1849,6 +1859,9 @@ class AppPowerUsageAdapter : RecyclerView.Adapter<RecyclerView.ViewHolder>() {
      * @param isInstalled Shizuku 是否已安装
      */
     fun setFirstTimeSetup(visible: Boolean, selectedMode: Int = 0, isInstalled: Boolean = true) {
+        if (showFirstTimeSetup == visible && setupSelectedMode == selectedMode && isShizukuInstalled == isInstalled) {
+            return
+        }
         showFirstTimeSetup = visible
         setupSelectedMode = selectedMode
         isShizukuInstalled = isInstalled
@@ -1862,6 +1875,9 @@ class AppPowerUsageAdapter : RecyclerView.Adapter<RecyclerView.ViewHolder>() {
      * @param hint 提示文字
      */
     fun setSnapshotBanner(visible: Boolean, hint: String = "") {
+        if (showSnapshotBanner == visible && snapshotHintText == hint) {
+            return
+        }
         if (showSnapshotBanner != visible) {
             cachedTripleRuntimeResult = null
             lastTripleRuntimeCalculationTimestamp = 0L
@@ -1880,6 +1896,13 @@ class AppPowerUsageAdapter : RecyclerView.Adapter<RecyclerView.ViewHolder>() {
      * @param actionText 按钮文字
      */
     fun setShizukuGuide(visible: Boolean, title: String = "", desc: String = "", actionText: String = "") {
+        if (showShizukuGuide == visible &&
+            shizukuGuideTitle == title &&
+            shizukuGuideDesc == desc &&
+            shizukuGuideActionText == actionText
+        ) {
+            return
+        }
         showShizukuGuide = visible
         shizukuGuideTitle = title
         shizukuGuideDesc = desc
@@ -2090,6 +2113,15 @@ class AppPowerUsageAdapter : RecyclerView.Adapter<RecyclerView.ViewHolder>() {
         cachedTripleRuntimeResult = result
         lastTripleRuntimeCalculationTimestamp = System.currentTimeMillis()
         dischargeSpeedHolder?.let { bindDischargeSpeed(it, forceRecalculate = false, animateProgress = true) }
+    }
+
+    /**
+     * 清空适配器内缓存的三维度剩余续航预测结果与倒计时时间戳。
+     * 供拔电开启全新放电周期等场景调用，防止短时复用上一周期的旧续航缓存。
+     */
+    fun clearCachedRuntimeResult() {
+        cachedTripleRuntimeResult = null
+        lastTripleRuntimeCalculationTimestamp = 0L
     }
 
     /**

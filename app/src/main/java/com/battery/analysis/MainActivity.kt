@@ -37,6 +37,9 @@ class MainActivity : AppCompatActivity() {
 
     private var lastBackPressedTime: Long = 0L
 
+    /** 前台恢复充放电状态异步对账协程任务，避免阻塞主线程首帧渲染 */
+    private var resumeReconcileJob: kotlinx.coroutines.Job? = null
+
     /**
      * 前台动态注册的拔电广播接收器，保障前台运行期间毫秒级捕获断电事件。
      */
@@ -224,8 +227,8 @@ class MainActivity : AppCompatActivity() {
 
         // 禁用顶级 ViewPager2 手势横滑，避免干扰内部子 Tab 横滑切换
         binding.mainViewPager.isUserInputEnabled = false
-        // 预加载相邻页签（耗电/检测），避免过度预加载“设置”页签导致常驻内存虚高
-        binding.mainViewPager.offscreenPageLimit = 1
+        // 保持 3 个顶级页签（耗电/检测/设置）常驻，彻底避免从设置页切回耗电统计页时销毁重建视图引发卡顿与续航重算
+        binding.mainViewPager.offscreenPageLimit = 2
 
         // 动态控制充、耗电统计菜单项在底部导航栏中的显隐
         val powerMenuItem = binding.bottomNavigation.menu.findItem(R.id.nav_power)
@@ -473,13 +476,25 @@ class MainActivity : AppCompatActivity() {
         updateShizukuStatusState()
         val isStatsEnabled = com.battery.analysis.service.BatteryMonitorService.isChargeDischargeStatsEnabled(this)
         if (isStatsEnabled) {
-            try {
-                com.battery.analysis.manager.ChargingStatsManager.getInstance(this).checkAndReconcileChargingState()
-                com.battery.analysis.manager.PowerUsageManager.getInstance(this).checkAndReconcileDischargeState()
-                val isCharging = com.battery.analysis.manager.ChargingStatsManager.getInstance(this).isCharging()
-                updateBottomNavPowerTab(isCharging)
-            } catch (e: Throwable) {
-                android.util.Log.e("MainActivity", "前台恢复充放电状态核验异常", e)
+            // 先使用轻量内存状态立即同步底栏页签，将 SQLite/IPC 状态对账完全下沉至后台 IO 协程，彻底消除返回页面卡顿
+            val chargingMgr = com.battery.analysis.manager.ChargingStatsManager.getInstance(this)
+            val powerMgr = com.battery.analysis.manager.PowerUsageManager.getInstance(this)
+            updateBottomNavPowerTab(chargingMgr.isCharging())
+
+            resumeReconcileJob?.cancel()
+            resumeReconcileJob = lifecycleScope.launch(Dispatchers.IO) {
+                try {
+                    chargingMgr.checkAndReconcileChargingState()
+                    powerMgr.checkAndReconcileDischargeState()
+                    val latestCharging = chargingMgr.isCharging()
+                    withContext(Dispatchers.Main) {
+                        if (!isFinishing && !isDestroyed) {
+                            updateBottomNavPowerTab(latestCharging)
+                        }
+                    }
+                } catch (e: Throwable) {
+                    android.util.Log.e("MainActivity", "前台恢复充放电状态核验异常", e)
+                }
             }
         }
         if (com.battery.analysis.manager.FloatingWindowManager.isFloatingEnabled(this) &&
@@ -564,10 +579,9 @@ class MainActivity : AppCompatActivity() {
      */
     override fun onStop() {
         super.onStop()
-        releaseHardwareResources()
-        com.battery.analysis.timeline.util.DrawableBitmapCache.trimToLevel(android.content.ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN)
-        com.battery.analysis.manager.PowerUsageManager.getInstance(this).trimMemory(android.content.ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN)
-
+        // 注意：应用内跳转二级页面（如历史记录页）也会触发 MainActivity.onStop()，此时应用仍在前台。
+        // 仅在此执行轻量异步落盘，绝不在此暴力销毁硬件渲染上下文或清空图标/数据缓存，避免从二级页面返回时严重掉帧卡顿；
+        // 真正退入后台不可见时的内存回收由系统精准回调 onTrimMemory(TRIM_MEMORY_UI_HIDDEN) 统一接管。
         if (com.battery.analysis.service.BatteryMonitorService.isChargeDischargeStatsEnabled(this)) {
             com.battery.analysis.manager.ChargingStatsManager.getInstance(this).flushChargingSessionToPrefsAsync()
         }

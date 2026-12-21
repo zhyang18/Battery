@@ -925,6 +925,7 @@ class RuntimeEstimator(
             }
         }
 
+        val cycleTotalDurationMs = overview?.totalDurationMs?.takeIf { it >= 0L }
         val hasAuthoritativeLongOn = longOnPower != null && longOnPower > 0.0
         val smoothedOnMs = if (useSmoother) {
             smoother.smoothRemainingRuntime(
@@ -936,7 +937,8 @@ class RuntimeEstimator(
                 batteryLevelPercent = batteryLevelPercent,
                 drainRateMultiplier = onDrainRate,
                 hasAuthoritativeLongTerm = hasAuthoritativeLongOn,
-                activeDurationMs = overview?.screenOnDurationMs?.takeIf { it >= 0L }
+                activeDurationMs = overview?.screenOnDurationMs?.takeIf { it >= 0L },
+                cycleTotalDurationMs = cycleTotalDurationMs
             )
         } else {
             rawBaseOnMs
@@ -975,7 +977,8 @@ class RuntimeEstimator(
                 batteryLevelPercent = batteryLevelPercent,
                 drainRateMultiplier = offDrainRate,
                 hasAuthoritativeLongTerm = hasAuthoritativeLongOff,
-                activeDurationMs = overview?.screenOffDurationMs?.takeIf { it >= 0L }
+                activeDurationMs = overview?.screenOffDurationMs?.takeIf { it >= 0L },
+                cycleTotalDurationMs = cycleTotalDurationMs
             )
         } else {
             rawBaseOffMs
@@ -1025,7 +1028,8 @@ class RuntimeEstimator(
                 batteryLevelPercent = batteryLevelPercent,
                 drainRateMultiplier = globalDrainRate,
                 hasAuthoritativeLongTerm = hasAuthoritativeLongGlobal,
-                activeDurationMs = overview?.totalDurationMs?.takeIf { it >= 0L }
+                activeDurationMs = overview?.totalDurationMs?.takeIf { it >= 0L },
+                cycleTotalDurationMs = cycleTotalDurationMs
             )
         } else {
             rawBaseGlobalMs

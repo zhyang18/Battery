@@ -745,4 +745,127 @@ class EnduranceRuntimeSmootherTest {
             after60Min >= (4 * 3600) * 1000L
         )
     }
+
+    /**
+     * 回归测试（图一 100% 满电息屏/全局被退化初态锁死场景）：
+     * 满电 100% 冷启动或拔电初期，若在 10 天权威大样本尚未就绪时（hasAuthoritativeLongTerm = false）
+     * 由短时偏高唤醒/实测功耗先写入了偏低初态（如息屏 01d10h = 34h、全局 15h18m），
+     * 随后权威 10 天大样本加载完毕（hasAuthoritativeLongTerm = true，目标息屏 04d05h = 101h、全局 23h25m），
+     * 平滑器必须双向即时重基准对齐至真实权威物理目标，彻底根除满电 100% 下息屏与全局被永久锁低的缺陷。
+     */
+    @Test
+    fun testAuthoritativeBaselineUpgrade_fullCharge100Percent_unlocksUnderestimatedInitialState() {
+        val baseTs = 1700000000_000L
+        val degradedOffMs = 34 * 3600_000L // 01d10h（退化短时高唤醒功耗错估初值）
+        val authoritativeOffMs = 101 * 3600_000L // 04d05h（10 天权威大样本满电真值）
+        val degradedGlobalMs = (15 * 3600 + 18 * 60) * 1000L // 15h18m（退化短时错估初值）
+        val authoritativeGlobalMs = (23 * 3600 + 25 * 60) * 1000L // 23h25m（10 天权威大样本满电真值）
+
+        // 1. 满电 100% 初次渲染尚未拿到 10 天大样本（hasAuthoritativeLongTerm = false）
+        val initOff = smoother.smoothRemainingRuntime(
+            dimension = EnduranceRuntimeSmoother.DIMENSION_SCREEN_OFF,
+            rawTargetRemainingMs = degradedOffMs,
+            currentTimestampMs = baseTs,
+            batteryLevelPercent = 100.0f,
+            hasAuthoritativeLongTerm = false,
+            activeDurationMs = 22 * 60_000L,
+            cycleTotalDurationMs = 59 * 60_000L
+        )
+        val initGlobal = smoother.smoothRemainingRuntime(
+            dimension = EnduranceRuntimeSmoother.DIMENSION_GLOBAL,
+            rawTargetRemainingMs = degradedGlobalMs,
+            currentTimestampMs = baseTs,
+            batteryLevelPercent = 100.0f,
+            hasAuthoritativeLongTerm = false,
+            activeDurationMs = 59 * 60_000L,
+            cycleTotalDurationMs = 59 * 60_000L
+        )
+        assertEquals(degradedOffMs, initOff)
+        assertEquals(degradedGlobalMs, initGlobal)
+
+        // 2. 100ms 后后台 10 天权威统计计算完成并注入（hasAuthoritativeLongTerm = true）
+        val upgradedOff = smoother.smoothRemainingRuntime(
+            dimension = EnduranceRuntimeSmoother.DIMENSION_SCREEN_OFF,
+            rawTargetRemainingMs = authoritativeOffMs,
+            currentTimestampMs = baseTs + 100L,
+            batteryLevelPercent = 100.0f,
+            hasAuthoritativeLongTerm = true,
+            activeDurationMs = 22 * 60_000L,
+            cycleTotalDurationMs = 59 * 60_000L
+        )
+        val upgradedGlobal = smoother.smoothRemainingRuntime(
+            dimension = EnduranceRuntimeSmoother.DIMENSION_GLOBAL,
+            rawTargetRemainingMs = authoritativeGlobalMs,
+            currentTimestampMs = baseTs + 100L,
+            batteryLevelPercent = 100.0f,
+            hasAuthoritativeLongTerm = true,
+            activeDurationMs = 59 * 60_000L,
+            cycleTotalDurationMs = 59 * 60_000L
+        )
+
+        assertEquals("权威大样本到达后息屏必须解除退化低值锁死并精准对齐 04d05h", authoritativeOffMs, upgradedOff)
+        assertEquals("权威大样本到达后全局必须解除退化低值锁死并精准对齐 23h25m", authoritativeGlobalMs, upgradedGlobal)
+    }
+
+    /**
+     * 回归测试（跨维度新放电周期联动重置场景）：
+     * 上一放电周期结束时全局总时长 5 小时、但息屏活跃时长极短（仅 10 分钟，残留低续航 34h）；
+     * 进入全新放电周期满电 100% 后，全局总时长已回退为 59 分钟（< 5 小时），但息屏活跃时长为 22 分钟（>= 10 分钟）。
+     * 验证全局周期总时长回退（cycleTotalDurationMs）能够跨维度联动重置息屏维度，绝不因单维度活跃时长未回退而锁死在旧周期低值。
+     */
+    @Test
+    fun testGlobalCycleReset_synchronizesScreenOffDimensionWhenOffDurationDidNotDecrease() {
+        val prevCycleTs = 1700000000_000L
+        val prevCycleTotalMs = 5 * 3600_000L
+        val prevOffActiveMs = 10 * 60_000L
+        val prevOffLowRemainingMs = 34 * 3600_000L // 上周期残留 01d10h
+
+        // 1. 上一周期记录（假设在 100% 或未触发电量涨幅门限边界）
+        smoother.smoothRemainingRuntime(
+            dimension = EnduranceRuntimeSmoother.DIMENSION_SCREEN_ON,
+            rawTargetRemainingMs = 5 * 3600_000L,
+            currentTimestampMs = prevCycleTs,
+            batteryLevelPercent = 100.0f,
+            hasAuthoritativeLongTerm = true,
+            activeDurationMs = 4 * 3600_000L + 50 * 60_000L,
+            cycleTotalDurationMs = prevCycleTotalMs
+        )
+        smoother.smoothRemainingRuntime(
+            dimension = EnduranceRuntimeSmoother.DIMENSION_SCREEN_OFF,
+            rawTargetRemainingMs = prevOffLowRemainingMs,
+            currentTimestampMs = prevCycleTs,
+            batteryLevelPercent = 100.0f,
+            hasAuthoritativeLongTerm = true,
+            activeDurationMs = prevOffActiveMs,
+            cycleTotalDurationMs = prevCycleTotalMs
+        )
+
+        // 2. 进入新放电周期满电 100%：全局总时长回退为 59 分钟，但息屏活跃时长已达 22 分钟（> 10 分钟）
+        val newCycleTs = prevCycleTs + 3600_000L
+        val newCycleTotalMs = 59 * 60_000L
+        val fullOnMs = (13 * 3600 + 49 * 60) * 1000L
+        val fullOffMs = 101 * 3600_000L
+
+        val newOn = smoother.smoothRemainingRuntime(
+            dimension = EnduranceRuntimeSmoother.DIMENSION_SCREEN_ON,
+            rawTargetRemainingMs = fullOnMs,
+            currentTimestampMs = newCycleTs,
+            batteryLevelPercent = 100.0f,
+            hasAuthoritativeLongTerm = true,
+            activeDurationMs = 37 * 60_000L,
+            cycleTotalDurationMs = newCycleTotalMs
+        )
+        val newOff = smoother.smoothRemainingRuntime(
+            dimension = EnduranceRuntimeSmoother.DIMENSION_SCREEN_OFF,
+            rawTargetRemainingMs = fullOffMs,
+            currentTimestampMs = newCycleTs,
+            batteryLevelPercent = 100.0f,
+            hasAuthoritativeLongTerm = true,
+            activeDurationMs = 22 * 60_000L,
+            cycleTotalDurationMs = newCycleTotalMs
+        )
+
+        assertEquals("新周期亮屏应重置对齐满电续航", fullOnMs, newOn)
+        assertEquals("新周期全局总时长回退必须联动重置息屏，绝不残留上周期 34h 低值", fullOffMs, newOff)
+    }
 }

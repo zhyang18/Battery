@@ -619,6 +619,29 @@ class ChargingHistoryDbHelper private constructor(private val context: Context) 
     }
 
     /**
+     * 轻量级查询数据库中最新的一条充电历史记录（按主键 ID 倒序仅取第 1 条）。
+     * 专供前台恢复状态对账等高频路径使用，避免全表读取与全量去重清洗引起的 I/O 与 JSON 解析卡顿。
+     *
+     * @return 最新的 [ChargingHistoryRecord] 实体，若无记录则返回 null
+     */
+    fun getLatestRecord(): ChargingHistoryRecord? {
+        val db = readableDatabase
+        val cursor = db.query(
+            TABLE_NAME,
+            null,
+            null,
+            null,
+            null,
+            null,
+            "$COL_ID DESC",
+            "1"
+        )
+        return cursor.use {
+            if (it.moveToNext()) cursorToRecord(it) else null
+        }
+    }
+
+    /**
      * 根据主键 ID 精确查询单条充电历史记录。
      *
      * @param id 充电记录的主键 ID

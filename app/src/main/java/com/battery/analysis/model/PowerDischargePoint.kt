@@ -67,6 +67,9 @@ enum class DischargeDataProvenance {
  * @property dischargeCurrentMa 归一化后的正值放电电流（单位：mA，仅当确认为真实放电测量时有效）
  * @property currentMeasured 是否为底层硬件传感器的真实物理测量值
  * @property provenance 放电数据点物理纯度与来源标记 [DischargeDataProvenance]
+ * @property chargeCounterUah 瞬时电池库仑计剩余电荷量（微安时 μAh，可选）
+ * @property secondaryPackageName 采样瞬间处于外接/车联虚拟副屏（Display > 0）前台的应用包名（可为 null）
+ * @property isExternalDisplayActive 采样瞬间是否存在处于 STATE_ON 活跃状态的外接/车联虚拟显示屏
  */
 data class PowerDischargePoint(
     val timestamp: Long,
@@ -86,7 +89,9 @@ data class PowerDischargePoint(
     val dischargeCurrentMa: Double? = null,
     val currentMeasured: Boolean = false,
     val provenance: DischargeDataProvenance = DischargeDataProvenance.UNKNOWN,
-    val chargeCounterUah: Long? = null
+    val chargeCounterUah: Long? = null,
+    val secondaryPackageName: String? = null,
+    val isExternalDisplayActive: Boolean = false
 ) {
     /**
      * 获取用于 X 轴或浮窗气泡展示的格式化时间描述。

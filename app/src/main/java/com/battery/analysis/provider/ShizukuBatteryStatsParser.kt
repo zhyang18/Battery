@@ -938,6 +938,7 @@ class ShizukuBatteryStatsParser(private val context: Context) {
         // 负一屏界面
         val isAssistant = isAssistantScreenApp(packageName)
         // 核心系统工具与前台组件
+        val isCarProjection = com.battery.analysis.util.MultiDisplayUsageEngine.isCarProjectionPackage(packageName)
         val isSystemUtility = lower.contains("settings") ||
                 lower.contains("camera") ||
                 lower.contains("gallery") ||
@@ -947,7 +948,7 @@ class ShizukuBatteryStatsParser(private val context: Context) {
                 lower.contains("packageinstaller") ||
                 lower.contains("filemanager")
 
-        return isInCallApp || isAssistant || isSystemUtility
+        return isInCallApp || isAssistant || isCarProjection || isSystemUtility
     }
 
     /**
@@ -1026,93 +1027,23 @@ class ShizukuBatteryStatsParser(private val context: Context) {
      * @param endTime 统计结束时间戳（毫秒）
      * @return 包名对应的前台活跃时长（毫秒）映射表
      */
+    /**
+     * 基于多显示屏并发事件状态机查询指定时间区间内各应用的前台活跃时长（毫秒）。
+     * 统一复用 [PowerUsageManager.queryPreciseForegroundTimes]，消除普通模式与 Shizuku 模式的状态机口径漂移，
+     * 完整支持荣耀车联（HiCar / CarLife 虚拟屏导航）在手机主屏熄屏或双屏并发时的精确时长统计。
+     *
+     * @param usm 系统 UsageStatsManager 实例
+     * @param startTime 统计起始时间戳（毫秒）
+     * @param endTime 统计结束时间戳（毫秒）
+     * @return 包名对应的前台活跃时长（毫秒）映射表
+     */
     private fun queryPreciseForegroundTimes(
         usm: UsageStatsManager,
         startTime: Long,
         endTime: Long
     ): Map<String, Long> {
-        val resultMap = mutableMapOf<String, Long>()
-        if (startTime >= endTime) return resultMap
-
-        try {
-            // 向向前回溯探测在 startTime 瞬间正处于前台活跃状态的应用（最多回溯 15 分钟）
-            val lookbackStart = (startTime - 15 * 60 * 1000L).coerceAtLeast(0L)
-            val events = usm.queryEvents(lookbackStart, endTime)
-            val event = UsageEvents.Event()
-            var currentForegroundPkg: String? = null
-            var currentForegroundStartTs: Long = 0L
-            var lastActivePkgBeforeScreenOff: String? = null
-
-            while (events.hasNextEvent()) {
-                events.getNextEvent(event)
-                val pkg = event.packageName ?: continue
-                val ts = event.timeStamp
-
-                when (event.eventType) {
-                    UsageEvents.Event.ACTIVITY_RESUMED -> {
-                        // 若先前已有应用在前台且未收到 PAUSE 事件（被新 Activity 覆盖），结算其有效前台时长
-                        if (currentForegroundPkg != null) {
-                            val activeStart = maxOf(currentForegroundStartTs, startTime)
-                            val activeEnd = minOf(ts, endTime)
-                            if (activeEnd > activeStart) {
-                                resultMap[currentForegroundPkg] = (resultMap[currentForegroundPkg] ?: 0L) + (activeEnd - activeStart)
-                            }
-                        }
-                        currentForegroundPkg = pkg
-                        currentForegroundStartTs = ts
-                        lastActivePkgBeforeScreenOff = pkg
-                    }
-                    UsageEvents.Event.ACTIVITY_PAUSED -> {
-                        // 仅当当前离开前台的应用正是记录中的前台应用时才进行结算，杜绝后台事件或旧事件误判
-                        if (currentForegroundPkg == pkg) {
-                            val activeStart = maxOf(currentForegroundStartTs, startTime)
-                            val activeEnd = minOf(ts, endTime)
-                            if (activeEnd > activeStart) {
-                                resultMap[pkg] = (resultMap[pkg] ?: 0L) + (activeEnd - activeStart)
-                            }
-                            // 切出应用后置空前台，等待下一 RESUMED 事件或系统桌面显式 Resume 事件，
-                            // 严禁盲目将暂停时间强行赋给桌面启动器，彻底杜绝高德小窗导航或应用内切换时桌面时长虚高；
-                            // 同时保留 lastActivePkgBeforeScreenOff，以便在息屏后重新点亮时无缝恢复该应用
-                            currentForegroundPkg = null
-                            currentForegroundStartTs = 0L
-                        }
-                    }
-                    UsageEvents.Event.SCREEN_INTERACTIVE -> {
-                        // 屏幕点亮瞬间：若灭屏前存在活跃应用且尚未收到新 Resume 事件，继承该应用（如熄屏前的高德导航或阅读），
-                        // 绝不盲目归属给系统桌面，杜绝直接点亮屏幕时桌面时长异常膨胀
-                        if (currentForegroundPkg == null && !lastActivePkgBeforeScreenOff.isNullOrEmpty()) {
-                            currentForegroundPkg = lastActivePkgBeforeScreenOff
-                            currentForegroundStartTs = ts
-                        }
-                    }
-                    UsageEvents.Event.SCREEN_NON_INTERACTIVE -> {
-                        if (currentForegroundPkg != null) {
-                            val activeStart = maxOf(currentForegroundStartTs, startTime)
-                            val activeEnd = minOf(ts, endTime)
-                            if (activeEnd > activeStart) {
-                                resultMap[currentForegroundPkg] = (resultMap[currentForegroundPkg] ?: 0L) + (activeEnd - activeStart)
-                            }
-                            lastActivePkgBeforeScreenOff = currentForegroundPkg
-                            currentForegroundPkg = null
-                            currentForegroundStartTs = 0L
-                        }
-                    }
-                }
-            }
-
-            // 处理在 endTime 时刻仍然驻留前台的应用（包含桌面）
-            if (currentForegroundPkg != null) {
-                val activeStart = maxOf(currentForegroundStartTs, startTime)
-                val activeEnd = endTime
-                if (activeEnd > activeStart) {
-                    resultMap[currentForegroundPkg] = (resultMap[currentForegroundPkg] ?: 0L) + (activeEnd - activeStart)
-                }
-            }
-        } catch (e: Exception) {
-            e.printStackTrace()
-        }
-
-        return resultMap
+        return com.battery.analysis.manager.PowerUsageManager.getInstance(context)
+            .queryPreciseForegroundTimes(usm, startTime, endTime)
     }
 
     /**
@@ -1145,13 +1076,21 @@ class ShizukuBatteryStatsParser(private val context: Context) {
         val endTime = System.currentTimeMillis()
         val startTime = if (unplugTime > 0L) unplugTime else (endTime - dischargeMs).coerceAtLeast(0L)
 
+        val powerUsageManager = com.battery.analysis.manager.PowerUsageManager.getInstance(context)
         val usm = context.getSystemService(Context.USAGE_STATS_SERVICE) as? UsageStatsManager
-        val hasUsageStats = usm != null && com.battery.analysis.manager.PowerUsageManager.getInstance(context).hasUsageStatsPermission()
+        val hasUsageStats = usm != null && powerUsageManager.hasUsageStatsPermission()
         val preciseTimes = if (hasUsageStats && usm != null) {
             queryPreciseForegroundTimes(usm, startTime, endTime)
         } else {
             emptyMap()
         }
+        val preciseFgsTimes = if (hasUsageStats && usm != null) {
+            powerUsageManager.queryPreciseForegroundServiceTimes(usm, startTime, endTime)
+        } else {
+            emptyMap()
+        }
+        val hasExternalDisplaySession = com.battery.analysis.util.DisplaySessionDetector
+            .getExternalDisplaySessions(context, startTime, endTime).isNotEmpty()
 
         // 下拉刷新时仅提取基础使用时间数据，网络流量按需在列表项点击时单应用查询，避免高频全量 IPC 查询
         val allUidsNetMap = emptyMap<Int, Long>()
@@ -1163,35 +1102,42 @@ class ShizukuBatteryStatsParser(private val context: Context) {
             val uid = try { pm.getApplicationInfo(pkg, 0).uid } catch (_: Exception) { -1 }
             val hw = hwStatsMap[uid]
 
-            var effectiveFg = old.foregroundTimeMs
-            var effectiveBg = if (enableBackgroundStats) old.backgroundTimeMs else 0L
+            val isCarProj = com.battery.analysis.util.MultiDisplayUsageEngine.isCarProjectionPackage(pkg)
+            val mergedFgsMs = maxOf(hw?.fgsMs ?: 0L, preciseFgsTimes[pkg] ?: 0L, old.fgsDurationMs).coerceAtMost(dischargeMs)
 
-            // 优先依据系统级精确 UsageEvents 计算的前台活跃时长矫正
+            // 结合多屏事件引擎与 dumpsys 实测 top/fg，杜绝主屏息屏残值无条件覆盖车联虚拟屏真实前台时长
             val preciseFg = preciseTimes[pkg]
-            if (preciseFg != null && preciseFg > 0L) {
-                effectiveFg = preciseFg.coerceAtMost(dischargeMs)
+            val effectiveFg = com.battery.analysis.util.MultiDisplayUsageEngine.resolveEffectiveForegroundMs(
+                dumpsysFgMs = old.foregroundTimeMs,
+                preciseFgMs = preciseFg,
+                hasExternalDisplaySession = hasExternalDisplaySession,
+                dischargeMs = dischargeMs
+            )
+            var effectiveBg = if (enableBackgroundStats || (isCarProj && mergedFgsMs > 0L)) {
+                maxOf(old.backgroundTimeMs, if (isCarProj) mergedFgsMs else 0L)
             } else {
-                effectiveFg = effectiveFg.coerceAtMost(dischargeMs)
+                0L
             }
 
-            // 若未开启后台统计且前台时长为 0，且非有效已卸载应用（无工时且无有效放电能量）、无直接电量消耗时，才移除纯后台应用
-            if (!enableBackgroundStats && effectiveFg <= 0L && (!old.isUninstalledApp() || !old.hasEffectiveEnergy()) && ((old.directEnergyWh ?: 0f) <= 0.001f)) {
+            // 若未开启后台统计且前台时长为 0，且非车联活跃投屏宿主、非有效已卸载应用、无直接电量消耗时，才移除纯后台应用
+            if (!enableBackgroundStats && effectiveFg <= 0L && !(isCarProj && mergedFgsMs > 0L) && (!old.isUninstalledApp() || !old.hasEffectiveEnergy()) && ((old.directEnergyWh ?: 0f) <= 0.001f)) {
                 existingMap.remove(pkg)
                 continue
             }
 
             val realCpuMs = hw?.getTotalCpuMs() ?: old.cpuTimeMs
-            val baseBg = if (hw != null && enableBackgroundStats) {
+            val includeBg = enableBackgroundStats || (isCarProj && mergedFgsMs > 0L)
+            val baseBg = if (hw != null && includeBg) {
                 val bgCpu = (hw.getTotalCpuMs() - effectiveFg).coerceAtLeast(0L)
-                maxOf(bgCpu, hw.cpuBackgroundMs) + hw.wakelockMs
+                maxOf(bgCpu, hw.cpuBackgroundMs, if (isCarProj) mergedFgsMs else 0L) + hw.wakelockMs
             } else {
                 effectiveBg
             }
 
             // 依据真实补全后的前后台时长，重新科学解耦前台消耗能量、后台消耗能量以及亮屏平均功耗
             val totalEnergy = old.directEnergyWh ?: ((pkgDrainMahMap[pkg] ?: 0f) * voltage / 1000f)
-            val isGame = com.battery.analysis.manager.PowerUsageManager.getInstance(context).isGameApp(pkg)
-            val (fgEnergyWh, bgEnergyWh, safeBgMs) = if (enableBackgroundStats) {
+            val isGame = powerUsageManager.isGameApp(pkg)
+            val (fgEnergyWh, bgEnergyWh, safeBgMs) = if (includeBg) {
                 decoupleAppEnergyAndTimes(
                     totalEnergy = totalEnergy,
                     foregroundMs = effectiveFg,
@@ -1203,8 +1149,13 @@ class ShizukuBatteryStatsParser(private val context: Context) {
             } else {
                 Triple(totalEnergy, 0f, 0L)
             }
-            val maxAllowedBg = if (enableBackgroundStats) (dischargeMs - effectiveFg).coerceAtLeast(0L) else 0L
-            val effectiveFinalBg = if (enableBackgroundStats) safeBgMs.coerceIn(0L, maxAllowedBg) else 0L
+            val maxAllowedBg = if (includeBg) (dischargeMs - effectiveFg).coerceAtLeast(0L) else 0L
+            val effectiveFinalBg = if (includeBg) {
+                val rawFinal = if (isCarProj) maxOf(safeBgMs, mergedFgsMs) else safeBgMs
+                rawFinal.coerceIn(0L, maxAllowedBg)
+            } else {
+                0L
+            }
 
             val fgHours = if (effectiveFg > 0L) effectiveFg / 3600000.0 else 0.0
             val bgHours = if (effectiveFinalBg > 0L) effectiveFinalBg / 3600000.0 else 0.0
@@ -1229,7 +1180,7 @@ class ShizukuBatteryStatsParser(private val context: Context) {
                 networkBytes = netBytes,
                 wakelockTimeMs = hw?.wakelockMs ?: old.wakelockTimeMs,
                 gpsTimeMs = hw?.gpsMs ?: old.gpsTimeMs,
-                fgsDurationMs = hw?.fgsMs ?: old.fgsDurationMs
+                fgsDurationMs = mergedFgsMs
             )
         }
 
@@ -1283,6 +1234,43 @@ class ShizukuBatteryStatsParser(private val context: Context) {
                     fgsDurationMs = hw?.fgsMs ?: 0L
                 )
             }
+        }
+
+        // 2.5 补充 dumpsys 遗漏但确实通过 FGS 全程承载投屏通道的车联宿主应用（如荣耀车联）
+        for ((pkgName, fgsTime) in preciseFgsTimes) {
+            if (existingMap.containsKey(pkgName)) continue
+            if (fgsTime <= 0L || !com.battery.analysis.util.MultiDisplayUsageEngine.isCarProjectionPackage(pkgName)) continue
+            val safeFgsMs = fgsTime.coerceAtMost(dischargeMs)
+            if (safeFgsMs <= 0L) continue
+            val appName = getAppName(pkgName, pm)
+            val uid = try { pm.getApplicationInfo(pkgName, 0).uid } catch (_: Exception) { -1 }
+            val hw = if (uid > 0) hwStatsMap[uid] else null
+            val rawDrainMah = pkgDrainMahMap[pkgName] ?: 0f
+            val totalEnergy = if (rawDrainMah > 0f) (rawDrainMah * voltage / 1000f) else 0f
+            val bgHours = safeFgsMs / 3600000.0
+            val bgWatts = if (bgHours > 0.0 && totalEnergy > 0f) (totalEnergy / bgHours).toFloat() else 0f
+
+            existingMap[pkgName] = AppPowerUsageItem(
+                packageName = pkgName,
+                appName = appName,
+                icon = null,
+                foregroundTimeMs = 0L,
+                avgPowerWatts = bgWatts,
+                avgTemperature = cycleAvgTemp,
+                maxTemperature = cycleMaxTemp,
+                lastUsedTimeMs = endTime,
+                directEnergyWh = totalEnergy,
+                backgroundTimeMs = safeFgsMs,
+                foregroundEnergyWh = 0f,
+                backgroundEnergyWh = totalEnergy,
+                cpuTimeMs = hw?.getTotalCpuMs() ?: 0L,
+                networkBytes = hw?.networkBytes ?: 0L,
+                wakelockTimeMs = hw?.wakelockMs ?: 0L,
+                gpsTimeMs = hw?.gpsMs ?: 0L,
+                foregroundPowerWatts = 0f,
+                backgroundPowerWatts = bgWatts,
+                fgsDurationMs = maxOf(safeFgsMs, hw?.fgsMs ?: 0L).coerceAtMost(dischargeMs)
+            )
         }
 
         // 3. 若开启后台统计，补充 dumpsys Estimated power use 遗漏但确实有后台 CPU 工时的应用
@@ -1341,7 +1329,11 @@ class ShizukuBatteryStatsParser(private val context: Context) {
             existingMap.values.toMutableList()
         } else {
             existingMap.values.filter {
-                it.foregroundTimeMs > 0L || isAssistantScreenApp(it.packageName) || (it.isUninstalledApp() && it.hasEffectiveEnergy()) || ((it.directEnergyWh ?: 0f) > 0.001f)
+                it.foregroundTimeMs > 0L ||
+                        isAssistantScreenApp(it.packageName) ||
+                        (com.battery.analysis.util.MultiDisplayUsageEngine.isCarProjectionPackage(it.packageName) && it.fgsDurationMs > 0L) ||
+                        (it.isUninstalledApp() && it.hasEffectiveEnergy()) ||
+                        ((it.directEnergyWh ?: 0f) > 0.001f)
             }.toMutableList()
         }
     }

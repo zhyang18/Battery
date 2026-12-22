@@ -32,6 +32,34 @@ object ShizukuForegroundAppDetector {
     @Volatile
     private var lastForegroundPackage: String? = null
 
+    /**
+     * 多显示屏（主屏 Display 0 + 车联/外接虚拟副屏 Display > 0）前台应用探测快照。
+     *
+     * @property primaryPackage 主屏（Display 0）当前置顶前台应用包名，无有效数据时为 null
+     * @property secondaryPackage 外接/车联虚拟副屏（Display > 0）当前置顶前台应用包名，无有效数据时为 null
+     * @property externalDisplayActive 是否真实探测到处于活跃状态的外接/车联虚拟屏
+     * @property externalDisplayName 探测到的虚拟屏名称（可为 null）
+     */
+    data class MultiDisplayForegroundSnapshot(
+        val primaryPackage: String? = null,
+        val secondaryPackage: String? = null,
+        val externalDisplayActive: Boolean = false,
+        val externalDisplayName: String? = null
+    )
+
+    @Volatile
+    private var lastMultiDisplayQueryTs: Long = 0L
+
+    @Volatile
+    private var lastMultiDisplaySnapshot: MultiDisplayForegroundSnapshot = MultiDisplayForegroundSnapshot()
+
+    /** 私有虚拟屏 dumpsys display 低频探测冷却时间戳（毫秒），避免高频 Fork Shell 进程 */
+    @Volatile
+    private var lastDisplayDumpProbeTs: Long = 0L
+
+    /** 私有虚拟屏 dumpsys display 探测间隔（15 秒） */
+    private const val DISPLAY_DUMP_PROBE_INTERVAL_MS = 15_000L
+
     /** 结果内存缓存（2000ms），避免高频重复 IPC 与反射查询，显著降低轮询 CPU 占用与电池功耗 */
     private const val CACHE_EXPIRE_MS = 2000L
 
@@ -98,6 +126,416 @@ object ShizukuForegroundAppDetector {
         } catch (_: Throwable) {
             null
         }
+    }
+
+    /**
+     * 获取多显示屏（主屏 Display 0 与车联/外接虚拟副屏 Display > 0）的实时前台应用快照。
+     *
+     * <p>优先通过 Shizuku 特权 Binder（`IActivityTaskManager.getAllRootTaskInfos` / `getTasks`）直接枚举全屏任务，
+     * 零进程开销同时提取主屏和虚拟副屏上的真实前台包名；必要时在冷却保护下结合 `dumpsys activity activities` 与 `dumpsys display` 探测私有虚拟屏。
+     *
+     * @param context 应用程序上下文，可选
+     * @param allowShellDisplayProbe 是否允许在冷却到期后通过轻量 Shell 命令探测私有虚拟屏（如主屏息屏但疑似车联高功耗时）
+     * @return 多显示屏前台探测快照 [MultiDisplayForegroundSnapshot]
+     */
+    fun getMultiDisplayForegroundSnapshot(
+        context: android.content.Context? = null,
+        allowShellDisplayProbe: Boolean = false
+    ): MultiDisplayForegroundSnapshot {
+        if (context != null && cachedHomePackage == null) {
+            getDefaultHomePackage(context)
+        }
+        val now = System.currentTimeMillis()
+        if (now - lastMultiDisplayQueryTs < CACHE_EXPIRE_MS) {
+            return lastMultiDisplaySnapshot
+        }
+
+        if (!isAvailable()) {
+            return MultiDisplayForegroundSnapshot(
+                externalDisplayActive = DisplaySessionDetector.isExternalDisplayActive(context),
+                externalDisplayName = DisplaySessionDetector.getActiveExternalDisplayNames().firstOrNull()
+            )
+        }
+
+        var primaryPkg: String? = null
+        var secondaryPkg: String? = null
+        var externalActive = DisplaySessionDetector.isExternalDisplayActive(context)
+        var externalName = DisplaySessionDetector.getActiveExternalDisplayNames().firstOrNull()
+
+        // 1. 通过 IActivityTaskManager 枚举多显示屏 RootTask / RunningTask（纯 Binder IPC，亚毫秒级）
+        val atmMulti = getMultiDisplayPackagesViaAtm()
+        if (atmMulti != null) {
+            primaryPkg = atmMulti.first
+            secondaryPkg = atmMulti.second
+            if (!secondaryPkg.isNullOrEmpty()) {
+                externalActive = true
+                if (externalName.isNullOrEmpty()) {
+                    externalName = "VirtualDisplay"
+                }
+            }
+        }
+
+        // 2. 若未能拿到主屏包名，复用原有单焦点探测逻辑（确保主屏兼容度不回退）
+        if (primaryPkg.isNullOrEmpty()) {
+            primaryPkg = getForegroundPackageViaAtm() ?: getForegroundPackageViaAm()
+        }
+
+        // 3. 若已知外接虚拟屏处于活跃态但 Binder 未提取到副屏应用，或调用方允许低频 Shell 探测私有虚拟屏，
+        //    受 15 秒冷却保护解析所有 Display 的 mResumedActivity 与 dumpsys display
+        val needCmdProbe = (externalActive && secondaryPkg.isNullOrEmpty()) ||
+                (allowShellDisplayProbe && !externalActive)
+        if (needCmdProbe && (now - lastDisplayDumpProbeTs) >= DISPLAY_DUMP_PROBE_INTERVAL_MS) {
+            lastDisplayDumpProbeTs = now
+            val shellDisplay = probeActiveExternalDisplayViaCmd()
+            if (shellDisplay != null) {
+                externalActive = shellDisplay.first
+                if (!shellDisplay.second.isNullOrEmpty()) {
+                    externalName = shellDisplay.second
+                }
+            }
+            if (externalActive && secondaryPkg.isNullOrEmpty()) {
+                val cmdMulti = getMultiDisplayPackagesViaCmd()
+                if (primaryPkg.isNullOrEmpty() && !cmdMulti.first.isNullOrEmpty()) {
+                    primaryPkg = cmdMulti.first
+                }
+                if (!cmdMulti.second.isNullOrEmpty()) {
+                    secondaryPkg = cmdMulti.second
+                }
+            }
+            DisplaySessionDetector.reportShizukuExternalDisplayState(
+                active = externalActive && (!secondaryPkg.isNullOrEmpty() || !externalName.isNullOrEmpty()),
+                displayName = externalName,
+                timestamp = now
+            )
+        } else if (!secondaryPkg.isNullOrEmpty()) {
+            DisplaySessionDetector.reportShizukuExternalDisplayState(
+                active = true,
+                displayName = externalName,
+                timestamp = now
+            )
+        }
+
+        val snapshot = MultiDisplayForegroundSnapshot(
+            primaryPackage = primaryPkg,
+            secondaryPackage = secondaryPkg,
+            externalDisplayActive = externalActive,
+            externalDisplayName = externalName
+        )
+        lastMultiDisplayQueryTs = now
+        lastMultiDisplaySnapshot = snapshot
+        if (!primaryPkg.isNullOrEmpty()) {
+            lastQueryTs = now
+            lastForegroundPackage = primaryPkg
+        }
+        return snapshot
+    }
+
+    /**
+     * 通过 IActivityTaskManager 获取全部显示屏上的顶层可见任务，并按 displayId 区分主屏（0）与虚拟副屏（> 0）。
+     *
+     * @return Pair(主屏顶层包名, 虚拟副屏顶层包名)，Binder 不可用或全部失败时返回 null
+     */
+    private fun getMultiDisplayPackagesViaAtm(): Pair<String?, String?>? {
+        try {
+            var service = cachedAtmService
+            if (service == null) {
+                val binder = SystemServiceHelper.getSystemService("activity_task") ?: return null
+                val wrappedBinder = ShizukuBinderWrapper(binder)
+                val stubClass = Class.forName("android.app.IActivityTaskManager\$Stub")
+                val asInterfaceMethod = stubClass.getMethod("asInterface", IBinder::class.java).apply { isAccessible = true }
+                service = asInterfaceMethod.invoke(null, wrappedBinder)
+                cachedAtmService = service
+            }
+            if (service == null) return null
+
+            val atmInterface = try {
+                Class.forName("android.app.IActivityTaskManager")
+            } catch (_: Throwable) {
+                service.javaClass
+            }
+
+            var primaryPkg: String? = null
+            var secondaryPkg: String? = null
+
+            // 1. 优先尝试 Android 11+ getAllRootTaskInfos()，可按真实 Z 序与 displayId 枚举每个显示屏的顶层任务
+            val rootTasks = try {
+                val method = atmInterface.getMethod("getAllRootTaskInfos").apply { isAccessible = true }
+                method.invoke(service) as? List<*>
+            } catch (_: Throwable) {
+                null
+            }
+
+            if (!rootTasks.isNullOrEmpty()) {
+                for (task in rootTasks) {
+                    if (task == null) continue
+                    if (!isTaskVisibleIfKnown(task)) continue
+                    val displayId = extractDisplayId(task)
+                    val isHome = isHomeTaskInfo(task)
+                    val topActivity = extractTopActivity(task)
+                    val rawPkg = normalizeForegroundPackage(topActivity?.packageName)
+                    if (rawPkg.isNullOrEmpty()) continue
+
+                    if (displayId <= 0) {
+                        if (primaryPkg == null) {
+                            primaryPkg = if (isHome || isHomePackage(rawPkg)) {
+                                detectAssistantOrHomePackage(rawPkg)
+                            } else {
+                                rawPkg
+                            }
+                        }
+                    } else {
+                        // 虚拟副屏（如 HiCar / CarLife 车机屏）上优先采纳非车联桌面的实际导航/业务应用；若只有车联桌面则采纳之
+                        if (secondaryPkg == null) {
+                            secondaryPkg = rawPkg
+                        } else if (MultiDisplayUsageEngine.isCarProjectionPackage(secondaryPkg) &&
+                            !MultiDisplayUsageEngine.isCarProjectionPackage(rawPkg) &&
+                            !isHome
+                        ) {
+                            secondaryPkg = rawPkg
+                        }
+                    }
+                }
+                if (primaryPkg != null || secondaryPkg != null) {
+                    return Pair(primaryPkg, secondaryPkg)
+                }
+            }
+
+            // 2. 兼容回退：通过 getTasks(10, false, false) 拉取前 10 个任务并按 displayId 区分
+            val getTasksMethod = try {
+                atmInterface.getMethod(
+                    "getTasks",
+                    Int::class.javaPrimitiveType,
+                    Boolean::class.javaPrimitiveType,
+                    Boolean::class.javaPrimitiveType
+                ).apply { isAccessible = true }
+            } catch (_: NoSuchMethodException) {
+                try {
+                    atmInterface.getMethod("getTasks", Int::class.javaPrimitiveType).apply { isAccessible = true }
+                } catch (_: NoSuchMethodException) {
+                    null
+                }
+            }
+
+            val tasks = when (getTasksMethod?.parameterTypes?.size) {
+                3 -> getTasksMethod.invoke(service, 10, false, false) as? List<*>
+                1 -> getTasksMethod.invoke(service, 10) as? List<*>
+                else -> null
+            }
+
+            if (!tasks.isNullOrEmpty()) {
+                for (task in tasks) {
+                    if (task == null) continue
+                    if (!isTaskVisibleIfKnown(task)) continue
+                    val displayId = extractDisplayId(task)
+                    val isHome = isHomeTaskInfo(task)
+                    val topActivity = extractTopActivity(task)
+                    val rawPkg = normalizeForegroundPackage(topActivity?.packageName)
+                    if (rawPkg.isNullOrEmpty()) continue
+
+                    if (displayId <= 0) {
+                        if (primaryPkg == null) {
+                            primaryPkg = if (isHome || isHomePackage(rawPkg)) {
+                                detectAssistantOrHomePackage(rawPkg)
+                            } else {
+                                rawPkg
+                            }
+                        }
+                    } else {
+                        if (secondaryPkg == null) {
+                            secondaryPkg = rawPkg
+                        } else if (MultiDisplayUsageEngine.isCarProjectionPackage(secondaryPkg) &&
+                            !MultiDisplayUsageEngine.isCarProjectionPackage(rawPkg) &&
+                            !isHome
+                        ) {
+                            secondaryPkg = rawPkg
+                        }
+                    }
+                }
+                if (primaryPkg != null || secondaryPkg != null) {
+                    return Pair(primaryPkg, secondaryPkg)
+                }
+            }
+        } catch (e: Throwable) {
+            Log.w(TAG, "getMultiDisplayPackagesViaAtm 失败: ${e.message}")
+        }
+        return null
+    }
+
+    /**
+     * 沿类继承链反射提取 TaskInfo 所属显示屏 ID（`displayId`）。
+     *
+     * @param taskInfo 任务信息对象
+     * @return 显示屏 ID（主屏为 0，外接/虚拟屏大于 0；若无法读取默认返回 0）
+     */
+    private fun extractDisplayId(taskInfo: Any): Int {
+        var clazz: Class<*>? = taskInfo.javaClass
+        while (clazz != null && clazz != Any::class.java) {
+            try {
+                val field = clazz.getDeclaredField("displayId").apply { isAccessible = true }
+                return field.getInt(taskInfo)
+            } catch (_: Throwable) {
+            }
+            try {
+                val method = clazz.getDeclaredMethod("getDisplayId").apply { isAccessible = true }
+                val value = method.invoke(taskInfo) as? Int
+                if (value != null) return value
+            } catch (_: Throwable) {
+            }
+            clazz = clazz.superclass
+        }
+        return 0
+    }
+
+    /**
+     * 判断反射获取的 TaskInfo 是否可见（若存在 `visible` / `isVisible` 字段则以真实可见性为准；无此字段时返回 true）。
+     *
+     * @param taskInfo 任务信息对象
+     * @return 若任务可见或无法判断可见性字段返回 true，明确不可见返回 false
+     */
+    private fun isTaskVisibleIfKnown(taskInfo: Any): Boolean {
+        var clazz: Class<*>? = taskInfo.javaClass
+        while (clazz != null && clazz != Any::class.java) {
+            for (fieldName in listOf("visible", "isVisible", "isRunning")) {
+                try {
+                    val field = clazz.getDeclaredField(fieldName).apply { isAccessible = true }
+                    val v = field.get(taskInfo) as? Boolean
+                    if (v != null) {
+                        if (fieldName == "isRunning") {
+                            if (!v) return false
+                        } else {
+                            return v
+                        }
+                    }
+                } catch (_: Throwable) {
+                }
+            }
+            clazz = clazz.superclass
+        }
+        return true
+    }
+
+    /**
+     * 通过轻量 Shizuku 命令检查 `dumpsys display` 是否存在处于 STATE_ON 的车联/外接虚拟显示屏。
+     *
+     * @return Pair(是否存在活跃外接虚拟屏, 代表性虚拟屏名称)，执行失败时返回 null
+     */
+    private fun probeActiveExternalDisplayViaCmd(): Pair<Boolean, String?>? {
+        return try {
+            val method = getNewProcessMethod() ?: return null
+            val cmd = "dumpsys display 2>/dev/null | grep -E 'mDisplayId=|DisplayDeviceInfo|mState=' | head -n 120"
+            val proc = method.invoke(null, arrayOf("sh", "-c", cmd), null, null) as? Process ?: return null
+            val text = try {
+                proc.inputStream.bufferedReader().use { it.readText() }.also { proc.waitFor() }
+            } finally {
+                proc.safeDestroy()
+            }
+            parseActiveExternalDisplayFromDumpsys(text)
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    /**
+     * 解析 `dumpsys display` 文本输出，检测是否存在非主屏（displayId > 0）且处于 ON 状态的车联/投屏虚拟屏。
+     *
+     * @param dumpsysOutput `dumpsys display` 命令输出文本
+     * @return Pair(是否存在活跃车联/外接虚拟屏, 首个活跃虚拟屏名称)
+     */
+    internal fun parseActiveExternalDisplayFromDumpsys(dumpsysOutput: String): Pair<Boolean, String?> {
+        if (dumpsysOutput.isBlank()) return Pair(false, null)
+        val lines = dumpsysOutput.lines()
+        val deviceInfoRegex = Regex("DisplayDeviceInfo\\{\"([^\"]+)\".*?state\\s+([A-Z_]+)", RegexOption.IGNORE_CASE)
+        val flagPresentationRegex = Regex("FLAG_PRESENTATION", RegexOption.IGNORE_CASE)
+
+        var currentDisplayId = -1
+        for (line in lines) {
+            val idMatch = Regex("mDisplayId=(\\d+)").find(line)
+            if (idMatch != null) {
+                currentDisplayId = idMatch.groupValues[1].toIntOrNull() ?: -1
+                continue
+            }
+            val infoMatch = deviceInfoRegex.find(line)
+            if (infoMatch != null) {
+                val name = infoMatch.groupValues[1]
+                val state = infoMatch.groupValues[2].uppercase()
+                val isBuiltIn = line.contains("TYPE_INTERNAL", ignoreCase = true) ||
+                        name.equals("Built-in Screen", ignoreCase = true) ||
+                        currentDisplayId == 0
+                if (!isBuiltIn && state == "ON") {
+                    val isCarOrProj = MultiDisplayUsageEngine.isCarOrProjectionDisplayName(name) ||
+                            flagPresentationRegex.containsMatchIn(line)
+                    if (isCarOrProj) {
+                        return Pair(true, name)
+                    }
+                }
+            }
+        }
+        return Pair(false, null)
+    }
+
+    /**
+     * 通过 Shizuku 命令提取全部显示屏上当前处于 Resumed 状态的 Activity 包名（区分主屏与虚拟副屏）。
+     *
+     * @return Pair(主屏包名, 虚拟副屏包名)
+     */
+    private fun getMultiDisplayPackagesViaCmd(): Pair<String?, String?> {
+        return try {
+            val method = getNewProcessMethod() ?: return Pair(null, null)
+            val cmd = "dumpsys activity activities 2>/dev/null | grep -E 'Display #[0-9]+|mResumedActivity|topResumedActivity'"
+            val proc = method.invoke(null, arrayOf("sh", "-c", cmd), null, null) as? Process ?: return Pair(null, null)
+            val text = try {
+                proc.inputStream.bufferedReader().use { it.readText() }.also { proc.waitFor() }
+            } finally {
+                proc.safeDestroy()
+            }
+            parseResumedActivitiesByDisplay(text)
+        } catch (_: Throwable) {
+            Pair(null, null)
+        }
+    }
+
+    /**
+     * 解析 `dumpsys activity activities` 中按 `Display #N` 分块的 `mResumedActivity` / `topResumedActivity` 输出。
+     *
+     * @param dumpsysOutput 过滤后的 dumpsys 输出文本
+     * @return Pair(主屏 Display #0 顶层包名, 虚拟副屏 Display #N(N>0) 顶层包名)
+     */
+    internal fun parseResumedActivitiesByDisplay(dumpsysOutput: String): Pair<String?, String?> {
+        if (dumpsysOutput.isBlank()) return Pair(null, null)
+        val displayHeaderRegex = Regex("Display\\s+#(\\d+)")
+        val componentRegex = Regex("([a-zA-Z0-9._-]+)/[a-zA-Z0-9._$]+")
+
+        var currentDisplayId = 0
+        var primaryPkg: String? = null
+        var secondaryPkg: String? = null
+
+        for (rawLine in dumpsysOutput.lines()) {
+            val line = rawLine.trim()
+            val dispMatch = displayHeaderRegex.find(line)
+            if (dispMatch != null) {
+                currentDisplayId = dispMatch.groupValues[1].toIntOrNull() ?: 0
+                continue
+            }
+            if (line.contains("mResumedActivity") || line.contains("topResumedActivity")) {
+                if (line.contains("=null") || line.endsWith("null")) continue
+                val compMatch = componentRegex.find(line) ?: continue
+                val pkg = normalizeForegroundPackage(compMatch.groupValues[1]) ?: continue
+                if (currentDisplayId == 0) {
+                    if (primaryPkg == null) {
+                        primaryPkg = pkg
+                    }
+                } else {
+                    if (secondaryPkg == null) {
+                        secondaryPkg = pkg
+                    } else if (MultiDisplayUsageEngine.isCarProjectionPackage(secondaryPkg) &&
+                        !MultiDisplayUsageEngine.isCarProjectionPackage(pkg)
+                    ) {
+                        secondaryPkg = pkg
+                    }
+                }
+            }
+        }
+        return Pair(primaryPkg, secondaryPkg)
     }
 
     /**
@@ -523,7 +961,7 @@ object ShizukuForegroundAppDetector {
     private fun getForegroundPackageViaCmd(): String? {
         return try {
             val method = getNewProcessMethod() ?: return null
-            val cmd = "dumpsys activity activities 2>/dev/null | grep -E 'mResumedActivity|topResumedActivity' | head -n 1"
+            val cmd = "dumpsys activity activities 2>/dev/null | grep -E 'Display #[0-9]+|mResumedActivity|topResumedActivity'"
             val proc = method.invoke(
                 null,
                 arrayOf("sh", "-c", cmd),
@@ -536,12 +974,8 @@ object ShizukuForegroundAppDetector {
                 val text = proc.inputStream.bufferedReader().use { it.readText().trim() }
                 proc.waitFor()
                 if (text.isNotEmpty()) {
-                    val match = Regex("([a-zA-Z0-9._]+)/[a-zA-Z0-9._]+").find(text)
-                    val rawPkg = match?.groupValues?.getOrNull(1)
-                    val pkg = normalizeForegroundPackage(rawPkg)
-                    if (!pkg.isNullOrEmpty()) {
-                        cmdPkg = pkg
-                    }
+                    val (parsedPrimary, parsedSecondary) = parseResumedActivitiesByDisplay(text)
+                    cmdPkg = parsedPrimary ?: parsedSecondary
                 }
             } finally {
                 proc.safeDestroy()

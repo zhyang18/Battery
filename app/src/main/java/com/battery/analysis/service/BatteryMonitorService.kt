@@ -88,6 +88,60 @@ class BatteryMonitorService : Service() {
     @Volatile
     private var cachedIsInteractive: Boolean = true
 
+    /**
+     * 外接/车联虚拟显示屏（如荣耀车联 HiCar / CarLife）活跃状态缓存。
+     * 当手机物理主屏熄屏但车机虚拟屏仍在运行导航时，维持活跃投屏态采样与能耗归集，不误算为普通息屏待机。
+     */
+    @Volatile
+    private var cachedExternalDisplayActive: Boolean = false
+
+    /** 最近一次成功探测到的外接/车联虚拟副屏前景应用包名缓存 */
+    @Volatile
+    private var lastKnownSecondaryPackage: String? = null
+
+    /**
+     * 外接/虚拟显示屏状态变更回调监听器，事件驱动切换活跃投屏态采样策略。
+     */
+    private val externalDisplayStateListener = com.battery.analysis.util.DisplaySessionDetector.ExternalDisplayStateListener { isActive, _ ->
+        val wasActive = cachedExternalDisplayActive
+        cachedExternalDisplayActive = isActive
+        if (isActive && !wasActive) {
+            // 进入活跃车联/投屏态：清除普通息屏睡眠基准，避免导航期间高功耗被结算进息屏睡眠
+            lastScreenOffRealtime = 0L
+            lastScreenOffUptime = 0L
+            lastScreenOffChargeCounterUah = 0
+            lastScreenOffVoltageVolts = 0f
+            clearPersistedScreenOffBaseline(applicationContext)
+            if (monitorSamplingJob == null || monitorSamplingJob?.isActive != true) {
+                startMonitorSamplingLoop()
+            }
+        } else if (!isActive && wasActive) {
+            KeepAliveAccessibilityService.notifyExternalDisplayOff()
+            lastKnownSecondaryPackage = null
+            com.battery.analysis.util.DisplaySessionDetector.recordExternalAppObservation(null)
+            // 若外接屏断开且手机主屏也处于熄灭状态，此时才真正进入普通息屏待机态
+            if (!cachedIsInteractive && !cachedIsCharging) {
+                lastScreenOffRealtime = SystemClock.elapsedRealtime()
+                lastScreenOffUptime = SystemClock.uptimeMillis()
+                val bm = applicationContext.getSystemService(Context.BATTERY_SERVICE) as? BatteryManager
+                lastScreenOffChargeCounterUah = bm?.getIntProperty(BatteryManager.BATTERY_PROPERTY_CHARGE_COUNTER) ?: 0
+                lastScreenOffVoltageVolts = cachedVoltageVolts
+                persistScreenOffBaseline(
+                    applicationContext,
+                    lastScreenOffRealtime,
+                    lastScreenOffUptime,
+                    lastScreenOffChargeCounterUah,
+                    lastScreenOffVoltageVolts
+                )
+                val screenOffInterval = getScreenOffIntervalMs(applicationContext)
+                if (screenOffInterval == INTERVAL_NEVER || screenOffInterval <= 0L) {
+                    monitorSamplingJob?.cancel()
+                    monitorSamplingJob = null
+                }
+            }
+        }
+    }
+
     // 内存缓存通知栏上一次推送的内容与时间戳，避免无变化时频繁唤醒 SystemUI 和进行 IPC 通信
     @Volatile
     private var lastNotifiedContent: String? = null
@@ -324,79 +378,113 @@ class BatteryMonitorService : Service() {
                 Intent.ACTION_SCREEN_OFF -> {
                     // 屏幕熄灭瞬间：
                     cachedIsInteractive = false
-                    lastScreenOffRealtime = SystemClock.elapsedRealtime()
-                    lastScreenOffUptime = SystemClock.uptimeMillis()
                     KeepAliveAccessibilityService.notifyScreenOff()
                     lastKnownForegroundPackage = null
 
-                    // 1. 在灭屏瞬间立即采样并记录息屏物理采样点，截断亮屏放电状态，消除休眠大断层被误判为亮屏能耗的问题
-                    if (!cachedIsCharging) {
-                        val powerManager = PowerUsageManager.getInstance(appContext)
-                        val hwSample = SysfsBatterySampler.sampleHardwareDischarge(
-                            context = this@BatteryMonitorService,
-                            fallbackVoltageVolts = cachedVoltageVolts,
-                            fallbackTempCelsius = cachedTemperature,
-                            allowProcessFork = false
+                    // 同步检测当前是否存在活跃的外接/车联虚拟显示屏（含 HiCar / CarLife 私有虚拟屏探测）
+                    var isExternalActive = com.battery.analysis.util.DisplaySessionDetector.isExternalDisplayActive(appContext)
+                    if (!isExternalActive && ShizukuForegroundAppDetector.isAvailable()) {
+                        val multiSnap = ShizukuForegroundAppDetector.getMultiDisplayForegroundSnapshot(
+                            context = appContext,
+                            allowShellDisplayProbe = true
                         )
-                        val pWatts = hwSample?.powerWatts ?: 0f
-                        val curVolt = hwSample?.voltageVolts ?: cachedVoltageVolts
-                        val curTemp = hwSample?.temperatureCelsius ?: cachedTemperature
-                        if (hwSample?.voltageVolts != null) cachedVoltageVolts = curVolt
-                        if (hwSample?.temperatureCelsius != null) cachedTemperature = curTemp
-                        if (hwSample?.powerWatts != null) {
-                            if (pWatts < 1.0f) {
-                                cachedScreenOffDischargePowerWatts = pWatts
+                        isExternalActive = multiSnap.externalDisplayActive
+                        if (isExternalActive && !multiSnap.secondaryPackage.isNullOrEmpty()) {
+                            lastKnownSecondaryPackage = multiSnap.secondaryPackage
+                            com.battery.analysis.util.DisplaySessionDetector.recordExternalAppObservation(multiSnap.secondaryPackage)
+                        }
+                    }
+                    cachedExternalDisplayActive = isExternalActive
+
+                    if (isExternalActive) {
+                        // 手机主屏熄屏但车机虚拟屏处于活跃导航/投屏态：
+                        // 1) 不建立息屏睡眠基准，杜绝将 2~4W 车联导航功耗误算入普通息屏待机底噪；
+                        // 2) 不终止监控采样循环，维持连续采样以便精准积分车机导航地图的真实能耗与时长。
+                        lastScreenOffRealtime = 0L
+                        lastScreenOffUptime = 0L
+                        lastScreenOffChargeCounterUah = 0
+                        lastScreenOffVoltageVolts = 0f
+                        clearPersistedScreenOffBaseline(appContext)
+                        PowerUsageManager.getInstance(appContext).flushDischargeSamplesToDisk()
+                        if (!cachedIsCharging) {
+                            PowerUsageManager.getInstance(appContext).requestCheckpoint(force = false)
+                        }
+                        if (monitorSamplingJob == null || monitorSamplingJob?.isActive != true) {
+                            startMonitorSamplingLoop()
+                        }
+                    } else {
+                        lastScreenOffRealtime = SystemClock.elapsedRealtime()
+                        lastScreenOffUptime = SystemClock.uptimeMillis()
+
+                        // 1. 在灭屏瞬间立即采样并记录息屏物理采样点，截断亮屏放电状态，消除休眠大断层被误判为亮屏能耗的问题
+                        if (!cachedIsCharging) {
+                            val powerManager = PowerUsageManager.getInstance(appContext)
+                            val hwSample = SysfsBatterySampler.sampleHardwareDischarge(
+                                context = this@BatteryMonitorService,
+                                fallbackVoltageVolts = cachedVoltageVolts,
+                                fallbackTempCelsius = cachedTemperature,
+                                allowProcessFork = false
+                            )
+                            val pWatts = hwSample?.powerWatts ?: 0f
+                            val curVolt = hwSample?.voltageVolts ?: cachedVoltageVolts
+                            val curTemp = hwSample?.temperatureCelsius ?: cachedTemperature
+                            if (hwSample?.voltageVolts != null) cachedVoltageVolts = curVolt
+                            if (hwSample?.temperatureCelsius != null) cachedTemperature = curTemp
+                            if (hwSample?.powerWatts != null) {
+                                if (pWatts < 1.0f) {
+                                    cachedScreenOffDischargePowerWatts = pWatts
+                                }
+                                cachedDischargePowerWatts = pWatts
                             }
-                            cachedDischargePowerWatts = pWatts
+
+                            // 记录灭屏瞬间芯片硬件库仑计快照与端电压（进阶方案 1 & 2）
+                            val bm = appContext.getSystemService(Context.BATTERY_SERVICE) as? BatteryManager
+                            lastScreenOffChargeCounterUah = bm?.getIntProperty(BatteryManager.BATTERY_PROPERTY_CHARGE_COUNTER) ?: 0
+                            lastScreenOffVoltageVolts = curVolt
+
+                            persistScreenOffBaseline(
+                                appContext,
+                                lastScreenOffRealtime,
+                                lastScreenOffUptime,
+                                lastScreenOffChargeCounterUah,
+                                lastScreenOffVoltageVolts
+                            )
+
+                            powerManager.recordDischargeRealtimeSample(
+                                timestamp = System.currentTimeMillis(),
+                                batteryLevel = cachedLevelPercent,
+                                voltageVolts = curVolt,
+                                temperature = curTemp,
+                                powerWatts = pWatts,
+                                isScreenOn = false,
+                                dischargeCurrentMa = hwSample?.currentMa?.takeIf { it > 0f }?.toDouble(),
+                                batteryCurrentUa = hwSample?.rawCurrentUa,
+                                currentAvgUa = hwSample?.rawCurrentAvgUa,
+                                currentSource = hwSample?.currentSource ?: com.battery.analysis.model.CurrentSource.UNKNOWN,
+                                currentPolarity = hwSample?.currentPolarity ?: com.battery.analysis.model.CurrentPolarity.UNKNOWN,
+                                provenance = if (hwSample?.currentMa != null && hwSample.currentMa > 0f) com.battery.analysis.model.DischargeDataProvenance.MEASURED_BATTERY_CURRENT else com.battery.analysis.model.DischargeDataProvenance.UNKNOWN,
+                                chargeCounterUah = hwSample?.chargeCounterUah
+                            )
                         }
 
-                        // 记录灭屏瞬间芯片硬件库仑计快照与端电压（进阶方案 1 & 2）
-                        val bm = appContext.getSystemService(Context.BATTERY_SERVICE) as? BatteryManager
-                        lastScreenOffChargeCounterUah = bm?.getIntProperty(BatteryManager.BATTERY_PROPERTY_CHARGE_COUNTER) ?: 0
-                        lastScreenOffVoltageVolts = curVolt
+                        // 2. 将内存采样点异步刷盘固化，防止异常退出导致轨迹丢失
+                        PowerUsageManager.getInstance(appContext).flushDischargeSamplesToDisk()
 
-                        persistScreenOffBaseline(
-                            appContext,
-                            lastScreenOffRealtime,
-                            lastScreenOffUptime,
-                            lastScreenOffChargeCounterUah,
-                            lastScreenOffVoltageVolts
-                        )
+                        // 3. 屏幕熄灭瞬间请求一次 Checkpoint，确保刚刚结束的亮屏使用账本及时落盘
+                        if (!cachedIsCharging) {
+                            PowerUsageManager.getInstance(appContext).requestCheckpoint(force = false)
+                        }
 
-                        powerManager.recordDischargeRealtimeSample(
-                            timestamp = System.currentTimeMillis(),
-                            batteryLevel = cachedLevelPercent,
-                            voltageVolts = curVolt,
-                            temperature = curTemp,
-                            powerWatts = pWatts,
-                            isScreenOn = false,
-                            dischargeCurrentMa = hwSample?.currentMa?.takeIf { it > 0f }?.toDouble(),
-                            batteryCurrentUa = hwSample?.rawCurrentUa,
-                            currentAvgUa = hwSample?.rawCurrentAvgUa,
-                            currentSource = hwSample?.currentSource ?: com.battery.analysis.model.CurrentSource.UNKNOWN,
-                            currentPolarity = hwSample?.currentPolarity ?: com.battery.analysis.model.CurrentPolarity.UNKNOWN,
-                            provenance = if (hwSample?.currentMa != null && hwSample.currentMa > 0f) com.battery.analysis.model.DischargeDataProvenance.MEASURED_BATTERY_CURRENT else com.battery.analysis.model.DischargeDataProvenance.UNKNOWN,
-                            chargeCounterUah = hwSample?.chargeCounterUah
-                        )
-                    }
-
-                    // 2. 将内存采样点异步刷盘固化，防止异常退出导致轨迹丢失
-                    PowerUsageManager.getInstance(appContext).flushDischargeSamplesToDisk()
-
-                    // 3. 屏幕熄灭瞬间请求一次 Checkpoint，确保刚刚结束的亮屏使用账本及时落盘
-                    if (!cachedIsCharging) {
-                        PowerUsageManager.getInstance(appContext).requestCheckpoint(force = false)
-                    }
-
-                    // 4. 检查息屏待机策略：
-                    // 非充电状态下若为智能省电模式(0L)或不采样(-1L)，彻底停止轮询协程，完全释放 CPU 休眠；
-                    // 充电状态下若配置为智能省电(0L)，保留并切换至 15 秒低频连续采样，避免 4-5W 慢充期间被动广播间隔超过安时积分阈值。
-                    val screenOffInterval = getScreenOffIntervalMs(appContext)
-                    if (screenOffInterval == INTERVAL_NEVER || (!cachedIsCharging && screenOffInterval <= 0L)) {
-                        monitorSamplingJob?.cancel()
-                        monitorSamplingJob = null
-                    } else if (cachedIsCharging && screenOffInterval == 0L) {
-                        startMonitorSamplingLoop()
+                        // 4. 检查息屏待机策略：
+                        // 非充电状态下若为智能省电模式(0L)或不采样(-1L)，彻底停止轮询协程，完全释放 CPU 休眠；
+                        // 充电状态下若配置为智能省电(0L)，保留并切换至 15 秒低频连续采样，避免 4-5W 慢充期间被动广播间隔超过安时积分阈值。
+                        val screenOffInterval = getScreenOffIntervalMs(appContext)
+                        if (screenOffInterval == INTERVAL_NEVER || (!cachedIsCharging && screenOffInterval <= 0L)) {
+                            monitorSamplingJob?.cancel()
+                            monitorSamplingJob = null
+                        } else if (cachedIsCharging && screenOffInterval == 0L) {
+                            startMonitorSamplingLoop()
+                        }
                     }
                 }
                 Intent.ACTION_BATTERY_CHANGED -> {
@@ -467,7 +555,7 @@ class BatteryMonitorService : Service() {
 
                         // 智能省电模式（零唤醒）：息屏期间借由系统硬件状态变化广播的时机被动记录一个瞬时点，不持有 WakeLock，零主动功耗
                         // 若配置为不采样（INTERVAL_NEVER 即 -1L），则不记录采样点
-                        if (!isInteractive && screenOffInterval == 0L) {
+                        if (!isInteractive && !cachedExternalDisplayActive && screenOffInterval == 0L) {
                             val hwSample = SysfsBatterySampler.sampleHardwareDischarge(
                                 context = this@BatteryMonitorService,
                                 fallbackVoltageVolts = cachedVoltageVolts,
@@ -479,9 +567,30 @@ class BatteryMonitorService : Service() {
                             val curTemp = hwSample?.temperatureCelsius ?: cachedTemperature
                             if (hwSample?.voltageVolts != null) cachedVoltageVolts = curVolt
                             if (hwSample?.temperatureCelsius != null) cachedTemperature = curTemp
+
+                            // 若手机主屏熄灭但瞬间放电功率显著高于普通待机（>= 1.2W），低频核实是否开启了私有车联虚拟屏（如 HiCar / CarLife）
+                            var detectedExternalActive = com.battery.analysis.util.DisplaySessionDetector.isExternalDisplayActive(appContext)
+                            var detectedSecondaryPkg: String? = null
+                            if (!detectedExternalActive && pWatts >= 1.2f && ShizukuForegroundAppDetector.isAvailable()) {
+                                val multiSnap = ShizukuForegroundAppDetector.getMultiDisplayForegroundSnapshot(
+                                    context = appContext,
+                                    allowShellDisplayProbe = true
+                                )
+                                if (multiSnap.externalDisplayActive) {
+                                    detectedExternalActive = true
+                                    detectedSecondaryPkg = multiSnap.secondaryPackage
+                                    cachedExternalDisplayActive = true
+                                    lastKnownSecondaryPackage = detectedSecondaryPkg
+                                    com.battery.analysis.util.DisplaySessionDetector.recordExternalAppObservation(detectedSecondaryPkg)
+                                    startMonitorSamplingLoop()
+                                }
+                            }
+
                             if (hwSample?.powerWatts != null) {
-                                if (pWatts < 1.0f) {
+                                if (!detectedExternalActive && pWatts < 1.0f) {
                                     cachedScreenOffDischargePowerWatts = pWatts
+                                } else if (detectedExternalActive) {
+                                    cachedScreenOnDischargePowerWatts = pWatts
                                 }
                                 cachedDischargePowerWatts = pWatts
                             }
@@ -492,14 +601,17 @@ class BatteryMonitorService : Service() {
                                 voltageVolts = curVolt,
                                 temperature = curTemp,
                                 powerWatts = pWatts,
-                                isScreenOn = false,
+                                isScreenOn = detectedExternalActive,
+                                packageName = null,
                                 dischargeCurrentMa = hwSample?.currentMa?.takeIf { it > 0f }?.toDouble(),
                                 batteryCurrentUa = hwSample?.rawCurrentUa,
                                 currentAvgUa = hwSample?.rawCurrentAvgUa,
                                 currentSource = hwSample?.currentSource ?: com.battery.analysis.model.CurrentSource.UNKNOWN,
                                 currentPolarity = hwSample?.currentPolarity ?: com.battery.analysis.model.CurrentPolarity.UNKNOWN,
                                 provenance = if (hwSample?.currentMa != null && hwSample.currentMa > 0f) com.battery.analysis.model.DischargeDataProvenance.MEASURED_BATTERY_CURRENT else com.battery.analysis.model.DischargeDataProvenance.UNKNOWN,
-                            chargeCounterUah = hwSample?.chargeCounterUah
+                                chargeCounterUah = hwSample?.chargeCounterUah,
+                                secondaryPackageName = detectedSecondaryPkg,
+                                isExternalDisplayActive = detectedExternalActive
                             )
                         }
                     }
@@ -601,9 +713,12 @@ class BatteryMonitorService : Service() {
             return
         }
 
-        // 3. 初始初始化充电状态，后续完全由动态广播事件就地维护，避免后续轮询循环中重复跨进程注册 Receiver
+        // 3. 初始初始化充电状态与外接/虚拟屏监听，后续完全由动态广播与 DisplayListener 事件就地维护
         val (initCharging, _) = ChargingStatsManager.getInstance(this).checkCurrentSystemChargingState()
         cachedIsCharging = initCharging
+        com.battery.analysis.util.DisplaySessionDetector.initialize(applicationContext)
+        cachedExternalDisplayActive = com.battery.analysis.util.DisplaySessionDetector.isExternalDisplayActive(applicationContext)
+        com.battery.analysis.util.DisplaySessionDetector.addListener(externalDisplayStateListener)
 
         val filter = IntentFilter().apply {
             addAction(Intent.ACTION_POWER_CONNECTED)
@@ -730,6 +845,9 @@ class BatteryMonitorService : Service() {
         try {
             unregisterReceiver(powerReceiver)
         } catch (_: Exception) {}
+        try {
+            com.battery.analysis.util.DisplaySessionDetector.removeListener(externalDisplayStateListener)
+        } catch (_: Exception) {}
         monitorSamplingJob?.cancel()
         serviceScope.cancel()
         com.battery.analysis.timeline.util.DrawableBitmapCache.trimToLevel(android.content.ComponentCallbacks2.TRIM_MEMORY_COMPLETE)
@@ -840,21 +958,23 @@ class BatteryMonitorService : Service() {
             while (isActive) {
                 val isCharging = cachedIsCharging
                 val isInteractive = cachedIsInteractive
+                val isExternalActive = cachedExternalDisplayActive
+                val isDisplaySessionActive = isInteractive || isExternalActive
 
-                // 若亮屏且配置为不采样(-1L)，直接退出轮询协程，彻底杜绝 5 秒无意义空转
-                if (isInteractive && screenOnInterval == INTERVAL_NEVER) {
+                // 若活跃显示态（物理亮屏或活跃车联虚拟屏）且配置为不采样(-1L)，直接退出轮询协程
+                if (isDisplaySessionActive && screenOnInterval == INTERVAL_NEVER) {
                     break
                 }
 
                 // 智能省电零唤醒优化或不采样：
-                // 1. 息屏配置为不采样(-1L)时立即结束轮询；
-                // 2. 非充电（放电）状态下息屏配置为智能省电(0L)时结束轮询，释放 CPU Deep Sleep；
-                // 3. 充电状态下若息屏为智能省电(0L)，降频至 CHARGING_SCREEN_OFF_INTERVAL_MS (15s) 保持安时积分连续不断层。
-                if (!isInteractive && (screenOffInterval == INTERVAL_NEVER || (!isCharging && screenOffInterval <= 0L))) {
+                // 1. 纯息屏（主屏灭且无活跃车联虚拟屏）配置为不采样(-1L)时立即结束轮询；
+                // 2. 非充电（放电）状态下纯息屏配置为智能省电(0L)时结束轮询，释放 CPU Deep Sleep；
+                // 3. 充电状态下若纯息屏为智能省电(0L)，降频至 CHARGING_SCREEN_OFF_INTERVAL_MS (15s) 保持安时积分连续不断层。
+                if (!isDisplaySessionActive && (screenOffInterval == INTERVAL_NEVER || (!isCharging && screenOffInterval <= 0L))) {
                     break
                 }
 
-                val targetInterval = if (isInteractive) {
+                val targetInterval = if (isDisplaySessionActive) {
                     screenOnInterval
                 } else if (isCharging && screenOffInterval == 0L) {
                     CHARGING_SCREEN_OFF_INTERVAL_MS
@@ -865,7 +985,7 @@ class BatteryMonitorService : Service() {
                     break
                 }
 
-                val shouldSample = if (isInteractive) {
+                val shouldSample = if (isDisplaySessionActive) {
                     screenOnInterval != INTERVAL_NEVER
                 } else {
                     screenOffInterval > 0L || (isCharging && screenOffInterval == 0L)
@@ -881,6 +1001,21 @@ class BatteryMonitorService : Service() {
                             cachedVoltageVolts = curVolt
                             cachedTemperature = curTemp
                             cachedLevelPercent = samplePoint.batteryLevel
+
+                            // 有线 CarLife / 车载充电期间同步探测虚拟副屏（如导航地图）前景，保证充电走势图与拔电衔接完整
+                            val chargingMulti = getMultiDisplayForegroundPackages(
+                                isMainScreenInteractive = isInteractive,
+                                isExternalDisplayActive = isExternalActive,
+                                allowShellDisplayProbe = !isInteractive || isExternalActive
+                            )
+                            cachedExternalDisplayActive = chargingMulti.externalDisplayActive
+                            if (chargingMulti.externalDisplayActive) {
+                                com.battery.analysis.util.DisplaySessionDetector.recordExternalAppObservation(
+                                    chargingMulti.secondaryPackage
+                                )
+                            } else {
+                                com.battery.analysis.util.DisplaySessionDetector.recordExternalAppObservation(null)
+                            }
 
                             // 极速直通悬浮窗：第一时间将最新硬件功率与温度派发至悬浮窗 UI，零阻塞
                             if (com.battery.analysis.manager.FloatingWindowManager.isFloatingEnabled(this@BatteryMonitorService)) {
@@ -911,14 +1046,6 @@ class BatteryMonitorService : Service() {
                             // 同步刷新本地缓存
                             if (hwSample?.voltageVolts != null) cachedVoltageVolts = currentVolt
                             if (hwSample?.temperatureCelsius != null) cachedTemperature = currentTemp
-                            if (hwSample?.powerWatts != null) {
-                                if (isInteractive) {
-                                    cachedScreenOnDischargePowerWatts = pWatts
-                                } else {
-                                    cachedScreenOffDischargePowerWatts = pWatts
-                                }
-                                cachedDischargePowerWatts = pWatts
-                            }
 
                             // 2. 极速直通悬浮窗：在执行任何可能产生跨进程延迟的前台包名探测或通知栏更新前，
                             // 第一时间直接驱动桌面悬浮窗刷新，保证视觉更新严格对齐时钟节拍
@@ -931,8 +1058,31 @@ class BatteryMonitorService : Service() {
                                 )
                             }
 
-                            // 3. 在悬浮窗已刷新完毕后，再进行前台应用包名探测，绝不拖累悬浮窗
-                            val currentPkg = if (isInteractive) getForegroundPackageName() else null
+                            // 3. 在悬浮窗已刷新完毕后，进行多显示屏（主屏 + 车联虚拟副屏）前台应用包名探测
+                            val multiPkgs = getMultiDisplayForegroundPackages(
+                                isMainScreenInteractive = isInteractive,
+                                isExternalDisplayActive = isExternalActive,
+                                allowShellDisplayProbe = isExternalActive || (!isInteractive && pWatts >= 1.2f)
+                            )
+                            val effectiveExternalActive = multiPkgs.externalDisplayActive
+                            cachedExternalDisplayActive = effectiveExternalActive
+                            val effectiveScreenActive = isInteractive || effectiveExternalActive
+                            val currentPkg = if (isInteractive) multiPkgs.primaryPackage else null
+                            val secondaryPkg = if (effectiveExternalActive) multiPkgs.secondaryPackage else null
+                            if (effectiveExternalActive) {
+                                com.battery.analysis.util.DisplaySessionDetector.recordExternalAppObservation(secondaryPkg)
+                            } else {
+                                com.battery.analysis.util.DisplaySessionDetector.recordExternalAppObservation(null)
+                            }
+
+                            if (hwSample?.powerWatts != null) {
+                                if (effectiveScreenActive) {
+                                    cachedScreenOnDischargePowerWatts = pWatts
+                                } else {
+                                    cachedScreenOffDischargePowerWatts = pWatts
+                                }
+                                cachedDischargePowerWatts = pWatts
+                            }
 
                             // 4. 严格跟随放电采样服务数据同步更新常驻通知栏
                             if (isInteractive && isNotificationDisplayEnabled(this@BatteryMonitorService)) {
@@ -946,7 +1096,7 @@ class BatteryMonitorService : Service() {
                                 voltageVolts = currentVolt,
                                 temperature = currentTemp,
                                 powerWatts = pWatts,
-                                isScreenOn = isInteractive,
+                                isScreenOn = effectiveScreenActive,
                                 packageName = currentPkg,
                                 dischargeCurrentMa = hwSample?.currentMa?.takeIf { it > 0f }?.toDouble(),
                                 batteryCurrentUa = hwSample?.rawCurrentUa,
@@ -954,7 +1104,9 @@ class BatteryMonitorService : Service() {
                                 currentSource = hwSample?.currentSource ?: com.battery.analysis.model.CurrentSource.UNKNOWN,
                                 currentPolarity = hwSample?.currentPolarity ?: com.battery.analysis.model.CurrentPolarity.UNKNOWN,
                                 provenance = if (hwSample?.currentMa != null && hwSample.currentMa > 0f) com.battery.analysis.model.DischargeDataProvenance.MEASURED_BATTERY_CURRENT else com.battery.analysis.model.DischargeDataProvenance.UNKNOWN,
-                            chargeCounterUah = hwSample?.chargeCounterUah
+                                chargeCounterUah = hwSample?.chargeCounterUah,
+                                secondaryPackageName = secondaryPkg,
+                                isExternalDisplayActive = effectiveExternalActive
                             )
                         }
                     } catch (e: Throwable) {
@@ -995,6 +1147,70 @@ class BatteryMonitorService : Service() {
 
     /** 前台包名短效内存缓存有效时长（毫秒），设为 2 秒，兼顾采样周期及时响应与避免高频 Binder IPC */
     private val FOREGROUND_CACHE_EXPIRE_MS = 2_000L
+
+    /**
+     * 综合获取当前多显示屏（手机物理主屏 Display 0 + 车联/外接虚拟副屏 Display > 0）的实时前景应用包名。
+     *
+     * <p>协同无障碍多屏窗口、DisplaySessionDetector 与 Shizuku 多屏 Task 探测，
+     * 确保手机主屏与车机虚拟屏并行运行时互不覆盖，且无法获取真实数据时如实返回 null。
+     *
+     * @param isMainScreenInteractive 手机物理主屏当前是否处于点亮交互状态
+     * @param isExternalDisplayActive 当前是否已探测到外接/车联虚拟屏活跃
+     * @param allowShellDisplayProbe 是否允许在冷却到期时执行 Shizuku 私有虚拟屏轻量探测
+     * @return 多显示屏前景探测快照 [ShizukuForegroundAppDetector.MultiDisplayForegroundSnapshot]
+     */
+    private fun getMultiDisplayForegroundPackages(
+        isMainScreenInteractive: Boolean,
+        isExternalDisplayActive: Boolean,
+        allowShellDisplayProbe: Boolean = false
+    ): ShizukuForegroundAppDetector.MultiDisplayForegroundSnapshot {
+        val primaryPkg = if (isMainScreenInteractive) getForegroundPackageName() else null
+        var externalActive = isExternalDisplayActive ||
+                com.battery.analysis.util.DisplaySessionDetector.isExternalDisplayActive(this)
+        var secondaryPkg: String? = KeepAliveAccessibilityService.getValidSecondaryForegroundPackage(5_000L)
+        if (!secondaryPkg.isNullOrEmpty()) {
+            externalActive = true
+        }
+
+        // 若 Shizuku 可用，优先借由多屏 Binder / 低频私有虚拟屏探测补齐车联虚拟屏上的导航地图包名
+        if (ShizukuForegroundAppDetector.isAvailable() && (externalActive || allowShellDisplayProbe || secondaryPkg.isNullOrEmpty())) {
+            val shizukuSnap = ShizukuForegroundAppDetector.getMultiDisplayForegroundSnapshot(
+                context = this,
+                allowShellDisplayProbe = allowShellDisplayProbe
+            )
+            if (shizukuSnap.externalDisplayActive) {
+                externalActive = true
+            }
+            if (!shizukuSnap.secondaryPackage.isNullOrEmpty()) {
+                secondaryPkg = shizukuSnap.secondaryPackage
+            }
+            val effectivePrimary = primaryPkg ?: if (isMainScreenInteractive) shizukuSnap.primaryPackage else null
+            if (!secondaryPkg.isNullOrEmpty()) {
+                lastKnownSecondaryPackage = secondaryPkg
+            } else if (!externalActive) {
+                lastKnownSecondaryPackage = null
+            }
+            return ShizukuForegroundAppDetector.MultiDisplayForegroundSnapshot(
+                primaryPackage = effectivePrimary,
+                secondaryPackage = if (externalActive) (secondaryPkg ?: lastKnownSecondaryPackage) else null,
+                externalDisplayActive = externalActive,
+                externalDisplayName = shizukuSnap.externalDisplayName
+            )
+        }
+
+        if (!secondaryPkg.isNullOrEmpty()) {
+            lastKnownSecondaryPackage = secondaryPkg
+        } else if (!externalActive) {
+            lastKnownSecondaryPackage = null
+        }
+
+        return ShizukuForegroundAppDetector.MultiDisplayForegroundSnapshot(
+            primaryPackage = primaryPkg,
+            secondaryPackage = if (externalActive) (secondaryPkg ?: lastKnownSecondaryPackage) else null,
+            externalDisplayActive = externalActive,
+            externalDisplayName = com.battery.analysis.util.DisplaySessionDetector.getActiveExternalDisplayNames().firstOrNull()
+        )
+    }
 
     /**
      * 获取当前处于系统最前台运行的应用包名。

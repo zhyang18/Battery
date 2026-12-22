@@ -4,10 +4,14 @@ import android.accessibilityservice.AccessibilityService
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.os.Build
 import android.provider.Settings
 import android.text.TextUtils
 import android.util.Log
+import android.view.Display
 import android.view.accessibility.AccessibilityEvent
+import android.view.accessibility.AccessibilityWindowInfo
+import com.battery.analysis.util.MultiDisplayUsageEngine
 
 /**
  * 免 Root / 免 ADB 的无障碍保活与自愈服务（方案一）。
@@ -78,6 +82,18 @@ class KeepAliveAccessibilityService : AccessibilityService() {
         var lastForegroundPackageTimestamp: Long = 0L
 
         /**
+         * 当前通过无障碍多屏能力捕获到的外接/车联虚拟副屏（displayId != DEFAULT_DISPLAY）置顶前台应用包名。
+         */
+        @Volatile
+        var currentSecondaryForegroundPackage: String? = null
+
+        /**
+         * 最近一次虚拟副屏前台应用包名发生有效事件的时间戳（毫秒）。
+         */
+        @Volatile
+        var lastSecondaryForegroundTimestamp: Long = 0L
+
+        /**
          * 判断指定包名是否属于负一屏前台交互界面系统组件（如荣耀/华为 hiboard、小米 personalassistant、OPPO assistantscreen、vivo assistant 等）。
          * 严格排除 YOYO 建议 / 智慧感知后台引擎（com.hihonor.intelligent / com.huawei.intelligent），杜绝桌面卡片与常驻后台服务被误识别为负一屏全屏界面。
          *
@@ -143,6 +159,35 @@ class KeepAliveAccessibilityService : AccessibilityService() {
         }
 
         /**
+         * 获取当前外接/车联虚拟副屏（displayId != DEFAULT_DISPLAY）上的实时活动窗口包名（Android 11+ 支持）。
+         *
+         * @return 虚拟副屏上的有效活动应用包名，无虚拟屏或无法获取时返回 null
+         */
+        fun getActiveSecondaryWindowPackage(): String? {
+            return serviceInstance?.getActiveSecondaryWindowPackageInternal()
+        }
+
+        /**
+         * 获取在有效时效窗口内的外接/车联虚拟副屏前台应用包名。
+         *
+         * @param maxAgeMs 最大有效时效窗口（毫秒，默认 5000ms）
+         * @return 处于有效窗口内的虚拟副屏前台应用包名，过期或未记录时返回 null
+         */
+        fun getValidSecondaryForegroundPackage(maxAgeMs: Long = 5000L): String? {
+            val active = getActiveSecondaryWindowPackage()
+            if (!active.isNullOrEmpty()) {
+                currentSecondaryForegroundPackage = active
+                lastSecondaryForegroundTimestamp = System.currentTimeMillis()
+                return active
+            }
+            val pkg = currentSecondaryForegroundPackage
+            val ts = lastSecondaryForegroundTimestamp
+            val now = System.currentTimeMillis()
+            if (pkg.isNullOrEmpty()) return null
+            return if ((now - ts) <= maxAgeMs) pkg else null
+        }
+
+        /**
          * 获取在有效时效窗口内的前台应用包名。
          *
          * @param defaultMaxAgeMs 默认最大有效时效窗口（毫秒）
@@ -165,13 +210,20 @@ class KeepAliveAccessibilityService : AccessibilityService() {
         }
 
         /**
-         * 当设备灭屏时通知无障碍服务清空前台会话缓存。
-         * 灭屏标志着所有屏幕前台交互已中止，必须彻底清空前台应用记录与时间戳，
-         * 杜绝灭屏休眠期间的历史状态污染下一次点亮屏幕时的前台归属。
+         * 当手机物理主屏灭屏时通知无障碍服务清空主屏前台会话缓存。
+         * 注意：不清空外接/车联虚拟副屏缓存（副屏可能在主屏灭屏期间继续全屏运行导航地图）。
          */
         fun notifyScreenOff() {
             currentForegroundPackage = null
             lastForegroundPackageTimestamp = 0L
+        }
+
+        /**
+         * 当所有外接/车联虚拟副屏均已关闭或断开时，清空虚拟副屏前景应用缓存。
+         */
+        fun notifyExternalDisplayOff() {
+            currentSecondaryForegroundPackage = null
+            lastSecondaryForegroundTimestamp = 0L
         }
     }
 
@@ -210,6 +262,66 @@ class KeepAliveAccessibilityService : AccessibilityService() {
     }
 
     /**
+     * 获取当前外接/车联虚拟副屏（displayId != DEFAULT_DISPLAY）上的真实活动应用窗口包名。
+     * 利用 Android 11+ 的 `windowsOnAllDisplays` 遍历非主屏应用窗口，优先选择实际业务应用（如导航地图）。
+     *
+     * @return 虚拟副屏上的有效应用包名，无有效窗口或系统版本不支持时返回 null
+     */
+    private fun getActiveSecondaryWindowPackageInternal(): String? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return null
+        return try {
+            val allDisplays = windowsOnAllDisplays
+            var candidate: String? = null
+            for (i in 0 until allDisplays.size()) {
+                val displayId = allDisplays.keyAt(i)
+                if (displayId == Display.DEFAULT_DISPLAY) continue
+                val displayWindows = allDisplays.valueAt(i) ?: continue
+                for (win in displayWindows) {
+                    if (win.type != AccessibilityWindowInfo.TYPE_APPLICATION) continue
+                    val pkg = win.root?.packageName?.toString() ?: continue
+                    if (isIgnoredSystemComponent(pkg)) continue
+                    if (candidate == null) {
+                        candidate = pkg
+                    } else if (MultiDisplayUsageEngine.isCarProjectionPackage(candidate) &&
+                        !MultiDisplayUsageEngine.isCarProjectionPackage(pkg)
+                    ) {
+                        candidate = pkg
+                    }
+                }
+            }
+            candidate
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    /**
+     * 判断指定无障碍事件是否来源于非主屏（外接/车联虚拟显示屏）。
+     *
+     * @param event 无障碍事件对象
+     * @return 若确认该事件来自 displayId != DEFAULT_DISPLAY 的虚拟副屏返回 true，否则返回 false
+     */
+    private fun isEventFromExternalDisplay(event: AccessibilityEvent): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return false
+        val winId = event.windowId
+        if (winId < 0) return false
+        return try {
+            val allDisplays = windowsOnAllDisplays
+            for (i in 0 until allDisplays.size()) {
+                val displayId = allDisplays.keyAt(i)
+                if (displayId == Display.DEFAULT_DISPLAY) continue
+                val displayWindows = allDisplays.valueAt(i) ?: continue
+                if (displayWindows.any { it.id == winId }) {
+                    return true
+                }
+            }
+            false
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    /**
      * 判断指定包名是否属于系统桌面启动器（Launcher）。
      *
      * @param packageName 待检查的应用包名
@@ -238,6 +350,20 @@ class KeepAliveAccessibilityService : AccessibilityService() {
         // 1. 严格过滤系统后台守护、权限控制器、YOYO建议后台服务、输入法与无界面底层服务
         if (isIgnoredSystemComponent(pkg)) {
             // 系统底层组件及后台感知服务完全静默丢弃，绝不能刷新或续命前台状态
+            return
+        }
+
+        // 1.5 外接/车联虚拟副屏事件分流：若事件明确来源于非主屏（displayId != DEFAULT_DISPLAY），
+        // 仅更新虚拟副屏前景缓存，绝不与手机主屏前景互相覆盖踩踏
+        if (isEventFromExternalDisplay(event)) {
+            if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED ||
+                event.eventType == AccessibilityEvent.TYPE_WINDOWS_CHANGED
+            ) {
+                val secActive = getActiveSecondaryWindowPackageInternal()
+                val targetSecPkg = if (!secActive.isNullOrEmpty() && !isIgnoredSystemComponent(secActive)) secActive else pkg
+                currentSecondaryForegroundPackage = targetSecPkg
+                lastSecondaryForegroundTimestamp = now
+            }
             return
         }
 

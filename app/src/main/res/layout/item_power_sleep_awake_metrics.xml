@@ -19,7 +19,7 @@
         android:paddingHorizontal="6dp"
         android:paddingVertical="7dp">
 
-        <!-- 顶部：息屏时间构成标题行 + 唤醒/深睡双色图例 -->
+        <!-- 顶部：唤醒/深睡双色图例 + 息屏时间构成标题行 -->
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
@@ -27,19 +27,6 @@
             android:gravity="center_vertical"
             android:orientation="horizontal"
             android:paddingHorizontal="2dp">
-
-            <TextView
-                android:id="@+id/tv_sleep_composition_title"
-                android:layout_width="0dp"
-                android:layout_height="wrap_content"
-                android:layout_weight="1"
-                android:ellipsize="end"
-                android:fontFeatureSettings="tnum"
-                android:singleLine="true"
-                android:text="@string/power_sleep_composition_empty"
-                android:textColor="?android:attr/textColorSecondary"
-                android:textSize="10.5sp"
-                tools:text="息屏时间构成 (01h03m)" />
 
             <LinearLayout
                 android:layout_width="wrap_content"
@@ -84,6 +71,21 @@
                     android:textStyle="bold"
                     tools:text="深睡 69.2%" />
             </LinearLayout>
+
+            <TextView
+                android:id="@+id/tv_sleep_composition_title"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="8dp"
+                android:layout_weight="1"
+                android:ellipsize="end"
+                android:fontFeatureSettings="tnum"
+                android:gravity="end"
+                android:singleLine="true"
+                android:text="@string/power_sleep_composition_empty"
+                android:textColor="?android:attr/textColorSecondary"
+                android:textSize="10.5sp"
+                tools:text="息屏时间构成 (01h03m)" />
         </LinearLayout>
 
         <!-- 下方三合一单卡片无缝分区微染（顶边内嵌 2dp 柔透发丝占比条 + 息屏 | 唤醒 | 深睡零间距拼接） -->

@@ -130,6 +130,9 @@ class PowerUsageFragment : Fragment() {
     /** 上次应用至 CollapsingToolbarLayout 的 scrollFlags 缓存 */
     private var lastAppliedScrollFlags: Int = -1
 
+    /** 底部导航栏滚动与手势联动状态控制器 */
+    private var bottomNavScrollController: BottomNavScrollVisibilityController? = null
+
     /** 当前时间轴前缀和预计算索引缓存，支撑 120Hz 游标探查二分查询 */
     private var currentPrefixData: com.battery.analysis.timeline.util.TimelinePrefixData? = null
 
@@ -438,12 +441,61 @@ class PowerUsageFragment : Fragment() {
     }
 
     /**
+     * 将滚动联动控制器输出的动作应用至宿主 Activity 的底部导航栏。
+     *
+     * @param action 计算得到的底部导航栏显隐动作 [BottomNavVisibilityAction]
+     */
+    private fun applyBottomNavVisibilityAction(action: BottomNavVisibilityAction) {
+        when (action) {
+            BottomNavVisibilityAction.HIDE -> (activity as? MainActivity)?.setBottomNavigationVisibility(false)
+            BottomNavVisibilityAction.SHOW -> (activity as? MainActivity)?.setBottomNavigationVisibility(true)
+            BottomNavVisibilityAction.NONE -> Unit
+        }
+    }
+
+    /**
+     * 非拦截式观察应用列表上的触摸事件，兜底处理短列表触底时无法产生滚动增量导致的底栏隐藏失效。
+     *
+     * @param event 触摸事件 [android.view.MotionEvent]
+     */
+    private fun handleRecyclerBottomNavTouch(event: android.view.MotionEvent) {
+        val controller = bottomNavScrollController ?: return
+        val isInteractiveMode = (currentDisplayTab == 0)
+        when (event.actionMasked) {
+            android.view.MotionEvent.ACTION_DOWN -> {
+                controller.onTouchDown(event.rawX, event.rawY, event.pointerCount, isInteractiveMode)
+            }
+            android.view.MotionEvent.ACTION_POINTER_DOWN -> {
+                controller.onTouchEnd()
+            }
+            android.view.MotionEvent.ACTION_MOVE -> {
+                applyBottomNavVisibilityAction(
+                    controller.onTouchMove(event.rawX, event.rawY, event.pointerCount, isInteractiveMode)
+                )
+            }
+            android.view.MotionEvent.ACTION_UP,
+            android.view.MotionEvent.ACTION_CANCEL -> {
+                controller.onTouchEnd()
+            }
+        }
+    }
+
+    /**
      * 配置 CoordinatorLayout、AppBarLayout 与 RecyclerView 原生联动滑动折叠效果。
-     * 监听列表滑动方向联动控制 MainActivity 底部页签栏显隐，
+     * 监听 AppBar 折叠偏移、列表累计滑动增量与触底竖向主导手势，联动控制 MainActivity 底部页签栏显隐，
      * 并平滑折叠隐藏顶部标题栏与容量图例卡，固定吸顶 3 行核心放电指标卡片并动态切换实底阴影样式；
      * 充电模式下完全禁用折叠动效并常驻展开标题栏，确保页面交互与展示流畅顺畅。
      */
+    @android.annotation.SuppressLint("ClickableViewAccessibility")
     private fun setupCoordinatorScroll() {
+        val density = resources.displayMetrics.density
+        val scrollThresholdPx = (8f * density).toInt().coerceAtLeast(1)
+        val touchThresholdPx = (10f * density).toInt().coerceAtLeast(1)
+        bottomNavScrollController = BottomNavScrollVisibilityController(
+            scrollThresholdPx = scrollThresholdPx,
+            touchThresholdPx = touchThresholdPx
+        )
+
         // 清除外层 AppBarLayout 默认背景及 Scrim，确保吸顶卡片外围无多余背景色
         binding.appbarPower.background = null
         binding.appbarPower.stateListAnimator = null
@@ -451,13 +503,14 @@ class PowerUsageFragment : Fragment() {
         binding.collapsingToolbar.setContentScrimColor(android.graphics.Color.TRANSPARENT)
         binding.collapsingToolbar.setStatusBarScrimColor(android.graphics.Color.TRANSPARENT)
 
-        // 1. 顶部 AppBarLayout 偏移联动：标题栏随滑动平滑淡出，顶部 3 行核心卡片到达吸顶态后切换实底描边样式
+        // 1. 顶部 AppBarLayout 偏移联动：折叠/展开阶段同步联动底栏，标题栏平滑淡出，核心卡片到达吸顶态后切换实底描边样式
         binding.appbarPower.addOnOffsetChangedListener { appBarLayout, verticalOffset ->
             lastAppBarVerticalOffset = verticalOffset
-            if (verticalOffset == 0) {
-                // 当顶部标题栏完全展开到最顶端时，恢复展示底部导航栏
-                (activity as? MainActivity)?.setBottomNavigationVisibility(true)
-            }
+            bottomNavScrollController?.onAppBarOffsetChanged(
+                verticalOffset = verticalOffset,
+                isInteractiveMode = (currentDisplayTab == 0),
+                canRecyclerScrollUp = binding.recyclerAppUsage.canScrollVertically(-1)
+            )?.let(::applyBottomNavVisibilityAction)
             if (currentDisplayTab == 1) {
                 // 充电模式下完全禁用联动折叠动效，固定常驻完整展开标题栏，并重置吸顶样式
                 binding.layoutExpandedHeader.alpha = 1f
@@ -496,26 +549,43 @@ class PowerUsageFragment : Fragment() {
             }
         }
 
-        // 2. 列表滚动监听：滑动期冻结图表重绘，联动隐藏/显示底部导航栏
+        // 2. 列表滚动监听：滑动期冻结图表重绘，采用同向累计位移联动隐藏/显示底部导航栏
         binding.recyclerAppUsage.addOnScrollListener(object : androidx.recyclerview.widget.RecyclerView.OnScrollListener() {
             override fun onScrollStateChanged(recyclerView: androidx.recyclerview.widget.RecyclerView, newState: Int) {
                 super.onScrollStateChanged(recyclerView, newState)
                 // 滑动过程中彻底冻结图表重绘、重载与数据刷新
                 val isScrolling = (newState != androidx.recyclerview.widget.RecyclerView.SCROLL_STATE_IDLE)
                 adapter.setScrolling(isScrolling)
+                if (!isScrolling) {
+                    bottomNavScrollController?.onScrollIdle()
+                }
             }
 
             override fun onScrolled(recyclerView: androidx.recyclerview.widget.RecyclerView, dx: Int, dy: Int) {
                 super.onScrolled(recyclerView, dx, dy)
-                if (dy > 12) {
-                    // 手指上滑（查看下方内容），平滑联动隐藏底部导航栏
-                    (activity as? MainActivity)?.setBottomNavigationVisibility(false)
-                } else if (dy < -12 || !recyclerView.canScrollVertically(-1)) {
-                    // 手指下滑或已回滚至最顶端，平滑恢复展示底部导航栏
-                    (activity as? MainActivity)?.setBottomNavigationVisibility(true)
-                }
+                bottomNavScrollController?.onRecyclerScrolled(
+                    dy = dy,
+                    isInteractiveMode = (currentDisplayTab == 0),
+                    appBarVerticalOffset = lastAppBarVerticalOffset,
+                    canRecyclerScrollUp = recyclerView.canScrollVertically(-1)
+                )?.let(::applyBottomNavVisibilityAction)
             }
         })
+
+        // 3. 双阶段非拦截触摸观察：拦截前获取按下锚点，拦截后（含短列表触底）持续捕获竖向主导拖动以隐藏/恢复底栏
+        binding.recyclerAppUsage.addOnItemTouchListener(object : androidx.recyclerview.widget.RecyclerView.SimpleOnItemTouchListener() {
+            override fun onInterceptTouchEvent(
+                rv: androidx.recyclerview.widget.RecyclerView,
+                e: android.view.MotionEvent
+            ): Boolean {
+                handleRecyclerBottomNavTouch(e)
+                return false
+            }
+        })
+        binding.recyclerAppUsage.setOnTouchListener { _, event ->
+            handleRecyclerBottomNavTouch(event)
+            false
+        }
     }
 
     /**
@@ -834,6 +904,8 @@ class PowerUsageFragment : Fragment() {
         lastCoordinatorH = -1
         lastAppliedScrollFlags = -1
         lastAppBarVerticalOffset = 0
+        bottomNavScrollController?.reset()
+        bottomNavScrollController = null
         lastSwipeRefreshTitleBarHeight = -1
         isDischargeCardPinned = false
         // 清空 RecyclerView Adapter 持有的应用列表与外部吸顶视图引用，避免内存泄漏
@@ -1718,7 +1790,7 @@ class PowerUsageFragment : Fragment() {
             totalCapacityWh = effectiveTotalWh,
             tempCelsius = pkg?.batterySnapshot?.temperature,
             currentTrendPoints = pkg?.trendPoints,
-            useSmoother = !isViewingSnapshot
+            useSmoother = !isViewingSnapshot && (sevenDays?.hasAuthoritativeLongTermData() == true)
         )
 
         val remEstimate = when (rowType) {
@@ -1742,14 +1814,18 @@ class PowerUsageFragment : Fragment() {
             overview = overview
         )
 
-        val effectiveFullDurationMs = sevenDays?.v2Result?.let {
-            when (rowType) {
-                ROW_SCREEN_ON -> it.screenOnFullRuntimeMs
-                ROW_SCREEN_OFF -> it.screenOffFullRuntimeMs
-                ROW_GLOBAL -> it.fullRuntimeMs
-                else -> null
-            }
-        } ?: fullDurationMs
+        val effectiveFullDurationMs = if (sevenDays?.isLongTermDimensionAuthoritative(rowType, sessionDurationMs ?: 0L) == true) {
+            sevenDays.v2Result?.let {
+                when (rowType) {
+                    ROW_SCREEN_ON -> it.screenOnFullRuntimeMs
+                    ROW_SCREEN_OFF -> it.screenOffFullRuntimeMs
+                    ROW_GLOBAL -> it.fullRuntimeMs
+                    else -> null
+                }
+            } ?: remEstimate?.benchmarkFullMs ?: fullDurationMs
+        } else {
+            remEstimate?.benchmarkFullMs ?: fullDurationMs
+        }
         val message = BatteryEnergyCalculator.formatDischargeSpeedCardDetailMessage(
             rowType = rowType,
             currentRatePercentPerHour = benchmarkRate,
@@ -1829,6 +1905,7 @@ class PowerUsageFragment : Fragment() {
                 }
                 binding.layoutExpandedHeader.alpha = 1f
                 binding.layoutExpandedHeader.visibility = View.VISIBLE
+                bottomNavScrollController?.reset(initialAppBarOffset = lastAppBarVerticalOffset)
                 (activity as? MainActivity)?.setBottomNavigationVisibility(true)
 
                 // 仅在模式发生实际切换时触发表层与内层容器重新布局，避免返回页面时冗余全树重排
@@ -1861,6 +1938,7 @@ class PowerUsageFragment : Fragment() {
                 updateExternalDischargeHeaderVisibility(showDischargeCards = true)
 
                 // 耗电模式下联动折叠能力交由 updateScrollLimitForShortList 自适应校准（一屏内完全禁用上滑，超出一屏时启用折叠）
+                bottomNavScrollController?.reset(initialAppBarOffset = lastAppBarVerticalOffset)
                 updateScrollLimitForShortList()
                 binding.appbarPower.requestLayout()
                 binding.coordinatorPower.requestLayout()
@@ -2080,6 +2158,7 @@ class PowerUsageFragment : Fragment() {
             snapshot.energyWh
         }
 
+        val hasAuthoritativeHistory = adapter.getCachedSevenDaysStats()?.hasAuthoritativeLongTermData() == true
         adapter.updateOverviewStats(
             overviewStats = overview,
             totalCapacityWh = predictionCapacityWh,
@@ -2087,10 +2166,10 @@ class PowerUsageFragment : Fragment() {
             remainingEnergyWh = effectiveRemainingWh,
             tempCelsius = snapshot.temperature,
             trendPoints = fullPackage.trendPoints,
-            forceRecalculateRuntime = false
+            forceRecalculateRuntime = !hasAuthoritativeHistory
         )
 
-        // 异步更新过去 7 天加权放电统计速度与充满电使用时间（增量更新不重算剩余续航）
+        // 异步更新过去 7 天加权放电统计速度与充满电使用时间（无长期历史数据时允许增量刷新同步收敛剩余续航）
         val appContext = requireContext().applicationContext
         viewLifecycleOwner.lifecycleScope.launch(Dispatchers.IO) {
             val stats = com.battery.analysis.util.SevenDaysDischargeCalculator.calculateSevenDaysStats(
@@ -2102,7 +2181,7 @@ class PowerUsageFragment : Fragment() {
             )
             withContext(Dispatchers.Main) {
                 if (isAdded && _binding != null) {
-                    adapter.updateSevenDaysStats(stats, forceRecalculateRuntime = false)
+                    adapter.updateSevenDaysStats(stats, forceRecalculateRuntime = !stats.hasAuthoritativeLongTermData())
                 }
             }
         }

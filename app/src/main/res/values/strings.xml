@@ -96,6 +96,7 @@
     <string name="power_uninstalled_app">已卸载应用</string>
     <string name="power_uninstalled_app_with_uid">已卸载应用 (%s)</string>
     <string name="power_uninstalled_app_with_pkg">已卸载: %s</string>
+    <string name="power_system_ui_other_screen_on">系统界面 / 其他亮屏</string>
 
     <!-- 耗电重置弹窗相关 -->
     <string name="dialog_power_reset_title">重置耗电统计？</string>

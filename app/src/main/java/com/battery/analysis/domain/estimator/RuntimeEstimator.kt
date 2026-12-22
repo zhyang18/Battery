@@ -19,6 +19,83 @@ class RuntimeEstimator(
 ) {
 
     companion object {
+        /** 亮屏滑动窗口达到独立成熟观测的时长门槛（30 分钟，单位：毫秒） */
+        const val MATURE_ROLLING_SCREEN_ON_MS: Long = 1_800_000L
+
+        /** 息屏滑动窗口达到独立成熟观测的时长门槛（2 小时，单位：毫秒） */
+        const val MATURE_ROLLING_SCREEN_OFF_MS: Long = 7_200_000L
+
+        /** 全局滑动窗口达到独立成熟观测的时长门槛（2 小时，单位：毫秒） */
+        const val MATURE_ROLLING_GLOBAL_MS: Long = 7_200_000L
+
+        /**
+         * 判断亮屏预测或实测速率是否应优先采用滑动窗口数据（基于证据充分性优胜原则）。
+         * 当滑动窗口观测时长不低于当前概览或已达亮屏成熟门槛（30 分钟）时优先采用；
+         * 避免卸载重装/首次安装初期仅数秒冷启动高负载采样覆盖长达数小时的成熟 overview 实测。
+         *
+         * @param rolling 亮屏线性滑动窗口提取结果 [RollingDischargeWindow]，可为 null
+         * @param overview 当前放电周期核心统计概览 [com.battery.analysis.manager.PowerOverviewStats]，可为 null
+         * @return 应优先采用滑动窗口数据时返回 true，否则返回 false
+         */
+        internal fun shouldPreferRollingScreenOn(
+            rolling: RollingDischargeWindow?,
+            overview: com.battery.analysis.manager.PowerOverviewStats?
+        ): Boolean {
+            if (rolling == null || rolling.avgPowerWatts <= 0f || rolling.effectiveDurationMs <= 0L) {
+                return false
+            }
+            if (overview == null || overview.screenOnPowerWatts <= 0f || overview.screenOnDurationMs <= 0L) {
+                return true
+            }
+            return rolling.effectiveDurationMs >= overview.screenOnDurationMs ||
+                rolling.effectiveDurationMs >= MATURE_ROLLING_SCREEN_ON_MS
+        }
+
+        /**
+         * 判断息屏预测或实测速率是否应优先采用滑动窗口数据（基于证据充分性优胜原则）。
+         *
+         * @param rolling 息屏线性滑动窗口提取结果 [RollingDischargeWindow]，可为 null
+         * @param overview 当前放电周期核心统计概览 [com.battery.analysis.manager.PowerOverviewStats]，可为 null
+         * @return 应优先采用滑动窗口数据时返回 true，否则返回 false
+         */
+        internal fun shouldPreferRollingScreenOff(
+            rolling: RollingDischargeWindow?,
+            overview: com.battery.analysis.manager.PowerOverviewStats?
+        ): Boolean {
+            if (rolling == null || rolling.avgPowerWatts <= 0f || rolling.effectiveDurationMs <= 0L) {
+                return false
+            }
+            if (overview == null || overview.screenOffPowerWatts <= 0f || overview.screenOffDurationMs <= 0L) {
+                return true
+            }
+            return rolling.effectiveDurationMs >= overview.screenOffDurationMs ||
+                rolling.effectiveDurationMs >= MATURE_ROLLING_SCREEN_OFF_MS
+        }
+
+        /**
+         * 判断全局预测或实测速率是否应优先采用滑动窗口数据（基于证据充分性优胜与两态完整性原则）。
+         *
+         * @param rolling 全局线性滑动窗口提取结果 [RollingDischargeWindow]，可为 null
+         * @param overview 当前放电周期核心统计概览 [com.battery.analysis.manager.PowerOverviewStats]，可为 null
+         * @return 应优先采用滑动窗口数据时返回 true，否则返回 false
+         */
+        internal fun shouldPreferRollingGlobal(
+            rolling: RollingDischargeWindow?,
+            overview: com.battery.analysis.manager.PowerOverviewStats?
+        ): Boolean {
+            if (rolling == null || rolling.avgPowerWatts <= 0f || rolling.effectiveDurationMs <= 0L) {
+                return false
+            }
+            if (overview == null || overview.avgPowerWatts <= 0f || overview.totalDurationMs <= 0L) {
+                return true
+            }
+            if (rolling.effectiveDurationMs >= overview.totalDurationMs) {
+                return true
+            }
+            val hasBothStates = rolling.screenOnDurationMs > 0L && rolling.screenOnDurationMs < rolling.effectiveDurationMs
+            return rolling.effectiveDurationMs >= MATURE_ROLLING_GLOBAL_MS && hasBothStates
+        }
+
         /**
          * 计算环境与电芯温度对电池实际可用化学能的修正系数 K_T。
          * 在常温区间（15℃ 至 35℃）系数为 1.0；
@@ -698,71 +775,105 @@ class RuntimeEstimator(
         val rollingOffWindow = rollingBuffer?.extractRollingScreenOffWindow(43200_000L, baselineSleepWatts = offLowW) // 12小时有效息屏待机切片（完整覆盖整夜休眠底噪与半天长待机周期）
         val rollingGlobalWindow = rollingBuffer?.extractRollingGlobalWindow(86400_000L, baselineSleepWatts = offLowW) // 24小时有效全局放电切片（覆盖完整昼夜交替自然大周期）
 
-        // 1. 构建亮屏多时间尺度估计器（配置亮屏专属动态平衡权重）
+        // 1. 构建亮屏多时间尺度估计器（配置亮屏专属动态平衡权重；不足 10 分钟的残缺历史严禁进入 Long 尺度）
         val onEstimator = PowerEstimator(profile = EstimatorProfile.SCREEN_ON)
         onEstimator.setLongTermQuality(longOnQuality)
-        val longOnPower = sevenDaysStats?.v2Result?.predictedScreenOnPowerWatts
-            ?: if (sevenDaysStats != null && totalCapacityWh != null && totalCapacityWh > 0f) {
-                val rate = sevenDaysStats.screenOnDischargeRatePercentPerHour
-                if (rate != null && rate > 0f) {
-                    (rate.toDouble() / 100.0) * totalCapacityWh.toDouble()
+        val longOnPower = if (sevenDaysStats?.hasUsableHistoryPrior(com.battery.analysis.util.BatteryEnergyCalculator.ROW_SCREEN_ON) == true) {
+            sevenDaysStats.v2Result?.predictedScreenOnPowerWatts
+                ?: if (totalCapacityWh != null && totalCapacityWh > 0f) {
+                    val rate = sevenDaysStats.screenOnDischargeRatePercentPerHour
+                    if (rate != null && rate > 0f) {
+                        (rate.toDouble() / 100.0) * totalCapacityWh.toDouble()
+                    } else null
                 } else null
-            } else null
+        } else null
         onEstimator.setLongTermPower(longOnPower)
 
-        // 彻底去拔电会话化：稳态做功优先严格从连续向前滑动时序缓冲区（RollingDischargeBuffer）提取；仅在缓冲区无数据（如冷启动或测试桩）时优雅降级采纳外部输入统计
-        val effectiveOnWatts = rollingOnWindow?.avgPowerWatts?.takeIf { it > 0f }
-            ?: overview?.screenOnPowerWatts?.takeIf { it > 0f }
-            ?: 0f
-        val effectiveOnDurMs = rollingOnWindow?.effectiveDurationMs?.takeIf { it > 0L }
-            ?: overview?.screenOnDurationMs?.takeIf { it > 0L }
-            ?: 0L
+        // 基于证据充分性优胜原则选择稳态做功基准：仅当滑动窗口覆盖时长不低于 overview 或已达到成熟门槛时才优先采用滑动窗口，
+        // 避免首次安装/卸载重装初期的数秒冷启动高负载采样覆盖长达数小时的成熟 overview 实测数据
+        val useRollingOn = shouldPreferRollingScreenOn(rollingOnWindow, overview)
+        val effectiveOnWatts = if (useRollingOn) {
+            rollingOnWindow!!.avgPowerWatts
+        } else {
+            overview?.screenOnPowerWatts?.takeIf { it > 0f }
+                ?: rollingOnWindow?.avgPowerWatts?.takeIf { it > 0f }
+                ?: 0f
+        }
+        val effectiveOnDurMs = if (useRollingOn) {
+            rollingOnWindow!!.effectiveDurationMs
+        } else {
+            overview?.screenOnDurationMs?.takeIf { it > 0L }
+                ?: rollingOnWindow?.effectiveDurationMs?.takeIf { it > 0L }
+                ?: 0L
+        }
 
         if (effectiveOnWatts > 0f) {
             onEstimator.seedMediumTermPower(effectiveOnDurMs, effectiveOnWatts)
         }
 
-        // 2. 构建息屏待机多时间尺度估计器（优先对接连续向前滑动待机做功窗口 rollingOffWindow 作为 Medium 稳态基石）
+        // 2. 构建息屏待机多时间尺度估计器（基于证据充分性优胜原则选择 Medium 稳态基石；不足 10 分钟的残缺历史严禁进入 Long 尺度）
         val offEstimator = PowerEstimator(profile = EstimatorProfile.SCREEN_OFF)
         offEstimator.setLongTermQuality(longOffQuality)
-        val longOffPower = sevenDaysStats?.v2Result?.predictedScreenOffPowerWatts
-            ?: if (sevenDaysStats != null && totalCapacityWh != null && totalCapacityWh > 0f) {
-                val rate = sevenDaysStats.screenOffDischargeRatePercentPerHour
-                if (rate != null && rate > 0f) {
-                    (rate.toDouble() / 100.0) * totalCapacityWh.toDouble()
+        val longOffPower = if (sevenDaysStats?.hasUsableHistoryPrior(com.battery.analysis.util.BatteryEnergyCalculator.ROW_SCREEN_OFF) == true) {
+            sevenDaysStats.v2Result?.predictedScreenOffPowerWatts
+                ?: if (totalCapacityWh != null && totalCapacityWh > 0f) {
+                    val rate = sevenDaysStats.screenOffDischargeRatePercentPerHour
+                    if (rate != null && rate > 0f) {
+                        (rate.toDouble() / 100.0) * totalCapacityWh.toDouble()
+                    } else null
                 } else null
-            } else null
+        } else null
         offEstimator.setLongTermPower(longOffPower)
 
-        val effectiveOffWatts = rollingOffWindow?.avgPowerWatts?.takeIf { it > 0f }
-            ?: overview?.screenOffPowerWatts?.takeIf { it > 0f }
-            ?: 0f
-        val effectiveOffDurMs = rollingOffWindow?.effectiveDurationMs?.takeIf { it > 0L }
-            ?: overview?.screenOffDurationMs?.takeIf { it > 0L }
-            ?: 0L
+        val useRollingOff = shouldPreferRollingScreenOff(rollingOffWindow, overview)
+        val effectiveOffWatts = if (useRollingOff) {
+            rollingOffWindow!!.avgPowerWatts
+        } else {
+            overview?.screenOffPowerWatts?.takeIf { it > 0f }
+                ?: rollingOffWindow?.avgPowerWatts?.takeIf { it > 0f }
+                ?: 0f
+        }
+        val effectiveOffDurMs = if (useRollingOff) {
+            rollingOffWindow!!.effectiveDurationMs
+        } else {
+            overview?.screenOffDurationMs?.takeIf { it > 0L }
+                ?: rollingOffWindow?.effectiveDurationMs?.takeIf { it > 0L }
+                ?: 0L
+        }
 
         if (effectiveOffWatts > 0f) {
             offEstimator.seedMediumTermPower(effectiveOffDurMs, effectiveOffWatts)
         }
 
-        // 3. 构建全局直接估计器备用（优先对接连续向前滑动全局放电窗口 rollingGlobalWindow 作为 Medium 稳态基石）
+        // 3. 构建全局直接估计器备用（基于证据充分性优胜与两态完整性选择 Medium 稳态基石；不足 10 分钟的残缺历史严禁进入 Long 尺度）
         val globalFallbackEstimator = PowerEstimator(profile = EstimatorProfile.GLOBAL)
         globalFallbackEstimator.setLongTermQuality(longGlobalQuality)
-        val longGlobalPower = sevenDaysStats?.v2Result?.predictedPowerWatts
-            ?: if (sevenDaysStats != null && totalCapacityWh != null && totalCapacityWh > 0f) {
-                val rate = sevenDaysStats.globalDischargeRatePercentPerHour
-                if (rate != null && rate > 0f) {
-                    (rate.toDouble() / 100.0) * totalCapacityWh.toDouble()
+        val longGlobalPower = if (sevenDaysStats?.hasUsableHistoryPrior(com.battery.analysis.util.BatteryEnergyCalculator.ROW_GLOBAL) == true) {
+            sevenDaysStats.v2Result?.predictedPowerWatts
+                ?: if (totalCapacityWh != null && totalCapacityWh > 0f) {
+                    val rate = sevenDaysStats.globalDischargeRatePercentPerHour
+                    if (rate != null && rate > 0f) {
+                        (rate.toDouble() / 100.0) * totalCapacityWh.toDouble()
+                    } else null
                 } else null
-            } else null
+        } else null
         globalFallbackEstimator.setLongTermPower(longGlobalPower)
 
-        val effectiveGlobalWatts = rollingGlobalWindow?.avgPowerWatts?.takeIf { it > 0f }
-            ?: overview?.avgPowerWatts?.takeIf { it > 0f }
-            ?: 0f
-        val effectiveGlobalDurMs = rollingGlobalWindow?.effectiveDurationMs?.takeIf { it > 0L }
-            ?: overview?.totalDurationMs?.takeIf { it > 0L }
-            ?: 0L
+        val useRollingGlobal = shouldPreferRollingGlobal(rollingGlobalWindow, overview)
+        val effectiveGlobalWatts = if (useRollingGlobal) {
+            rollingGlobalWindow!!.avgPowerWatts
+        } else {
+            overview?.avgPowerWatts?.takeIf { it > 0f }
+                ?: rollingGlobalWindow?.avgPowerWatts?.takeIf { it > 0f }
+                ?: 0f
+        }
+        val effectiveGlobalDurMs = if (useRollingGlobal) {
+            rollingGlobalWindow!!.effectiveDurationMs
+        } else {
+            overview?.totalDurationMs?.takeIf { it > 0L }
+                ?: rollingGlobalWindow?.effectiveDurationMs?.takeIf { it > 0L }
+                ?: 0L
+        }
 
         if (effectiveGlobalWatts > 0f) {
             globalFallbackEstimator.seedMediumTermPower(effectiveGlobalDurMs, effectiveGlobalWatts)
@@ -790,13 +901,24 @@ class RuntimeEstimator(
             }
         }
 
-        // 彻底去拔电会话化：优先完全由滑动窗口时序驱动；仅在滑动窗口无样本时由外部点集承接
+        // 计算采样点集真实时间跨度，避免极短冷启动瞬态脉冲劫持已成熟的长周期实测均值
+        fun samplesSpanMs(samples: List<PowerSample>?): Long {
+            if (samples == null || samples.size < 2) return 0L
+            val minTs = samples.minOf { it.timestampMs }
+            val maxTs = samples.maxOf { it.timestampMs }
+            return (maxTs - minTs).coerceAtLeast(0L)
+        }
+
         val finalOnSamples = when {
-            rollingOnWindow != null && rollingOnWindow.samples.isNotEmpty() -> rollingOnWindow.samples
+            useRollingOn && rollingOnWindow != null && rollingOnWindow.samples.isNotEmpty() -> rollingOnWindow.samples
+            samplesSpanMs(onSamples) > samplesSpanMs(rollingOnWindow?.samples) -> onSamples
+            !useRollingOn && (rollingOnWindow?.effectiveDurationMs ?: 0L) < 120_000L && effectiveOnDurMs >= 600_000L && samplesSpanMs(onSamples) < 120_000L -> emptyList()
             else -> onSamples
         }
         val finalGlobalSamples = when {
-            rollingGlobalWindow != null && rollingGlobalWindow.samples.isNotEmpty() -> rollingGlobalWindow.samples
+            useRollingGlobal && rollingGlobalWindow != null && rollingGlobalWindow.samples.isNotEmpty() -> rollingGlobalWindow.samples
+            samplesSpanMs(globalSamples) > samplesSpanMs(rollingGlobalWindow?.samples) -> globalSamples
+            !useRollingGlobal && (rollingGlobalWindow?.effectiveDurationMs ?: 0L) < 120_000L && effectiveGlobalDurMs >= 600_000L && samplesSpanMs(globalSamples) < 120_000L -> emptyList()
             else -> globalSamples
         }
 
@@ -835,18 +957,38 @@ class RuntimeEstimator(
             totalCapacityWh = totalCapacityWh
         )
 
-        // 5. 全局综合续航推算（融合当前放电周期/滑动窗口近期行为与 10 天长期习惯，自适应连续阻尼加权）
-        val longScreenOnRatio = sevenDaysStats?.v2Result?.profile?.screenOnRatio
-            ?: sevenDaysStats?.sceneScreenOnRatio?.toDouble()
+        // 5. 全局综合续航推算（融合当前放电周期/滑动窗口近期行为与 10 天长期习惯，自适应连续阻尼加权；不足 10 分钟的残缺历史不得污染占空比）
+        val longScreenOnRatio = if (sevenDaysStats?.hasUsableHistoryPrior(com.battery.analysis.util.BatteryEnergyCalculator.ROW_GLOBAL) == true) {
+            sevenDaysStats.v2Result?.profile?.screenOnRatio
+                ?: sevenDaysStats.sceneScreenOnRatio?.toDouble()
+        } else null
 
-        // 提取连续滑动放电时序的全局物理时长与亮屏时长（优先从滑动时序提取，无滑动切片时优雅降级采纳外部输入统计）
-        val effectiveTotalScopeDur = rollingGlobalWindow?.effectiveDurationMs?.takeIf { it > 0L }
-            ?: overview?.totalDurationMs?.takeIf { it > 0L }
-            ?: 0L
-        val effectiveOnScopeDur = rollingGlobalWindow?.screenOnDurationMs?.takeIf { it >= 0L }
-            ?: rollingOnWindow?.effectiveDurationMs?.takeIf { it > 0L }
-            ?: overview?.screenOnDurationMs?.takeIf { it > 0L }
-            ?: 0L
+        // 同源提取近期全局总时长与亮屏时长：优先选择具备两态完整性且观测更充分的同源数据源，杜绝短窗单态覆盖长周期两态占比
+        val rollingGlobalHasBothStates = rollingGlobalWindow != null &&
+            rollingGlobalWindow.screenOnDurationMs > 0L &&
+            rollingGlobalWindow.screenOnDurationMs < rollingGlobalWindow.effectiveDurationMs
+        val overviewHasBothStates = overview != null &&
+            overview.screenOnDurationMs > 0L &&
+            overview.screenOffDurationMs > 0L &&
+            overview.totalDurationMs >= 600_000L
+        val (effectiveOnScopeDur, effectiveTotalScopeDur) = when {
+            rollingGlobalWindow != null && !rollingGlobalHasBothStates && overviewHasBothStates && overview!!.totalDurationMs > rollingGlobalWindow.effectiveDurationMs -> {
+                overview.screenOnDurationMs to overview.totalDurationMs
+            }
+            useRollingGlobal && rollingGlobalWindow != null && rollingGlobalWindow.effectiveDurationMs >= 600_000L -> {
+                rollingGlobalWindow.screenOnDurationMs to rollingGlobalWindow.effectiveDurationMs
+            }
+            overview != null && overview.totalDurationMs >= 600_000L -> {
+                overview.screenOnDurationMs.coerceAtLeast(0L) to overview.totalDurationMs
+            }
+            rollingGlobalWindow != null && rollingGlobalWindow.effectiveDurationMs > 0L -> {
+                rollingGlobalWindow.screenOnDurationMs to rollingGlobalWindow.effectiveDurationMs
+            }
+            overview != null && overview.totalDurationMs > 0L -> {
+                overview.screenOnDurationMs.coerceAtLeast(0L) to overview.totalDurationMs
+            }
+            else -> 0L to 0L
+        }
 
         val recentScreenOnRatio = if (effectiveTotalScopeDur >= 600_000L && effectiveOnScopeDur >= 0L) {
             (effectiveOnScopeDur.toDouble() / effectiveTotalScopeDur.toDouble()).coerceIn(0.0, 1.0)
@@ -895,10 +1037,24 @@ class RuntimeEstimator(
         val nowTs = System.currentTimeMillis()
         val smoother = EnduranceRuntimeSmoother.getInstance()
 
+        // 彻底分离“弱先验历史”与“权威长期锚定”：
+        // 仅当某维度长期历史达到权威大样本标准且未被更长的当前实测反超时，才作为权威锚点锁死基准与平滑器；
+        // 早期少量历史仅在 PowerEstimator 内按动态低权重温柔参与融合，绝不允许覆盖成熟实测！
+        val hasAuthoritativeLongOn = longOnPower != null && longOnPower > 0.0 &&
+            (sevenDaysStats?.isLongTermDimensionAuthoritative(com.battery.analysis.util.BatteryEnergyCalculator.ROW_SCREEN_ON, effectiveOnDurMs) == true)
+        val hasAuthoritativeLongOff = longOffPower != null && longOffPower > 0.0 &&
+            (sevenDaysStats?.isLongTermDimensionAuthoritative(com.battery.analysis.util.BatteryEnergyCalculator.ROW_SCREEN_OFF, effectiveOffDurMs) == true)
+        val hasAuthoritativeLongGlobal = longGlobalPower != null && longGlobalPower > 0.0 &&
+            (sevenDaysStats?.isLongTermDimensionAuthoritative(com.battery.analysis.util.BatteryEnergyCalculator.ROW_GLOBAL, effectiveGlobalDurMs) == true)
+
+        val anchorOnPower = if (hasAuthoritativeLongOn) longOnPower else null
+        val anchorOffPower = if (hasAuthoritativeLongOff) longOffPower else null
+        val anchorGlobalPower = if (hasAuthoritativeLongGlobal) longGlobalPower else null
+
         // 亮屏基准功率与动态流速倍率计算：
-        // 若具备近 10 天长期大样本习惯 longOnPower，以此作为锚定基准，并以即时实际做功功率评估加速/减速流速（如游戏 3x、看书 0.6x），
-        // 彻底终结 5 分钟短时游戏将整天 8 小时大盘腰斩至 3 小时的短视外推缺陷；若无长期习惯则平滑遵循当前多时间尺度融合结果
-        val baseOnPower = longOnPower?.takeIf { it > 0.0 } ?: onEstimate.predictedPowerWatts?.takeIf { it > 0.0 }
+        // 若具备权威长期大样本习惯 anchorOnPower，以此作为锚定基准，并以即时实际做功功率评估加速/减速流速；
+        // 若尚无权威长期习惯，则遵循当前多时间尺度融合稳态结果
+        val baseOnPower = anchorOnPower?.takeIf { it > 0.0 } ?: onEstimate.predictedPowerWatts?.takeIf { it > 0.0 }
         val actualOnPower = onEstimator.getFastPower()?.takeIf { it > 0.0 } ?: onEstimate.predictedPowerWatts?.takeIf { it > 0.0 } ?: baseOnPower
         val onDrainRate = if (baseOnPower != null && actualOnPower != null && baseOnPower > 0.0) {
             (actualOnPower / baseOnPower).coerceIn(0.2, 5.0)
@@ -907,17 +1063,16 @@ class RuntimeEstimator(
         }
         val maxTheoreticalRatio = batteryLevelPercent?.let { (it.toDouble().coerceIn(0.0, 100.0) / 100.0) } ?: 1.0
         // 物理上限约束必须严格与稳态预测基准保持同一功耗口径，严禁使用含瞬时尖峰的预测功率腰斩稳态剩余续航
-        val effectiveOnPwr = longOnPower ?: onEstimate.predictedPowerWatts
+        val effectiveOnPwr = anchorOnPower ?: onEstimate.predictedPowerWatts
         val theoreticalRemainingCapOnMs = if (effectiveOnPwr != null && effectiveOnPwr > 0.0 && totalCapacityWh != null && totalCapacityWh > 0f) {
             ((totalCapacityWh.toDouble() / effectiveOnPwr) * 3600.0 * 1000.0 * maxTheoreticalRatio).roundToLong().coerceAtLeast(0L)
         } else null
 
         // 核心物理基准锚定：
-        // 优先基于 10 天历史大样本的稳态物理放电功率 longOnPower 结合当前可用能量推算基准续航，
-        // 确保基准随着可用能量或电量自然消耗呈现坚若磐石的单调线性递减（恢复历史极佳的线性体验）；
-        // 仅在缺失长期大样本（如刚安装/无历史）时采纳多时间尺度融合结果 onEstimate.remainingMs 承接。
-        val rawBaseOnMs = if (longOnPower != null && longOnPower > 0.0 && usableEnergy != null && usableEnergy > 0.0) {
-            val unconstrained = ((usableEnergy / longOnPower) * 3600.0 * 1000.0).roundToLong().coerceAtLeast(0L)
+        // 优先基于权威长期大样本的稳态物理放电功率 anchorOnPower 结合当前可用能量推算基准续航；
+        // 缺失权威长期大样本（如首次安装/残缺短历史/早期少量历史）时采纳多时间尺度融合结果 onEstimate.remainingMs 承接。
+        val rawBaseOnMs = if (anchorOnPower != null && anchorOnPower > 0.0 && usableEnergy != null && usableEnergy > 0.0) {
+            val unconstrained = ((usableEnergy / anchorOnPower) * 3600.0 * 1000.0).roundToLong().coerceAtLeast(0L)
             if (theoreticalRemainingCapOnMs != null && theoreticalRemainingCapOnMs > 0L) minOf(unconstrained, theoreticalRemainingCapOnMs) else unconstrained
         } else {
             onEstimate.remainingMs?.let {
@@ -926,7 +1081,6 @@ class RuntimeEstimator(
         }
 
         val cycleTotalDurationMs = overview?.totalDurationMs?.takeIf { it >= 0L }
-        val hasAuthoritativeLongOn = longOnPower != null && longOnPower > 0.0
         val smoothedOnMs = if (useSmoother) {
             smoother.smoothRemainingRuntime(
                 dimension = EnduranceRuntimeSmoother.DIMENSION_SCREEN_ON,
@@ -945,20 +1099,20 @@ class RuntimeEstimator(
         }
 
         // 息屏待机基准功率与动态流速倍率计算
-        val baseOffPower = longOffPower?.takeIf { it > 0.0 } ?: offEstimate.predictedPowerWatts?.takeIf { it > 0.0 }
+        val baseOffPower = anchorOffPower?.takeIf { it > 0.0 } ?: offEstimate.predictedPowerWatts?.takeIf { it > 0.0 }
         val actualOffPower = offEstimator.getFastPower()?.takeIf { it > 0.0 } ?: offEstimate.predictedPowerWatts?.takeIf { it > 0.0 } ?: baseOffPower
         val offDrainRate = if (baseOffPower != null && actualOffPower != null && baseOffPower > 0.0) {
             (actualOffPower / baseOffPower).coerceIn(0.2, 5.0)
         } else {
             1.0
         }
-        val effectiveOffPwr = longOffPower ?: offEstimate.predictedPowerWatts
+        val effectiveOffPwr = anchorOffPower ?: offEstimate.predictedPowerWatts
         val theoreticalRemainingCapOffMs = if (effectiveOffPwr != null && effectiveOffPwr > 0.0 && totalCapacityWh != null && totalCapacityWh > 0f) {
             ((totalCapacityWh.toDouble() / effectiveOffPwr) * 3600.0 * 1000.0 * maxTheoreticalRatio).roundToLong().coerceAtLeast(0L)
         } else null
         // 息屏待机基准时长锚定
-        val rawBaseOffMs = if (longOffPower != null && longOffPower > 0.0 && usableEnergy != null && usableEnergy > 0.0) {
-            val unconstrained = ((usableEnergy / longOffPower) * 3600.0 * 1000.0).roundToLong().coerceAtLeast(0L)
+        val rawBaseOffMs = if (anchorOffPower != null && anchorOffPower > 0.0 && usableEnergy != null && usableEnergy > 0.0) {
+            val unconstrained = ((usableEnergy / anchorOffPower) * 3600.0 * 1000.0).roundToLong().coerceAtLeast(0L)
             if (theoreticalRemainingCapOffMs != null && theoreticalRemainingCapOffMs > 0L) minOf(unconstrained, theoreticalRemainingCapOffMs) else unconstrained
         } else {
             offEstimate.remainingMs?.let {
@@ -966,7 +1120,6 @@ class RuntimeEstimator(
             }
         }
 
-        val hasAuthoritativeLongOff = longOffPower != null && longOffPower > 0.0
         val smoothedOffMs = if (useSmoother) {
             smoother.smoothRemainingRuntime(
                 dimension = EnduranceRuntimeSmoother.DIMENSION_SCREEN_OFF,
@@ -989,7 +1142,7 @@ class RuntimeEstimator(
         // 彻底杜绝将活跃亮屏 2W 瞬态直接除以全天综合均值 1W 产生 2x~5x 虚高倍率的跨状态误判！
         val isGlobalChanging = onEstimator.isRegimeChanging || offEstimator.isRegimeChanging
         val maxGlobalDecay = kotlin.math.max(onEstimator.recoveryDecayRatio, offEstimator.recoveryDecayRatio)
-        val baseGlobalPower = longGlobalPower?.takeIf { it > 0.0 } ?: globalEstimate.predictedPowerWatts?.takeIf { it > 0.0 }
+        val baseGlobalPower = anchorGlobalPower?.takeIf { it > 0.0 } ?: globalEstimate.predictedPowerWatts?.takeIf { it > 0.0 }
         val actualGlobalPower = globalFallbackEstimator.getFastPower()?.takeIf { it > 0.0 } ?: globalEstimate.predictedPowerWatts?.takeIf { it > 0.0 } ?: baseGlobalPower
         val weightedRegimeDrain = if (screenOnRatio != null) {
             (screenOnRatio * onDrainRate) + ((1.0 - screenOnRatio) * offDrainRate)
@@ -1017,7 +1170,6 @@ class RuntimeEstimator(
             }
         }
 
-        val hasAuthoritativeLongGlobal = longGlobalPower != null && longGlobalPower > 0.0
         val smoothedGlobalMs = if (useSmoother) {
             smoother.smoothRemainingRuntime(
                 dimension = EnduranceRuntimeSmoother.DIMENSION_GLOBAL,
@@ -1041,9 +1193,9 @@ class RuntimeEstimator(
         val safeMinOn = onEstimate.minRemainingMs?.let { minOf(it, effectiveSmoothedOnMs ?: it) } ?: effectiveSmoothedOnMs
         val safeMaxOn = onEstimate.maxRemainingMs?.let { maxOf(it, effectiveSmoothedOnMs ?: it) } ?: effectiveSmoothedOnMs
 
-        // 核心物理稳态解耦：预测基准放电功率严格锁定稳态功率（优先大盘历史稳态 longOnPower，缺失时采用多时间尺度融合稳态），
+        // 核心物理稳态解耦：预测基准放电功率严格锁定稳态功率（优先权威大盘历史稳态 anchorOnPower，缺失时采用多时间尺度融合稳态），
         // 确保第一行基准放电速度、左侧剩余续航、右侧满电续航三者数学口径严格同频守恒，绝不拿平滑时间反算覆盖稳态速度！
-        val finalBenchmarkOnWatts = longOnPower ?: onEstimate.predictedPowerWatts ?: baseOnPower
+        val finalBenchmarkOnWatts = anchorOnPower ?: onEstimate.predictedPowerWatts ?: baseOnPower
         val fullOnMs = if (finalBenchmarkOnWatts != null && finalBenchmarkOnWatts > 0.0 && totalCapacityWh != null && totalCapacityWh > 0f) {
             ((totalCapacityWh.toDouble() / finalBenchmarkOnWatts) * 3600.0 * 1000.0).roundToLong().coerceAtLeast(effectiveSmoothedOnMs ?: 0L)
         } else onEstimate.benchmarkFullMs
@@ -1067,7 +1219,7 @@ class RuntimeEstimator(
         val safeMaxOff = offEstimate.maxRemainingMs?.let { maxOf(it, effectiveSmoothedOffMs ?: it) } ?: effectiveSmoothedOffMs
 
         // 核心物理稳态解耦：息屏待机满电续航与基准待机功率锁定稳态，彻底免受瞬态或反算波动污染
-        val finalBenchmarkOffWatts = longOffPower ?: offEstimate.predictedPowerWatts ?: baseOffPower
+        val finalBenchmarkOffWatts = anchorOffPower ?: offEstimate.predictedPowerWatts ?: baseOffPower
         val fullOffMs = if (finalBenchmarkOffWatts != null && finalBenchmarkOffWatts > 0.0 && totalCapacityWh != null && totalCapacityWh > 0f) {
             ((totalCapacityWh.toDouble() / finalBenchmarkOffWatts) * 3600.0 * 1000.0).roundToLong().coerceAtLeast(effectiveSmoothedOffMs ?: 0L)
         } else offEstimate.benchmarkFullMs
@@ -1091,7 +1243,7 @@ class RuntimeEstimator(
         val safeMaxGlobal = globalEstimate.maxRemainingMs?.let { maxOf(it, effectiveSmoothedGlobalMs ?: it) } ?: effectiveSmoothedGlobalMs
 
         // 核心物理稳态解耦：全局综合满电续航与基准综合功率锁定稳态
-        val finalBenchmarkGlobalWatts = longGlobalPower ?: globalEstimate.predictedPowerWatts ?: baseGlobalPower
+        val finalBenchmarkGlobalWatts = anchorGlobalPower ?: globalEstimate.predictedPowerWatts ?: baseGlobalPower
         val fullGlobalMs = if (finalBenchmarkGlobalWatts != null && finalBenchmarkGlobalWatts > 0.0 && totalCapacityWh != null && totalCapacityWh > 0f) {
             ((totalCapacityWh.toDouble() / finalBenchmarkGlobalWatts) * 3600.0 * 1000.0).roundToLong().coerceAtLeast(effectiveSmoothedGlobalMs ?: 0L)
         } else globalEstimate.benchmarkFullMs

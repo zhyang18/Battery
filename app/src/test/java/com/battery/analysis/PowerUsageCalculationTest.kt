@@ -5717,7 +5717,7 @@ class PowerUsageCalculationTest {
             com.battery.analysis.timeline.domain.AppTimelineEvent(
                 packageName = com.battery.analysis.model.AppPowerUsageItem.PACKAGE_SYSTEM_UI_STANDBY,
                 uid = 1000,
-                appName = "系统界面 / 桌面待机",
+                appName = "系统界面 / 其他亮屏",
                 icon = null,
                 startTime = startTs,
                 endTime = endTs,
@@ -5750,7 +5750,7 @@ class PowerUsageCalculationTest {
     }
 
     /**
-     * 验证系统界面/桌面待机事件（PACKAGE_SYSTEM_UI_STANDBY）防虚假串联保护机制：
+     * 验证系统界面 / 其他亮屏事件（PACKAGE_SYSTEM_UI_STANDBY）防虚假串联保护机制：
      * 1. 待机事件之间若存在其他第三方前台应用事件，严禁跨越其他应用强行合并；
      * 2. 待机事件合并容差严格限制为 1000 毫秒，绝不可使用 120 秒超大容差跨越数分钟连成虚假大事件。
      */
@@ -5764,7 +5764,7 @@ class PowerUsageCalculationTest {
             com.battery.analysis.timeline.domain.AppTimelineEvent(
                 packageName = standbyPkg,
                 uid = 1000,
-                appName = "系统界面 / 桌面待机",
+                appName = "系统界面 / 其他亮屏",
                 icon = null,
                 startTime = 1000L,
                 endTime = 1200L,
@@ -5784,7 +5784,7 @@ class PowerUsageCalculationTest {
             com.battery.analysis.timeline.domain.AppTimelineEvent(
                 packageName = standbyPkg,
                 uid = 1000,
-                appName = "系统界面 / 桌面待机",
+                appName = "系统界面 / 其他亮屏",
                 icon = null,
                 startTime = 31200L,
                 endTime = 31400L,
@@ -5803,7 +5803,7 @@ class PowerUsageCalculationTest {
     }
 
     /**
-     * 验证系统界面/桌面待机事件合并时长忠实性：
+     * 验证系统界面 / 其他亮屏事件合并时长忠实性：
      * 紧密相邻的系统待机微碎片在合并后，其持续时间 durationMs 必须严格等于各碎片实际时长之和，
      * 杜绝将中间可能存在的时间跨度虚构成额外的待机时长。
      */
@@ -5816,7 +5816,7 @@ class PowerUsageCalculationTest {
             com.battery.analysis.timeline.domain.AppTimelineEvent(
                 packageName = standbyPkg,
                 uid = 1000,
-                appName = "系统界面 / 桌面待机",
+                appName = "系统界面 / 其他亮屏",
                 icon = null,
                 startTime = 1000L,
                 endTime = 1200L,
@@ -5826,7 +5826,7 @@ class PowerUsageCalculationTest {
             com.battery.analysis.timeline.domain.AppTimelineEvent(
                 packageName = standbyPkg,
                 uid = 1000,
-                appName = "系统界面 / 桌面待机",
+                appName = "系统界面 / 其他亮屏",
                 icon = null,
                 startTime = 1500L,
                 endTime = 1700L,
@@ -5871,7 +5871,7 @@ class PowerUsageCalculationTest {
                 com.battery.analysis.timeline.domain.AppTimelineEvent(
                     packageName = standbyPkg,
                     uid = 1000,
-                    appName = "系统界面 / 桌面待机",
+                    appName = "系统界面 / 其他亮屏",
                     icon = null,
                     startTime = curCursor,
                     endTime = onEnd,
@@ -5908,9 +5908,9 @@ class PowerUsageCalculationTest {
     }
 
     /**
-     * 验证系统桌面 Launcher 与系统界面/桌面待机在列表统计中严格独立保留：
+     * 验证系统桌面 Launcher 与系统界面 / 其他亮屏在列表统计中严格独立保留：
      * 系统桌面（如荣耀桌面）独立作为应用条目显示正确工时（如 40 分钟）与能耗，保留其原生包名与名称；
-     * 亮屏期间未命中的碎片（如 467ms）独立归纳为“系统界面 / 桌面待机”；
+     * 亮屏期间未命中的碎片（如 467ms）独立归纳为“系统界面 / 其他亮屏”；
      * 两者独立存在，互不吞并覆盖，严格忠实反映系统底层与用户的真实行为。
      */
     @Test
@@ -5932,7 +5932,7 @@ class PowerUsageCalculationTest {
 
         val standbyFragmentItem = com.battery.analysis.model.AppPowerUsageItem(
             packageName = standbyPkg,
-            appName = "系统界面 / 桌面待机",
+            appName = "系统界面 / 其他亮屏",
             icon = null,
             foregroundTimeMs = 467L, // 467ms 碎片
             foregroundEnergyWh = 0.0001f,
@@ -5955,7 +5955,7 @@ class PowerUsageCalculationTest {
         assertEquals("荣耀桌面能耗独立统计", 0.70f, launcherResult.foregroundEnergyWh, 0.001f)
 
         assertNotNull("未命中待机条目必须独立存在", standbyResult)
-        assertEquals("未命中待机名称为系统界面 / 桌面待机", "系统界面 / 桌面待机", standbyResult!!.appName)
+        assertEquals("未命中待机名称为系统界面 / 其他亮屏", "系统界面 / 其他亮屏", standbyResult!!.appName)
         assertEquals("未命中待机工时准确显示为 467ms", 467L, standbyResult.foregroundTimeMs)
     }
 

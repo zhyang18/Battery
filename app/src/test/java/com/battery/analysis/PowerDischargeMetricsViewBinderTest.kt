@@ -689,4 +689,80 @@ class PowerDischargeMetricsViewBinderTest {
         assertEquals("00m00s", PowerDischargeMetricsViewBinder.formatCompactCardDuration(0L))
         assertEquals("12m30s", PowerDischargeMetricsViewBinder.formatCompactCardDuration(0L, "12m30s"))
     }
+
+    /**
+     * 回归测试：当 RollingDischargeBuffer 仅有刚重装 30 秒的 9.4W 冷启动采样、
+     * 而 overview 已具备长达数小时的成熟实测数据时，getEffectiveDischargeRate 必须优先采用成熟的 overview，
+     * 确保卡片回退速率与 RuntimeEstimator 预测口径 100% 一致。
+     */
+    @Test
+    fun testGetEffectiveDischargeRate_ShortColdStartRollingBufferDoesNotOverrideMatureOverview() {
+        val testDir = java.io.File(System.getProperty("java.io.tmpdir"), "test_binder_fresh_" + System.currentTimeMillis())
+        testDir.mkdirs()
+        com.battery.analysis.domain.estimator.RollingDischargeBuffer.resetForTesting()
+        try {
+            val buffer = com.battery.analysis.domain.estimator.RollingDischargeBuffer.initForTesting(testDir)
+            val baseTs = 1_700_000_000_000L
+            buffer.addSample(
+                com.battery.analysis.model.PowerDischargePoint(
+                    timestamp = baseTs,
+                    elapsedHours = 0f,
+                    batteryLevel = 60,
+                    voltageVolts = 3.95f,
+                    temperature = 27.0f,
+                    powerWatts = 9.4f,
+                    isScreenOn = true
+                ),
+                isCharging = false
+            )
+            buffer.addSample(
+                com.battery.analysis.model.PowerDischargePoint(
+                    timestamp = baseTs + 30_000L,
+                    elapsedHours = 30_000f / 3_600_000f,
+                    batteryLevel = 60,
+                    voltageVolts = 3.95f,
+                    temperature = 27.0f,
+                    powerWatts = 9.4f,
+                    isScreenOn = true
+                ),
+                isCharging = false
+            )
+
+            val fullWh = 30.8f
+            val overview = PowerOverviewStats(
+                avgPowerWatts = 0.71f,
+                screenOnPowerWatts = 0.84f,
+                screenOffPowerWatts = 0.63f,
+                screenOnDurationMs = (1 * 3600 + 43 * 60) * 1000L,
+                screenOffDurationMs = 3 * 3600 * 1000L,
+                totalDurationMs = (4 * 3600 + 44 * 60) * 1000L
+            )
+
+            val onRate = PowerDischargeMetricsViewBinder.getEffectiveDischargeRate(
+                rowType = BatteryEnergyCalculator.ROW_SCREEN_ON,
+                totalCapacityWh = fullWh,
+                overview = overview
+            )
+            val offRate = PowerDischargeMetricsViewBinder.getEffectiveDischargeRate(
+                rowType = BatteryEnergyCalculator.ROW_SCREEN_OFF,
+                totalCapacityWh = fullWh,
+                overview = overview
+            )
+            val globalRate = PowerDischargeMetricsViewBinder.getEffectiveDischargeRate(
+                rowType = BatteryEnergyCalculator.ROW_GLOBAL,
+                totalCapacityWh = fullWh,
+                overview = overview
+            )
+
+            assertNotNull(onRate)
+            assertNotNull(offRate)
+            assertNotNull(globalRate)
+            assertEquals("亮屏实测速率应保持 overview 口径 ~2.73%/h", 2.73f, onRate!!, 0.1f)
+            assertEquals("息屏实测速率应保持 overview 口径 ~2.05%/h", 2.05f, offRate!!, 0.1f)
+            assertEquals("全局实测速率应保持 overview 口径 ~2.31%/h", 2.31f, globalRate!!, 0.1f)
+        } finally {
+            com.battery.analysis.domain.estimator.RollingDischargeBuffer.resetForTesting()
+            testDir.deleteRecursively()
+        }
+    }
 }

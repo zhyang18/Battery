@@ -1419,4 +1419,46 @@ class FullChargeRuntimeEstimatorTest {
         assertNotNull(weightedMedian)
         assertEquals("时间加权中位数应锁定为持续占支配地位的 2.0W，而非被短尖峰数量拉偏", 2.0, weightedMedian!!, 0.01)
     }
+
+    /**
+     * 回归测试 19：验证当总历史时长已超过 10 分钟（如息屏 20 分钟），
+     * 但亮屏有效时长仅有 1 分钟（9.40W 高负载瞬态）时，
+     * 单维度亮屏典型功耗与满电亮屏续航必须如实返回 null，绝不允许用 1 分钟样本产出 9.40W 满电亮屏续航。
+     */
+    @Test
+    fun testEstimateFromIntervals_ScreenOnUnder10MinReturnsNullEvenWhenTotalOver10Min() {
+        val fullEnergy = FullChargeEnergyEstimate(
+            energyWh = 30.80,
+            source = EnergySource.FCC_TIMES_NOMINAL_VOLTAGE,
+            quality = DataQuality.VALID
+        )
+        val now = System.currentTimeMillis()
+        val offDur = 20L * 60_000L
+        val onDur = 60_000L // 仅 1 分钟亮屏高负载
+
+        val intervals = listOf(
+            DischargeInterval(
+                startTimeMs = now - offDur - onDur,
+                endTimeMs = now - onDur,
+                durationMs = offDur,
+                energyWh = 0.60 * (offDur / 3_600_000.0),
+                powerWatts = 0.60,
+                isScreenOn = false
+            ),
+            DischargeInterval(
+                startTimeMs = now - onDur,
+                endTimeMs = now,
+                durationMs = onDur,
+                energyWh = 9.40 * (onDur / 3_600_000.0),
+                powerWatts = 9.40,
+                isScreenOn = true
+            )
+        )
+
+        val result = estimator.estimateFromIntervals(intervals, fullEnergy)
+        assertNull("亮屏仅 1 分钟时 predictedScreenOnPowerWatts 必须返回 null", result.predictedScreenOnPowerWatts)
+        assertNull("亮屏仅 1 分钟时 screenOnFullRuntimeMs 必须返回 null", result.screenOnFullRuntimeMs)
+        assertNotNull("息屏已达 20 分钟时 predictedScreenOffPowerWatts 应有效产出", result.predictedScreenOffPowerWatts)
+        assertEquals(0.60, result.predictedScreenOffPowerWatts!!, 0.01)
+    }
 }

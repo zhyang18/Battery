@@ -367,6 +367,8 @@ class RollingDischargeBuffer internal constructor(private val baseDir: File?) {
             if (prevTs > 0L) {
                 val rawDt = abs(prevTs - p.timestamp)
                 val isScreenOffSuspended = (!p.isScreenOn && !prevIsScreenOn) && rawDt > 120_000L
+                val isCrossStateLongGap = (p.isScreenOn != prevIsScreenOn) && rawDt > 120_000L
+                val isScreenOnSamplingGap = (p.isScreenOn && prevIsScreenOn) && rawDt > 300_000L
                 if (isScreenOffSuspended) {
                     // 无论是纯息屏窗口还是全局窗口，只要相邻连续点均为息屏且间隔 > 120s，均属于系统挂起深度休眠
                     val pulseDt = 10_000L
@@ -377,6 +379,22 @@ class RollingDischargeBuffer internal constructor(private val baseDir: File?) {
                         ?: kotlin.math.min(prevWatts.toDouble(), p.powerWatts.toDouble()).coerceAtLeast(0.0)
                     accumulatedDurationMs += rawDt
                     accumulatedJoules += (avgPulseW * (pulseDt / 1000.0)) + (effectiveSleepWatts * (sleepDt / 1000.0))
+                } else if (isCrossStateLongGap) {
+                    // 跨亮息屏长间隔（逆序扫描：p 为较早时刻，prev 为较晚时刻）：
+                    // 绝不可将息屏休眠时段误算为亮屏时长，也不得将亮屏瞬态尖峰按 300s 均值放大灌入能量
+                    if (!filterScreenOn && !filterScreenOff) {
+                        val onMs = minOf(1000L, rawDt)
+                        val offMs = (rawDt - onMs).coerceAtLeast(0L)
+                        val onWatts = if (p.isScreenOn) p.powerWatts.toDouble() else prevWatts.toDouble()
+                        val offEndpointWatts = if (!p.isScreenOn) p.powerWatts.toDouble() else prevWatts.toDouble()
+                        val effectiveSleepWatts = baselineSleepWatts?.takeIf { it > 0.0 }
+                            ?: offEndpointWatts.coerceAtLeast(0.0)
+                        accumulatedDurationMs += rawDt
+                        accumulatedScreenOnMs += onMs
+                        accumulatedJoules += (onWatts.coerceAtLeast(0.0) * (onMs / 1000.0)) + (effectiveSleepWatts * (offMs / 1000.0))
+                    }
+                } else if (isScreenOnSamplingGap) {
+                    // 双亮屏采样间隔超过 5 分钟属于非连续观测断层，跳过微积分累加防止将瞬态尖峰放大乘以 300s
                 } else {
                     val dt = when {
                         filterScreenOff -> rawDt.coerceIn(100L, 60_000L)
@@ -391,8 +409,8 @@ class RollingDischargeBuffer internal constructor(private val baseDir: File?) {
                         if (p.isScreenOn && prevIsScreenOn) {
                             accumulatedScreenOnMs += dt
                         } else if (p.isScreenOn != prevIsScreenOn) {
-                            val onDt = if (p.isScreenOn) minOf(1000L, dt) else (dt - minOf(1000L, dt))
-                            accumulatedScreenOnMs += onDt
+                            // 跨状态短间隔无论亮转息还是息转亮，仅将状态切换边界计入亮屏时长
+                            accumulatedScreenOnMs += minOf(1000L, dt)
                         }
                     }
                 }

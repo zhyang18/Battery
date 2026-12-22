@@ -494,4 +494,96 @@ class RollingDischargeBufferTest {
         val ratio = screenOnDurMs.toDouble() / totalDurMs.toDouble()
         assertEquals("实测亮屏占比应接近 25% (1h / 4h = 0.25)", 0.25, ratio, 0.03)
     }
+
+    /**
+     * 回归测试：息屏 2 小时后突然亮屏出现 19.8W 瞬态尖峰时，
+     * 全局滑动窗口绝不能把息屏休眠时段误算为亮屏时长，也不得将 19.8W 乘以 300s 放大灌入能量。
+     */
+    @Test
+    fun testExtractRollingGlobalWindow_CrossStateLongSleepGapDoesNotInflateScreenOnOrSpike() {
+        val baseTs = 1_700_000_000_000L
+        val offPoint = PowerDischargePoint(
+            timestamp = baseTs,
+            elapsedHours = 0f,
+            batteryLevel = 65,
+            voltageVolts = 3.95f,
+            temperature = 27.0f,
+            powerWatts = 0.20f,
+            isScreenOn = false
+        )
+        // 30 分钟（<= 1h 跨充电鸿沟上限，> 120s 跨状态长间隔门限）后刚亮屏出现 19.8W 瞬态尖峰
+        val wakeSpikePoint = PowerDischargePoint(
+            timestamp = baseTs + 1_800_000L,
+            elapsedHours = 0.5f,
+            batteryLevel = 64,
+            voltageVolts = 3.94f,
+            temperature = 27.5f,
+            powerWatts = 19.8f,
+            isScreenOn = true
+        )
+        buffer.appendSamplesBatch(listOf(offPoint, wakeSpikePoint))
+
+        val globalWindow = buffer.extractRollingGlobalWindow(3_600_000L)
+        assertNotNull("跨状态长间隔全局窗口应成功提取", globalWindow)
+        assertTrue("息屏转亮屏长间隔不得被误计为 > 1s 的亮屏时长（实测 ${globalWindow!!.screenOnDurationMs}ms）",
+            globalWindow.screenOnDurationMs <= 1_000L)
+        assertTrue("19.8W 尖峰不得按 300s 放大污染平均功耗（实测 ${globalWindow.avgPowerWatts}W）",
+            globalWindow.avgPowerWatts <= 0.25f)
+    }
+
+    /**
+     * 回归测试：双亮屏点之间存在超过 5 分钟真实采样断层（如 20 分钟）且含 19.8W / 8.2W 尖峰时，
+     * 亮屏滑动窗口必须跳过该断层，严禁将瞬态尖峰强行放大乘以 300 秒灌入虚假能耗。
+     */
+    @Test
+    fun testExtractRollingScreenOnWindow_LongGapOver5MinDoesNotInflateSpike() {
+        val baseTs = 1_700_000_000_000L
+        val points = listOf(
+            PowerDischargePoint(
+                timestamp = baseTs,
+                elapsedHours = 0f,
+                batteryLevel = 70,
+                voltageVolts = 3.98f,
+                temperature = 27.0f,
+                powerWatts = 1.0f,
+                isScreenOn = true
+            ),
+            PowerDischargePoint(
+                timestamp = baseTs + 60_000L,
+                elapsedHours = 60_000f / 3_600_000f,
+                batteryLevel = 70,
+                voltageVolts = 3.98f,
+                temperature = 27.0f,
+                powerWatts = 1.0f,
+                isScreenOn = true
+            ),
+            // 超过 5 分钟（20 分钟）的非连续采集断层后出现 19.8W 尖峰
+            PowerDischargePoint(
+                timestamp = baseTs + 1_260_000L,
+                elapsedHours = 0.35f,
+                batteryLevel = 68,
+                voltageVolts = 3.94f,
+                temperature = 27.5f,
+                powerWatts = 19.8f,
+                isScreenOn = true
+            ),
+            // 再次间隔 10 分钟后出现 8.2W 尖峰
+            PowerDischargePoint(
+                timestamp = baseTs + 1_860_000L,
+                elapsedHours = 0.516f,
+                batteryLevel = 67,
+                voltageVolts = 3.93f,
+                temperature = 27.5f,
+                powerWatts = 8.2f,
+                isScreenOn = true
+            )
+        )
+        buffer.appendSamplesBatch(points)
+
+        val onWindow = buffer.extractRollingScreenOnWindow(7_200_000L)
+        assertNotNull("亮屏滑动窗口应保留连续片段", onWindow)
+        assertTrue("超过 5 分钟的断层不得被强行计入 300s 虚假能耗（实测时长 ${onWindow!!.effectiveDurationMs}ms）",
+            onWindow.effectiveDurationMs <= 120_000L)
+        assertEquals("亮屏平均功耗应保持在连续观测的 1.0W（绝不被断层尖峰放大）", 1.0f, onWindow.avgPowerWatts, 0.05f)
+    }
 }

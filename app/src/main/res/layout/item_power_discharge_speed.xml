@@ -249,17 +249,6 @@
             android:orientation="horizontal"
             android:paddingHorizontal="2dp">
 
-            <TextView
-                android:id="@+id/tv_fused_legend_hint"
-                android:layout_width="0dp"
-                android:layout_height="wrap_content"
-                android:layout_weight="1"
-                android:ellipsize="end"
-                android:singleLine="true"
-                android:text="@string/power_fused_legend_hint"
-                android:textColor="?android:attr/textColorSecondary"
-                android:textSize="10sp" />
-
             <LinearLayout
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
@@ -303,6 +292,19 @@
                     android:textStyle="bold"
                     tools:text="息屏 23.0%" />
             </LinearLayout>
+
+            <TextView
+                android:id="@+id/tv_fused_legend_hint"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="8dp"
+                android:layout_weight="1"
+                android:ellipsize="end"
+                android:gravity="end"
+                android:singleLine="true"
+                android:text="@string/power_fused_legend_hint"
+                android:textColor="?android:attr/textColorSecondary"
+                android:textSize="10sp" />
         </LinearLayout>
 
         <!-- 3. C-2 单卡片分区微染无缝融合布局（顶边 2dp 柔透发丝占比条 + 左 56% 本次实测 | 右 44% 预测基准双行） -->

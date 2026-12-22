@@ -4,6 +4,7 @@ import android.accessibilityservice.AccessibilityService
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.graphics.Rect
 import android.os.Build
 import android.provider.Settings
 import android.text.TextUtils
@@ -11,6 +12,7 @@ import android.util.Log
 import android.view.Display
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityWindowInfo
+import com.battery.analysis.util.AssistantScreenHelper
 import com.battery.analysis.util.MultiDisplayUsageEngine
 
 /**
@@ -95,22 +97,13 @@ class KeepAliveAccessibilityService : AccessibilityService() {
 
         /**
          * 判断指定包名是否属于负一屏前台交互界面系统组件（如荣耀/华为 hiboard、小米 personalassistant、OPPO assistantscreen、vivo assistant 等）。
-         * 严格排除 YOYO 建议 / 智慧感知后台引擎（com.hihonor.intelligent / com.huawei.intelligent），杜绝桌面卡片与常驻后台服务被误识别为负一屏全屏界面。
+         * 严格排除 YOYO 建议 / 智慧感知后台引擎，杜绝桌面卡片与常驻后台服务被误识别为负一屏全屏界面。
          *
          * @param packageName 待检查的应用包名
          * @return 若为真实负一屏前台界面包名返回 true，否则返回 false
          */
         fun isAssistantScreenPackage(packageName: String?): Boolean {
-            if (packageName.isNullOrBlank()) return false
-            val lower = packageName.lowercase()
-            return lower == "com.hihonor.hiboard" ||
-                    lower == "com.huawei.hiboard" ||
-                    lower == "com.miui.personalassistant" ||
-                    lower == "com.coloros.assistantscreen" ||
-                    lower == "com.vivo.assistant" ||
-                    lower.contains("hiboard") ||
-                    lower.contains("personalassistant") ||
-                    lower.contains("assistantscreen")
+            return AssistantScreenHelper.isAssistantScreenPackage(packageName)
         }
 
         /**
@@ -130,8 +123,7 @@ class KeepAliveAccessibilityService : AccessibilityService() {
                     lower == "com.google.android.permissioncontroller" ||
                     lower.contains("permissioncontroller") ||
                     lower.startsWith("com.android.systemui") ||
-                    lower == "com.hihonor.intelligent" ||
-                    lower == "com.huawei.intelligent" ||
+                    AssistantScreenHelper.isIgnoredAssistantBackdropPackage(packageName) ||
                     lower == "com.hihonor.gamemanager" ||
                     lower == "com.hihonor.gamecenter" ||
                     lower == "com.android.server.telecom" ||
@@ -148,6 +140,24 @@ class KeepAliveAccessibilityService : AccessibilityService() {
          */
         @Volatile
         private var serviceInstance: KeepAliveAccessibilityService? = null
+
+        /**
+         * 检查无障碍服务实例当前是否已连接并处于运行状态。
+         *
+         * @return 若服务实例已连接返回 true，否则返回 false
+         */
+        fun isServiceConnected(): Boolean {
+            return serviceInstance != null
+        }
+
+        /**
+         * 检查当前手机物理主屏是否存在大面积 SystemUI 系统覆层（如下拉通知栏、控制中心或锁屏界面）遮挡前台应用。
+         *
+         * @return 若主屏被大面积 SystemUI 覆层遮挡返回 true，否则返回 false
+         */
+        fun isSystemUiOverlayActive(): Boolean {
+            return serviceInstance?.isSystemUiOverlayBlockingPrimaryScreen() ?: false
+        }
 
         /**
          * 获取当前系统屏幕上正在与用户进行真实前台物理交互的活动窗口根节点包名。
@@ -245,19 +255,245 @@ class KeepAliveAccessibilityService : AccessibilityService() {
     }
 
     /**
-     * 获取当前系统屏幕上正在与用户进行真实前台物理交互的活动窗口根节点包名。
-     * 基于 Android Framework 的 active window 状态进行严格判定，
-     * 只有当前拥有输入焦点或正在接收触摸事件的窗口才被认定为活动窗口，
-     * 杜绝后台常驻应用（如常驻后台刷新的负一屏、推送代理、悬浮卡片）通过后台事件误切前台。
+     * 获取当前手机物理主屏（Display 0）上实际全屏呈现给用户的顶层应用窗口包名。
      *
-     * @return 当前屏幕交互活动窗口包名，无法获取或处于瞬态时返回 null
+     * <p>针对荣耀 MagicOS 等系统中负一屏窗口（如 `com.hihonor.hiboard.Workspace`，`ty=APPLICATION`）
+     * 直接挂载在桌面 `ActivityRecord` 下导致 `rootInActiveWindow` 返回桌面、且 `isFocused` 在非输入态可能为 false 的底层特性：
+     * 1. 按窗口真实 Z 序（`layer` 从高到低）扫描主屏 `TYPE_APPLICATION` 窗口（天然跳过状态栏、手势条、GKD/Scene 等非应用悬浮层）；
+     * 2. 计算窗口 `boundsInScreen` 与物理屏幕的真实可视相交面积（要求覆盖屏幕 >= 40%，从而 100% 过滤滑回桌面后被平移至屏幕外
+     *    `[-2736, 2736]` 的离屏负一屏窗口及小面积悬浮球）；
+     * 3. 同时支持从 `win.root.packageName` 与 `win.title`（解决跨进程挂载 `root == null` 盲区）提取规范包名；
+     * 4. 排在最顶层的在屏大面积 `TYPE_APPLICATION` 窗口即为当前用户眼前真实展示的应用或负一屏。
+     *
+     * @return 当前主屏顶层可见交互应用包名，无法获取或处于瞬态时返回 null
      */
+    /**
+     * 检查手机物理主屏（Display 0）当前是否被大面积 SystemUI 系统覆层（如展开的通知栏、控制中心、锁屏界面）遮挡。
+     *
+     * <p>通过要求可视交集面积占比 >= 50% 来自然排除仅占 3%~5% 的状态栏、导航栏、音量条与小面积悬浮窗；
+     * 同时对比顶层在屏应用窗口 Z 序及 `rootInActiveWindow` 归属，杜绝误判普通前台应用。
+     *
+     * @return 若确认存在遮挡主屏的大面积 SystemUI 覆层返回 true，否则返回 false
+     */
+    private fun isSystemUiOverlayBlockingPrimaryScreen(): Boolean {
+        return try {
+            val dm = resources.displayMetrics
+            val screenWidth = dm.widthPixels.coerceAtLeast(1)
+            val screenHeight = dm.heightPixels.coerceAtLeast(1)
+            val screenArea = screenWidth.toLong() * screenHeight.toLong()
+            val minOverlayArea = screenArea / 2L // >= 50% 屏幕可视面积，排除状态栏/导航栏/音量条
+            val minAppArea = (screenArea * 2L) / 5L // >= 40% 屏幕可视面积
+
+            val primaryWindows: List<AccessibilityWindowInfo>? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                windowsOnAllDisplays?.get(Display.DEFAULT_DISPLAY) ?: windows
+            } else {
+                windows
+            }
+            if (primaryWindows.isNullOrEmpty()) return false
+
+            val rootIsSystemUi = rootInActiveWindow?.packageName?.toString()
+                ?.startsWith("com.android.systemui", ignoreCase = true) == true
+
+            val rect = Rect()
+            var topAppLayer: Int? = null
+            var topSystemUiOverlayLayer: Int? = null
+
+            for (win in primaryWindows) {
+                win.getBoundsInScreen(rect)
+                val intersectLeft = maxOf(rect.left, 0)
+                val intersectTop = maxOf(rect.top, 0)
+                val intersectRight = minOf(rect.right, screenWidth)
+                val intersectBottom = minOf(rect.bottom, screenHeight)
+                if (intersectRight <= intersectLeft || intersectBottom <= intersectTop) continue
+
+                val intersectArea = (intersectRight - intersectLeft).toLong() *
+                    (intersectBottom - intersectTop).toLong()
+
+                if (win.type == AccessibilityWindowInfo.TYPE_APPLICATION) {
+                    if (intersectArea < minAppArea) continue
+                    val rootPkg = win.root?.packageName?.toString()
+                    val titleToken = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                        win.title?.toString()
+                    } else {
+                        null
+                    }
+                    val resolvedPkg = when {
+                        !rootPkg.isNullOrBlank() -> AssistantScreenHelper.normalizeKnownAssistantToken(rootPkg) ?: rootPkg
+                        !titleToken.isNullOrBlank() -> AssistantScreenHelper.normalizeKnownAssistantToken(titleToken)
+                        else -> null
+                    } ?: continue
+                    if (isIgnoredSystemComponent(resolvedPkg)) continue
+                    val layer = win.layer
+                    if (topAppLayer == null || layer > topAppLayer) {
+                        topAppLayer = layer
+                    }
+                } else if (win.type == AccessibilityWindowInfo.TYPE_SYSTEM) {
+                    if (intersectArea < minOverlayArea) continue
+                    val winPkg = win.root?.packageName?.toString()
+                    val winTitle = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                        win.title?.toString()
+                    } else {
+                        null
+                    }
+                    val isSystemUiWindow = winPkg?.startsWith("com.android.systemui", ignoreCase = true) == true ||
+                        (winPkg.isNullOrBlank() && rootIsSystemUi && !winTitle.isNullOrBlank())
+                    if (isSystemUiWindow) {
+                        val layer = win.layer
+                        if (topSystemUiOverlayLayer == null || layer > topSystemUiOverlayLayer) {
+                            topSystemUiOverlayLayer = layer
+                        }
+                    }
+                }
+            }
+
+            topSystemUiOverlayLayer != null &&
+                (topAppLayer == null || topSystemUiOverlayLayer >= topAppLayer || rootIsSystemUi)
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
     private fun getActiveWindowPackage(): String? {
         return try {
-            rootInActiveWindow?.packageName?.toString()
-                ?: windows?.firstOrNull { it.isActive }?.root?.packageName?.toString()
-        } catch (_: Throwable) {
+            if (isSystemUiOverlayBlockingPrimaryScreen()) {
+                return null
+            }
+            val dm = resources.displayMetrics
+            val screenWidth = dm.widthPixels.coerceAtLeast(1)
+            val screenHeight = dm.heightPixels.coerceAtLeast(1)
+            val minRequiredArea = (screenWidth.toLong() * screenHeight.toLong() * 2L) / 5L // >= 40% 屏幕可视面积
+
+            val primaryWindows: List<AccessibilityWindowInfo>? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                windowsOnAllDisplays?.get(Display.DEFAULT_DISPLAY) ?: windows
+            } else {
+                windows
+            }
+
+            if (!primaryWindows.isNullOrEmpty()) {
+                data class VisibleAppWindowCandidate(
+                    val layer: Int,
+                    val listIndex: Int,
+                    val isFocusedOrActive: Boolean,
+                    val packageName: String
+                )
+
+                val rect = Rect()
+                val candidates = mutableListOf<VisibleAppWindowCandidate>()
+                for ((idx, win) in primaryWindows.withIndex()) {
+                    if (win.type != AccessibilityWindowInfo.TYPE_APPLICATION) continue
+                    win.getBoundsInScreen(rect)
+                    val intersectLeft = maxOf(rect.left, 0)
+                    val intersectTop = maxOf(rect.top, 0)
+                    val intersectRight = minOf(rect.right, screenWidth)
+                    val intersectBottom = minOf(rect.bottom, screenHeight)
+                    if (intersectRight <= intersectLeft || intersectBottom <= intersectTop) continue
+
+                    val intersectArea = (intersectRight - intersectLeft).toLong() *
+                        (intersectBottom - intersectTop).toLong()
+                    if (intersectArea < minRequiredArea) continue
+
+                    val rootPkg = win.root?.packageName?.toString()
+                    val titleToken = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                        win.title?.toString()
+                    } else {
+                        null
+                    }
+                    val resolvedPkg = when {
+                        !rootPkg.isNullOrBlank() -> AssistantScreenHelper.normalizeKnownAssistantToken(rootPkg) ?: rootPkg
+                        !titleToken.isNullOrBlank() -> AssistantScreenHelper.normalizeKnownAssistantToken(titleToken)
+                        else -> null
+                    } ?: continue
+
+                    if (isIgnoredSystemComponent(resolvedPkg)) continue
+                    candidates.add(
+                        VisibleAppWindowCandidate(
+                            layer = win.layer,
+                            listIndex = idx,
+                            isFocusedOrActive = win.isFocused || win.isActive,
+                            packageName = resolvedPkg
+                        )
+                    )
+                }
+
+                if (candidates.isNotEmpty()) {
+                    // 排序规则：
+                    // 1. Z 序 layer 更高者优先（确保普通三方应用始终压过底层的桌面与负一屏）；
+                    // 2. 同 layer 下（如荣耀 MagicOS 中 hiboard.Workspace 与 UniHomeLauncher 均为 mBaseLayer=21000），
+                    //    由于滑回桌面时负一屏会被移至屏幕外 [-2736, 2736] 无法通过 >=40% 面积门禁，
+                    //    凡能通过 >=40% 在屏面积门禁的负一屏必定正处于展开态，因此在同 layer 下优先于桌面；
+                    // 3. 其余保持系统原始 front-to-back 索引顺序。
+                    val best = candidates.sortedWith(
+                        Comparator { a, b ->
+                            if (a.layer != b.layer) {
+                                return@Comparator b.layer.compareTo(a.layer)
+                            }
+                            val aIsAssistant = isAssistantScreenPackage(a.packageName)
+                            val bIsAssistant = isAssistantScreenPackage(b.packageName)
+                            val aIsLauncher = isLauncherPackage(a.packageName)
+                            val bIsLauncher = isLauncherPackage(b.packageName)
+                            if (aIsAssistant && bIsLauncher) return@Comparator -1
+                            if (bIsAssistant && aIsLauncher) return@Comparator 1
+                            if (a.isFocusedOrActive != b.isFocusedOrActive) {
+                                return@Comparator if (a.isFocusedOrActive) -1 else 1
+                            }
+                            a.listIndex.compareTo(b.listIndex)
+                        }
+                    ).first()
+                    return best.packageName
+                }
+            }
+
+            val rootRawPkg = rootInActiveWindow?.packageName?.toString()
+            val rootPkg = rootRawPkg?.let { AssistantScreenHelper.normalizeKnownAssistantToken(it) ?: it }
+            if (!rootPkg.isNullOrEmpty() && !isIgnoredSystemComponent(rootPkg)) {
+                return rootPkg
+            }
             null
+        } catch (_: Throwable) {
+            try {
+                rootInActiveWindow?.packageName?.toString()
+            } catch (_: Throwable) {
+                null
+            }
+        }
+    }
+
+    /**
+     * 检查触发该无障碍事件的窗口或事件源节点是否真实位于主屏物理可视区域内。
+     * 用于在 `win.root` 瞬态未就绪时，准确区分“用户在屏幕内真实滑动/点击负一屏”与“离屏负一屏后台静默轮播”。
+     *
+     * @param event 无障碍事件对象
+     * @return 若确认事件源或所属窗口与主屏可视区域真实相交返回 true，否则返回 false
+     */
+    private fun isEventVisibleOnPrimaryScreen(event: AccessibilityEvent): Boolean {
+        return try {
+            val dm = resources.displayMetrics
+            val screenWidth = dm.widthPixels.coerceAtLeast(1)
+            val screenHeight = dm.heightPixels.coerceAtLeast(1)
+            val rect = Rect()
+
+            val winId = event.windowId
+            if (winId >= 0) {
+                val primaryWindows: List<AccessibilityWindowInfo>? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    windowsOnAllDisplays?.get(Display.DEFAULT_DISPLAY) ?: windows
+                } else {
+                    windows
+                }
+                val matchedWin = primaryWindows?.firstOrNull { it.id == winId }
+                if (matchedWin != null) {
+                    matchedWin.getBoundsInScreen(rect)
+                    return rect.right > 0 && rect.bottom > 0 && rect.left < screenWidth && rect.top < screenHeight
+                }
+            }
+
+            val src = event.source
+            if (src != null) {
+                src.getBoundsInScreen(rect)
+                return !rect.isEmpty && rect.right > 0 && rect.bottom > 0 && rect.left < screenWidth && rect.top < screenHeight
+            }
+            false
+        } catch (_: Throwable) {
+            false
         }
     }
 
@@ -328,9 +564,7 @@ class KeepAliveAccessibilityService : AccessibilityService() {
      * @return 若为系统桌面启动器返回 true，否则返回 false
      */
     private fun isLauncherPackage(packageName: String?): Boolean {
-        if (packageName.isNullOrBlank()) return false
-        val lower = packageName.lowercase()
-        return lower.contains("launcher") || lower.contains("home")
+        return AssistantScreenHelper.isHomeLauncherPackage(packageName)
     }
 
     /**
@@ -343,12 +577,42 @@ class KeepAliveAccessibilityService : AccessibilityService() {
      */
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         if (event == null) return
-        val pkg = event.packageName?.toString() ?: return
-        val lower = pkg.lowercase()
         val now = System.currentTimeMillis()
+        val rawPkg = event.packageName?.toString()
+        val pkg = rawPkg?.let { AssistantScreenHelper.normalizeKnownAssistantToken(it) ?: it }
+
+        // 0. 窗口堆叠变化事件（TYPE_WINDOWS_CHANGED）可能由系统或空包名派发（如从桌面滑入/滑出荣耀负一屏时仅切换窗口焦点与坐标），
+        // 优先同步检查物理主屏真实在屏聚焦窗口，实现负一屏滑入/滑出零延迟感知；若被大面积 SystemUI 覆层遮挡则立即清空前台缓存
+        if (event.eventType == AccessibilityEvent.TYPE_WINDOWS_CHANGED && !isEventFromExternalDisplay(event)) {
+            if (isSystemUiOverlayBlockingPrimaryScreen()) {
+                currentForegroundPackage = null
+                lastForegroundPackageTimestamp = 0L
+                return
+            }
+            val activePkg = getActiveWindowPackage()
+            if (!activePkg.isNullOrEmpty() && !isIgnoredSystemComponent(activePkg)) {
+                if (isAssistantScreenPackage(activePkg) || isLauncherPackage(activePkg)) {
+                    currentForegroundPackage = activePkg
+                    lastForegroundPackageTimestamp = now
+                }
+            }
+        }
+
+        if (pkg.isNullOrEmpty()) return
+        val lower = pkg.lowercase()
 
         // 1. 严格过滤系统后台守护、权限控制器、YOYO建议后台服务、输入法与无界面底层服务
         if (isIgnoredSystemComponent(pkg)) {
+            // 若主屏出现大面积 SystemUI 覆层（如展开通知栏/控制中心/锁屏），清空旧应用前台缓存避免继续穿透归因
+            if (pkg.startsWith("com.android.systemui", ignoreCase = true) &&
+                (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED ||
+                    event.eventType == AccessibilityEvent.TYPE_WINDOWS_CHANGED) &&
+                !isEventFromExternalDisplay(event) &&
+                isSystemUiOverlayBlockingPrimaryScreen()
+            ) {
+                currentForegroundPackage = null
+                lastForegroundPackageTimestamp = 0L
+            }
             // 系统底层组件及后台感知服务完全静默丢弃，绝不能刷新或续命前台状态
             return
         }
@@ -369,35 +633,31 @@ class KeepAliveAccessibilityService : AccessibilityService() {
 
         // 2. 负一屏判定：作为独立系统应用（如荣耀/华为 hiboard、小米 personalassistant、OPPO assistantscreen、vivo assistant 等）
         // 负一屏拥有独立包名与 UID，与系统桌面为完全平等的独立进程关系。
-        // 严格杜绝将后台卡片静默轮播（TYPE_VIEW_SCROLLED）或后台静默刷新当做用户前台交互；
-        // 仅在真实窗口状态变动（TYPE_WINDOW_STATE_CHANGED）且当前活动窗口确实处于负一屏时才确立前台，
-        // 彻底根除用户根本未使用负一屏时其使用时间持续在后台缓慢增长的恶性缺陷。
+        // 严格要求当前物理主屏在屏聚焦窗口确为负一屏时才确立/续命前台，
+        // 既确保从桌面平移滑入负一屏（可能仅触发 TYPE_WINDOWS_CHANGED / TYPE_WINDOW_CONTENT_CHANGED）时立即命中，
+        // 又彻底杜绝滑回桌面后离屏驻留窗口静默刷新偷跑时长。
         if (isAssistantScreenPackage(pkg)) {
-            if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
-                val activePkg = getActiveWindowPackage()
-                if (activePkg != null) {
-                    if (isAssistantScreenPackage(activePkg)) {
-                        // 当前屏幕活动窗口确为负一屏，确认前台
-                        currentForegroundPackage = pkg
-                        lastForegroundPackageTimestamp = now
-                    } else if (isLauncherPackage(activePkg)) {
-                        // 当前屏幕活动窗口实为桌面，说明此事件为负一屏在后台静默派发，前台纠正为桌面
-                        currentForegroundPackage = activePkg
-                        lastForegroundPackageTimestamp = now
-                    }
-                } else {
-                    // 若瞬态无法获取 activePkg，检查事件窗口全屏属性，避免非全屏后台窗口误切
-                    if (event.isFullScreen) {
-                        currentForegroundPackage = pkg
-                        lastForegroundPackageTimestamp = now
-                    }
-                }
-            } else if (event.eventType == AccessibilityEvent.TYPE_VIEW_SCROLLED ||
-                event.eventType == AccessibilityEvent.TYPE_VIEW_CLICKED
-            ) {
-                // 仅当用户当前已经身处负一屏前台界面中时，负一屏内的滑动或点击操作才允许为前台续命，杜绝后台静默轮播偷跑
+            val isDirectUserAction = event.eventType == AccessibilityEvent.TYPE_VIEW_SCROLLED ||
+                event.eventType == AccessibilityEvent.TYPE_VIEW_CLICKED ||
+                event.eventType == AccessibilityEvent.TYPE_VIEW_FOCUSED
+            val isWindowLifecycleEvent = event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED ||
+                event.eventType == AccessibilityEvent.TYPE_WINDOWS_CHANGED ||
+                event.eventType == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED
+
+            if (isDirectUserAction || isWindowLifecycleEvent) {
                 val activePkg = getActiveWindowPackage()
                 if (activePkg != null && isAssistantScreenPackage(activePkg)) {
+                    // 主屏顶层在屏窗口明确为负一屏，立即确立并续命
+                    currentForegroundPackage = activePkg
+                    lastForegroundPackageTimestamp = now
+                } else if (isDirectUserAction && isEventVisibleOnPrimaryScreen(event)) {
+                    // 即使 rootInActiveWindow 因共享桌面 ActivityRecord 返回了桌面，
+                    // 只要该负一屏滑动/点击事件源真实位于物理主屏可视边界内，即为 100% 真实负一屏交互，绝不反手误判为桌面！
+                    currentForegroundPackage = pkg
+                    lastForegroundPackageTimestamp = now
+                } else if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED &&
+                    (event.isFullScreen || isEventVisibleOnPrimaryScreen(event))
+                ) {
                     currentForegroundPackage = pkg
                     lastForegroundPackageTimestamp = now
                 }
@@ -422,12 +682,13 @@ class KeepAliveAccessibilityService : AccessibilityService() {
         // 4. 桌面 Launcher 交互判定
         if (isLauncherPackage(pkg)) {
             val activePkg = getActiveWindowPackage()
-            // 关键防反噬：若当前屏幕物理活动窗口明确属于负一屏，桌面底座派发的滑动/窗口更新事件绝不能篡夺负一屏！
+            // 关键防反噬：当手势从桌面滑入负一屏到位时，桌面可能派发尾随的 SCROLLED / WINDOWS_CHANGED 事件，
+            // 若此刻物理主屏顶层在屏窗口已是负一屏，立即确立为负一屏，绝不允许桌面事件篡夺负一屏！
             if (activePkg != null && isAssistantScreenPackage(activePkg)) {
+                currentForegroundPackage = activePkg
+                lastForegroundPackageTimestamp = now
                 return
             }
-            // 只要桌面产生交互或窗口事件（滑动、点击、长按、窗口状态变化、窗口堆叠变化），100% 确认用户处于桌面主屏，
-            // 立即且无条件确立桌面为前台，彻底消除桌面滑动翻页被误判为负一屏的问题
             val isLauncherInteractive = event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED ||
                     event.eventType == AccessibilityEvent.TYPE_VIEW_SCROLLED ||
                     event.eventType == AccessibilityEvent.TYPE_VIEW_CLICKED ||

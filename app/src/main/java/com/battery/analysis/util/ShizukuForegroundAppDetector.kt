@@ -719,10 +719,10 @@ object ShizukuForegroundAppDetector {
      * @return 若为桌面包名返回 true，否则返回 false
      */
     private fun isHomePackage(pkg: String): Boolean {
-        val cached = cachedHomePackage
-        if (!cached.isNullOrEmpty() && cached.equals(pkg, ignoreCase = true)) return true
-        val lower = pkg.lowercase()
-        return lower.contains("launcher") || lower.contains("home")
+        return AssistantScreenHelper.isHomeLauncherPackage(
+            packageName = pkg,
+            defaultHomePackage = cachedHomePackage
+        )
     }
 
     @Volatile
@@ -731,63 +731,110 @@ object ShizukuForegroundAppDetector {
     private var lastAssistantCheckResult: String? = null
 
     /**
+     * 基于 `dumpsys window displays` 文本输出，判定主屏（Display 0）当前聚焦的究竟是负一屏还是系统桌面。
+     *
+     * @param dumpText `dumpsys window displays` 或 `dumpsys window` 原始过滤输出文本
+     * @param defaultHomePkg 当前系统默认桌面包名
+     * @return 若主屏真实焦点属于负一屏则返回规范化后的负一屏包名，否则返回默认桌面包名
+     */
+    internal fun resolveAssistantOrHomeFromWindowDump(dumpText: String?, defaultHomePkg: String): String {
+        val winPkg = AssistantScreenHelper.parseDisplayFocusFromDumpsysWindow(dumpText, targetDisplayId = 0)
+        return if (!winPkg.isNullOrEmpty() && AssistantScreenHelper.isAssistantScreenPackage(winPkg)) {
+            winPkg
+        } else {
+            defaultHomePkg
+        }
+    }
+
+    /**
      * 当顶层处于桌面 Home 任务时，校验当前获得用户输入焦点的窗口是否为全屏展开的独立负一屏（如荣耀/华为 hiboard、小米 personalassistant 等）。
      * 负一屏与桌面为独立应用（不同包名与 UID），桌面绝不隶属于负一屏。
-     * 仅当 WindowManager 的真实输入焦点窗口 [mCurrentFocus] 确属于负一屏组件时才认定为负一屏，
-     * 绝不依赖任何无障碍旧缓存，杜绝桌面正常使用时被无端篡改为负一屏。
+     * 仅当主屏（Display 0）WindowManager 的真实输入焦点窗口 [mCurrentFocus] 确属于负一屏组件时才认定为负一屏，
+     * 直接执行单进程 `dumpsys window displays` 流式提取主屏焦点（免除 `sh` 与 `grep` 多进程管道损耗及兼容隐患），
+     * 兼容多虚拟显示屏排序与无斜杠窗口标题（如 `com.hihonor.hiboard.Workspace`）。
      *
      * @param defaultHomePkg 默认桌面包名
-     * @return 实际聚焦的前台包名（若负一屏正处于焦点状态则返回负一屏包名，否则如实返回桌面包名）
+     * @return 实际聚焦的前台包名（若负一屏正处于焦点状态则返回规范化负一屏包名，否则如实返回桌面包名）
      */
     private fun detectAssistantOrHomePackage(defaultHomePkg: String): String {
-        // 1. 检查 1.2 秒短效内存缓存，杜绝高频频繁 Fork shell 进程
+        // 1. 检查 900ms 短效内存缓存（对齐 1 秒采样周期，既避免同一秒内重复查询，又保证滑入负一屏下一秒即刻响应）
         val now = System.currentTimeMillis()
-        if (now - lastAssistantCheckTs < 1200L && lastAssistantCheckResult != null) {
+        if (now - lastAssistantCheckTs < 900L && lastAssistantCheckResult != null) {
             return lastAssistantCheckResult ?: defaultHomePkg
         }
 
-        try {
-            val method = getNewProcessMethod()
-            if (method != null) {
-                // 重点：排除 mFocusedApp（Activity 级别可能显示桌面），严格匹配当前真实输入焦点窗口 mCurrentFocus
-                val proc = method.invoke(
-                    null,
-                    arrayOf("sh", "-c", "dumpsys window 2>/dev/null | grep -E 'mCurrentFocus' | head -n 1"),
-                    null,
-                    null
-                ) as? Process
-                if (proc != null) {
-                    val line = proc.inputStream.bufferedReader().use { it.readLine() }
-                    proc.safeDestroy()
-                    if (!line.isNullOrBlank() && !line.contains("=null")) {
-                        // 扩展正则：支持含连字符 (-) 的包名段（部分 OEM 负一屏包名含连字符），
-                        // 只捕获 '/' 前的完整包名，无需同时捕获类名
-                        val match = Regex("([a-zA-Z0-9._-]+)/").find(line.trim())
-                        val winPkg = match?.groupValues?.getOrNull(1)
-                        if (!winPkg.isNullOrEmpty()) {
-                            val lower = winPkg.lowercase()
-                            val isAssistant = lower == "com.hihonor.hiboard" ||
-                                    lower == "com.huawei.hiboard" ||
-                                    lower == "com.miui.personalassistant" ||
-                                    lower == "com.coloros.assistantscreen" ||
-                                    lower == "com.vivo.assistant" ||
-                                    lower.contains("hiboard") ||
-                                    lower.contains("personalassistant") ||
-                                    lower.contains("assistantscreen")
-                            val finalPkg = if (isAssistant) winPkg else defaultHomePkg
-                            lastAssistantCheckResult = finalPkg
-                            lastAssistantCheckTs = now
-                            return finalPkg
-                        }
-                    }
-                }
+        val focusLines = queryWindowFocusLinesDirect(arrayOf("/system/bin/dumpsys", "window", "displays"))
+            .ifBlank { queryWindowFocusLinesDirect(arrayOf("dumpsys", "window", "displays")) }
+            .ifBlank {
+                queryWindowFocusLinesDirect(
+                    arrayOf(
+                        "sh",
+                        "-c",
+                        "dumpsys window 2>/dev/null | grep -E 'Display: mDisplayId=|mCurrentFocus|mFocusedWindow|mTopFullscreenOpaqueWindowState'"
+                    )
+                )
             }
-        } catch (_: Throwable) {
+
+        if (focusLines.isNotBlank()) {
+            val finalPkg = resolveAssistantOrHomeFromWindowDump(focusLines, defaultHomePkg)
+            lastAssistantCheckResult = finalPkg
+            lastAssistantCheckTs = now
+            return finalPkg
         }
 
         lastAssistantCheckResult = defaultHomePkg
         lastAssistantCheckTs = now
         return defaultHomePkg
+    }
+
+    /**
+     * 通过 Shizuku 单进程直调 `dumpsys` 并流式筛选 Display 标题与焦点窗口行，不经过 `sh -c` 或 `grep` 管道。
+     * 一旦在主屏（`mDisplayId=0`）区块内成功捕获非空的 `mCurrentFocus` 与 `mTopFullscreenOpaqueWindowState` 即提前终止读取，
+     * 将单次探测开销降至最低。
+     *
+     * @param cmdArgs 直接传递给 `Shizuku.newProcess` 的命令参数数组
+     * @return 筛选出的 Display 与焦点行拼接文本，失败或无匹配时返回空字符串
+     */
+    private fun queryWindowFocusLinesDirect(cmdArgs: Array<String>): String {
+        val method = getNewProcessMethod() ?: return ""
+        return try {
+            val proc = method.invoke(null, cmdArgs, null, null) as? Process ?: return ""
+            val sb = StringBuilder(256)
+            var inPrimaryDisplay = false
+            var foundPrimaryFocus = false
+            try {
+                proc.inputStream.bufferedReader().use { reader ->
+                    var rawLine: String?
+                    while (reader.readLine().also { rawLine = it } != null) {
+                        val trimmed = rawLine!!.trim()
+                        if (trimmed.startsWith("Display: mDisplayId=") || trimmed.startsWith("Display #")) {
+                            sb.append(trimmed).append('\n')
+                            inPrimaryDisplay = trimmed.startsWith("Display: mDisplayId=0") ||
+                                trimmed.startsWith("Display #0")
+                        } else if (trimmed.startsWith("mCurrentFocus=") ||
+                            trimmed.startsWith("mFocusedWindow=") ||
+                            trimmed.startsWith("mTopFullscreenOpaqueWindowState=")
+                        ) {
+                            sb.append(trimmed).append('\n')
+                            if (inPrimaryDisplay &&
+                                (trimmed.startsWith("mCurrentFocus=") || trimmed.startsWith("mFocusedWindow=")) &&
+                                !trimmed.endsWith("=null")
+                            ) {
+                                foundPrimaryFocus = true
+                            } else if (foundPrimaryFocus && trimmed.startsWith("mTopFullscreenOpaqueWindowState=")) {
+                                break
+                            }
+                        }
+                    }
+                }
+            } finally {
+                proc.safeDestroy()
+            }
+            sb.toString()
+        } catch (e: Throwable) {
+            Log.w(TAG, "queryWindowFocusLinesDirect 失败: ${e.message}")
+            ""
+        }
     }
 
     /**
@@ -799,17 +846,17 @@ object ShizukuForegroundAppDetector {
      */
     fun normalizeForegroundPackage(rawPkg: String?): String? {
         if (rawPkg.isNullOrEmpty()) return null
-        val lower = rawPkg.lowercase()
+        val canonicalPkg = AssistantScreenHelper.normalizeKnownAssistantToken(rawPkg) ?: rawPkg
+        val lower = canonicalPkg.lowercase()
         // 过滤系统底层、SystemUI、输入法以及无独立前台交互的系统后台组件
-        if (rawPkg.startsWith("com.android.systemui") ||
-            rawPkg == "android" ||
+        if (canonicalPkg.startsWith("com.android.systemui") ||
+            canonicalPkg == "android" ||
             lower == "com.android.shell" ||
             lower.contains(".shell") ||
             lower == "com.android.permissioncontroller" ||
             lower == "com.google.android.permissioncontroller" ||
             lower.contains("permissioncontroller") ||
-            lower == "com.hihonor.intelligent" ||
-            lower == "com.huawei.intelligent" ||
+            AssistantScreenHelper.isIgnoredAssistantBackdropPackage(canonicalPkg) ||
             lower == "com.hihonor.gamemanager" ||
             lower == "com.hihonor.gamecenter" ||
             lower == "com.android.server.telecom" ||
@@ -822,7 +869,7 @@ object ShizukuForegroundAppDetector {
         ) {
             return null
         }
-        return rawPkg
+        return canonicalPkg
     }
 
     /**
@@ -861,10 +908,16 @@ object ShizukuForegroundAppDetector {
 
             val tasks = getTasksMethod.invoke(service, 1) as? List<*>
             val topTask = tasks?.firstOrNull() ?: return null
+            val isHome = isHomeTaskInfo(topTask)
             val topActivity = extractTopActivity(topTask)
             val pkg = normalizeForegroundPackage(topActivity?.packageName)
             if (!pkg.isNullOrEmpty()) {
+                if (isHome || isHomePackage(pkg)) {
+                    return detectAssistantOrHomePackage(pkg)
+                }
                 return pkg
+            } else if (isHome) {
+                cachedHomePackage?.let { return detectAssistantOrHomePackage(it) }
             }
         } catch (e: Throwable) {
             cachedAmService = null
@@ -932,20 +985,23 @@ object ShizukuForegroundAppDetector {
      * @return Shizuku 进程创建方法反射实例，若不存在则返回 null
      */
     private fun getNewProcessMethod(): java.lang.reflect.Method? {
-        if (hasCheckedNewProcessMethod) return cachedNewProcessMethod
+        cachedNewProcessMethod?.let { return it }
+        if (hasCheckedNewProcessMethod) return null
         return synchronized(this) {
-            if (hasCheckedNewProcessMethod) return cachedNewProcessMethod
+            cachedNewProcessMethod?.let { return it }
             try {
-                cachedNewProcessMethod = Shizuku::class.java.getDeclaredMethod(
+                val shizukuClass = Class.forName("rikka.shizuku.Shizuku")
+                cachedNewProcessMethod = shizukuClass.getDeclaredMethod(
                     "newProcess",
                     Array<String>::class.java,
                     Array<String>::class.java,
                     String::class.java
                 ).apply { isAccessible = true }
-            } catch (_: Throwable) {
+                hasCheckedNewProcessMethod = true
+            } catch (e: Throwable) {
+                Log.w(TAG, "反射获取 Shizuku.newProcess 失败: ${e.message}")
                 cachedNewProcessMethod = null
             }
-            hasCheckedNewProcessMethod = true
             cachedNewProcessMethod
         }
     }
@@ -982,30 +1038,30 @@ object ShizukuForegroundAppDetector {
             }
 
             if (!cmdPkg.isNullOrEmpty()) {
-                return cmdPkg
+                return if (isHomePackage(cmdPkg)) {
+                    detectAssistantOrHomePackage(cmdPkg)
+                } else {
+                    cmdPkg
+                }
             }
 
-            // 次选通过 WindowManager 焦点窗口提取
-            val winProc = method.invoke(
-                null,
-                arrayOf("sh", "-c", "dumpsys window 2>/dev/null | grep -E 'mCurrentFocus|mFocusedApp' | head -n 1"),
-                null,
-                null
-            ) as? Process
-            if (winProc != null) {
-                try {
-                    val winText = winProc.inputStream.bufferedReader().use { it.readText().trim() }
-                    winProc.waitFor()
-                    if (winText.isNotEmpty()) {
-                        val match = Regex("([a-zA-Z0-9._]+)/[a-zA-Z0-9._]+").find(winText)
-                        val rawPkg = match?.groupValues?.getOrNull(1)
-                        val pkg = normalizeForegroundPackage(rawPkg)
-                        if (!pkg.isNullOrEmpty()) {
-                            return pkg
-                        }
-                    }
-                } finally {
-                    winProc.safeDestroy()
+            // 次选通过 WindowManager 主屏焦点窗口直调提取
+            val winText = queryWindowFocusLinesDirect(arrayOf("/system/bin/dumpsys", "window", "displays"))
+                .ifBlank { queryWindowFocusLinesDirect(arrayOf("dumpsys", "window", "displays")) }
+                .ifBlank {
+                    queryWindowFocusLinesDirect(
+                        arrayOf(
+                            "sh",
+                            "-c",
+                            "dumpsys window 2>/dev/null | grep -E 'Display: mDisplayId=|mCurrentFocus|mFocusedWindow|mTopFullscreenOpaqueWindowState'"
+                        )
+                    )
+                }
+            if (winText.isNotBlank()) {
+                val rawPkg = AssistantScreenHelper.parseDisplayFocusFromDumpsysWindow(winText, targetDisplayId = 0)
+                val pkg = normalizeForegroundPackage(rawPkg)
+                if (!pkg.isNullOrEmpty()) {
+                    return pkg
                 }
             }
 

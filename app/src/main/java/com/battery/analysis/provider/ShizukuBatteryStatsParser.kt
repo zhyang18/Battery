@@ -897,22 +897,14 @@ class ShizukuBatteryStatsParser(private val context: Context) {
 
     /**
      * 判断指定包名是否属于负一屏系统组件（如荣耀/华为 hiboard、小米 personalassistant、OPPO assistantscreen、vivo assistant 等）。
-     * 严格排除 YOYO 建议 / 智慧感知后台服务（com.hihonor.intelligent / com.huawei.intelligent）。
+     * 统一委托给 [com.battery.analysis.util.AssistantScreenHelper.isAssistantScreenPackage]，
+     * 严格排除 YOYO 建议 / 智慧感知后台服务与桌面卡片引擎。
      *
      * @param packageName 待检查的应用程序包名
      * @return 若属于负一屏前台界面返回 true，否则返回 false
      */
     fun isAssistantScreenApp(packageName: String?): Boolean {
-        if (packageName.isNullOrBlank()) return false
-        val lower = packageName.lowercase()
-        return lower == "com.hihonor.hiboard" ||
-                lower == "com.huawei.hiboard" ||
-                lower == "com.miui.personalassistant" ||
-                lower == "com.coloros.assistantscreen" ||
-                lower == "com.vivo.assistant" ||
-                lower.contains("hiboard") ||
-                lower.contains("personalassistant") ||
-                lower.contains("assistantscreen")
+        return com.battery.analysis.util.AssistantScreenHelper.isAssistantScreenPackage(packageName)
     }
 
     /**
@@ -991,6 +983,8 @@ class ShizukuBatteryStatsParser(private val context: Context) {
 
     /**
      * 检查指定包名是否为系统内置或当前的桌面启动器（Launcher / Home）。
+     * 统一委托给 [com.battery.analysis.util.AssistantScreenHelper.isHomeLauncherPackage]，
+     * 杜绝宽泛 `contains("home")` 将智能家居或汽车之家等普通应用误判为桌面启动器。
      *
      * @param packageName 目标应用包名
      * @return 若为桌面启动器返回 true，否则返回 false
@@ -1000,11 +994,13 @@ class ShizukuBatteryStatsParser(private val context: Context) {
             val pm = context.packageManager
             val homeIntent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME)
             val resolveInfos = pm.queryIntentActivities(homeIntent, PackageManager.MATCH_DEFAULT_ONLY)
-            resolveInfos.any { it.activityInfo?.packageName == packageName } ||
-                    packageName.contains("launcher", ignoreCase = true) ||
-                    packageName.contains("home", ignoreCase = true)
+            val resolvedHomePkgs = resolveInfos.mapNotNull { it.activityInfo?.packageName }.toSet()
+            com.battery.analysis.util.AssistantScreenHelper.isHomeLauncherPackage(
+                packageName = packageName,
+                resolvedHomePackages = resolvedHomePkgs
+            )
         } catch (_: Exception) {
-            false
+            com.battery.analysis.util.AssistantScreenHelper.isHomeLauncherPackage(packageName)
         }
     }
 
@@ -1079,10 +1075,10 @@ class ShizukuBatteryStatsParser(private val context: Context) {
         val powerUsageManager = com.battery.analysis.manager.PowerUsageManager.getInstance(context)
         val usm = context.getSystemService(Context.USAGE_STATS_SERVICE) as? UsageStatsManager
         val hasUsageStats = usm != null && powerUsageManager.hasUsageStatsPermission()
-        val preciseTimes = if (hasUsageStats && usm != null) {
-            queryPreciseForegroundTimes(usm, startTime, endTime)
+        val (preciseTimes, assistantDeductedFromLauncherMs) = if (hasUsageStats && usm != null) {
+            powerUsageManager.queryPreciseForegroundTimesWithAssistantDeduction(usm, startTime, endTime)
         } else {
-            emptyMap()
+            powerUsageManager.queryRealtimeAssistantFallbackDurations(startTime, endTime)
         }
         val preciseFgsTimes = if (hasUsageStats && usm != null) {
             powerUsageManager.queryPreciseForegroundServiceTimes(usm, startTime, endTime)
@@ -1103,15 +1099,19 @@ class ShizukuBatteryStatsParser(private val context: Context) {
             val hw = hwStatsMap[uid]
 
             val isCarProj = com.battery.analysis.util.MultiDisplayUsageEngine.isCarProjectionPackage(pkg)
+            val isLauncher = isHomeLauncher(pkg)
             val mergedFgsMs = maxOf(hw?.fgsMs ?: 0L, preciseFgsTimes[pkg] ?: 0L, old.fgsDurationMs).coerceAtMost(dischargeMs)
 
-            // 结合多屏事件引擎与 dumpsys 实测 top/fg，杜绝主屏息屏残值无条件覆盖车联虚拟屏真实前台时长
+            // 结合多屏事件引擎与 dumpsys 实测 top/fg，杜绝主屏息屏残值无条件覆盖车联虚拟屏真实前台时长，
+            // 同时对桌面启动器应用同步落实负一屏覆盖时段的精准扣减，杜绝负一屏与桌面重复双算
             val preciseFg = preciseTimes[pkg]
             val effectiveFg = com.battery.analysis.util.MultiDisplayUsageEngine.resolveEffectiveForegroundMs(
                 dumpsysFgMs = old.foregroundTimeMs,
                 preciseFgMs = preciseFg,
                 hasExternalDisplaySession = hasExternalDisplaySession,
-                dischargeMs = dischargeMs
+                dischargeMs = dischargeMs,
+                isHomeLauncher = isLauncher,
+                assistantDeductedFromLauncherMs = if (isLauncher) assistantDeductedFromLauncherMs else 0L
             )
             var effectiveBg = if (enableBackgroundStats || (isCarProj && mergedFgsMs > 0L)) {
                 maxOf(old.backgroundTimeMs, if (isCarProj) mergedFgsMs else 0L)
@@ -1119,8 +1119,13 @@ class ShizukuBatteryStatsParser(private val context: Context) {
                 0L
             }
 
-            // 若未开启后台统计且前台时长为 0，且非车联活跃投屏宿主、非有效已卸载应用、无直接电量消耗时，才移除纯后台应用
-            if (!enableBackgroundStats && effectiveFg <= 0L && !(isCarProj && mergedFgsMs > 0L) && (!old.isUninstalledApp() || !old.hasEffectiveEnergy()) && ((old.directEnergyWh ?: 0f) <= 0.001f)) {
+            // 若未开启后台统计且前台时长为 0（如桌面时长已全额扣减归还给负一屏，或纯后台系统服务），
+            // 只要非车联活跃投屏宿主且非具备有效能耗的已卸载应用，均从前台列表移除，杜绝残留 00s 的桌面或后台空壳条目
+            if (!enableBackgroundStats &&
+                effectiveFg <= 0L &&
+                !(isCarProj && mergedFgsMs > 0L) &&
+                !(old.isUninstalledApp() && old.hasEffectiveEnergy())
+            ) {
                 existingMap.remove(pkg)
                 continue
             }
@@ -1736,18 +1741,23 @@ class ShizukuBatteryStatsParser(private val context: Context) {
         // 2. 真实包名优先尝试从 PackageManager 获取并自动持久化
         val name = try {
             val appInfo = pm.getApplicationInfo(pkgName, 0)
-            val label = pm.getApplicationLabel(appInfo).toString()
+            val rawLabel = pm.getApplicationLabel(appInfo).toString()
+            val label = com.battery.analysis.util.AssistantScreenHelper.resolveDisplayName(pkgName, rawLabel)
             AppIconCacheManager.saveAppName(context, pkgName, label)
             label
         } catch (_: Exception) {
-            // 3. 查本地持久化存储中的原应用名称，实现已卸载应用的原名毫秒级还原
-            val savedName = AppIconCacheManager.getSavedAppName(context, pkgName)
-            if (!savedName.isNullOrBlank()) {
-                context.getString(com.battery.analysis.R.string.power_uninstalled_app_with_pkg, savedName)
-            } else if (pkgName.contains(".")) {
-                context.getString(com.battery.analysis.R.string.power_uninstalled_app_with_pkg, pkgName.substringAfterLast('.'))
+            if (isAssistantScreenApp(pkgName)) {
+                com.battery.analysis.util.AssistantScreenHelper.resolveDisplayName(pkgName, null)
             } else {
-                context.getString(com.battery.analysis.R.string.power_uninstalled_app)
+                // 3. 查本地持久化存储中的原应用名称，实现已卸载应用的原名毫秒级还原
+                val savedName = AppIconCacheManager.getSavedAppName(context, pkgName)
+                if (!savedName.isNullOrBlank()) {
+                    context.getString(com.battery.analysis.R.string.power_uninstalled_app_with_pkg, savedName)
+                } else if (pkgName.contains(".")) {
+                    context.getString(com.battery.analysis.R.string.power_uninstalled_app_with_pkg, pkgName.substringAfterLast('.'))
+                } else {
+                    context.getString(com.battery.analysis.R.string.power_uninstalled_app)
+                }
             }
         }
         appNameCache[pkgName] = name

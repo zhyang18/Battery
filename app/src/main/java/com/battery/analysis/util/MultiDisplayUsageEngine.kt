@@ -115,6 +115,7 @@ object MultiDisplayUsageEngine {
      * @property externalDisplayIntervals 外接/虚拟屏真实活跃区间列表
      * @property activeDisplayIntervals 整机活跃显示区间（主屏亮屏与虚拟屏活跃的数学并集）
      * @property foregroundDurationByPackage 按包名汇总的真实前台活跃总时长（毫秒，同包区间取并集、不同包允许双屏独立并发）
+     * @property assistantDeductedFromLauncherMs 因负一屏覆盖桌面而从主屏桌面 Launcher 区间中精准扣除的毫秒数
      */
     data class MultiDisplayUsageParseResult(
         val appIntervals: List<DisplayAwareAppInterval>,
@@ -122,7 +123,8 @@ object MultiDisplayUsageEngine {
         val mainScreenIntervals: List<Pair<Long, Long>>,
         val externalDisplayIntervals: List<Pair<Long, Long>>,
         val activeDisplayIntervals: List<Pair<Long, Long>>,
-        val foregroundDurationByPackage: Map<String, Long>
+        val foregroundDurationByPackage: Map<String, Long>,
+        val assistantDeductedFromLauncherMs: Long = 0L
     )
 
     /**
@@ -483,8 +485,34 @@ object MultiDisplayUsageEngine {
         )
         rawAppIntervals.addAll(sampledSecondaryIntervals)
 
+        // 4.5 融合实时采样中明确捕获到的主屏负一屏交互区间（如荣耀 MagicOS 负一屏挂载于桌面 ActivityRecord，
+        // 系统 UsageEvents 不会产生负一屏 ACTIVITY_RESUMED，反而全程记录为桌面 Launcher），
+        // 并从同期被覆盖的主屏桌面 Launcher 区间中做精确数学差集扣除，保证耗电列表、功耗切片与时间轴严格时间守恒且绝不重复双算
+        val sampledPrimaryAssistantIntervals = extractSampledPrimaryAssistantIntervals(
+            sortedSamples = sortedSamples,
+            startTime = startTime,
+            endTime = endTime,
+            isAssistantScreenApp = isAssistantScreenApp,
+            isIgnoredComponent = isIgnoredComponent
+        )
+        val allPrimaryAssistantRanges = mergeTimeRanges(
+            (rawAppIntervals.filter { !it.isExternalDisplay && isAssistantScreenApp(it.packageName) } +
+                sampledPrimaryAssistantIntervals).map { Pair(it.startTs, it.endTs) },
+            maxGapMs = 1_000L
+        )
+        val (adjustedRawIntervals, assistantDeductedFromLauncherMs) = if (allPrimaryAssistantRanges.isNotEmpty()) {
+            subtractRangesFromPrimaryLauncherIntervals(
+                intervals = rawAppIntervals,
+                deductRanges = allPrimaryAssistantRanges,
+                isHomeLauncher = isHomeLauncher
+            )
+        } else {
+            Pair(rawAppIntervals.toList(), 0L)
+        }
+        val combinedRawIntervals = adjustedRawIntervals + sampledPrimaryAssistantIntervals
+
         // 5. 按包名合并重叠及短转场区间（确保同包绝不重复双算，不同包允许双屏独立并发）
-        val mergedByPkgIntervals = mergeDisplayAwareIntervals(rawAppIntervals, maxGapMs = 2_000L)
+        val mergedByPkgIntervals = mergeDisplayAwareIntervals(combinedRawIntervals, maxGapMs = 2_000L)
 
         // 6. 汇总每个应用的真实前台总时长（同包时间取并集，上限不超过统计窗口时长）
         val maxWindowMs = (endTime - startTime).coerceAtLeast(0L)
@@ -513,7 +541,8 @@ object MultiDisplayUsageEngine {
             mainScreenIntervals = mergedMainScreens,
             externalDisplayIntervals = clippedExternalIntervals,
             activeDisplayIntervals = activeDisplays,
-            foregroundDurationByPackage = durationByPkg
+            foregroundDurationByPackage = durationByPkg,
+            assistantDeductedFromLauncherMs = assistantDeductedFromLauncherMs
         )
     }
 
@@ -656,24 +685,38 @@ object MultiDisplayUsageEngine {
     /**
      * 校准 Shizuku 模式下 `dumpsys batterystats` 与 `UsageEvents` 的前台活跃时长。
      *
-     * <p>防止手机主屏熄屏截断导致 `UsageEvents` 仅拿到几秒残值却无条件覆盖 `dumpsys` 真实 `top` 时长的缺陷：
-     * 当周期内存在外接/车联虚拟屏活跃会话，或 `preciseFgMs` 明显缺失时，综合两者真实观测值取更完整可信的前台时长。
+     * <p>防止手机主屏熄屏截断导致 `UsageEvents` 仅拿到几秒残值却无条件覆盖 `dumpsys` 真实 `top` 时长的缺陷；
+     * 同时针对系统桌面 Launcher，若本次放电周期内存在负一屏覆盖桌面的扣减时长，绝不将已被负一屏占用的时间再次通过 `dumpsys` 恢复，
+     * 确保“负一屏 + 桌面”严格时间守恒且杜绝重复双算。
      *
      * @param dumpsysFgMs `dumpsys batterystats` 解析得到的该应用前台耗时（毫秒）
      * @param preciseFgMs 多屏事件与采样引擎计算出的该应用前台耗时（毫秒，无记录时为 null）
      * @param hasExternalDisplaySession 当前放电周期内是否存在真实外接/虚拟屏活跃会话
      * @param dischargeMs 本次放电周期总时长上限（毫秒）
+     * @param isHomeLauncher 目标应用是否为系统桌面启动器
+     * @param assistantDeductedFromLauncherMs 本周期内从桌面 Launcher 区间精准扣除并归属给负一屏的总毫秒数
      * @return 校准后的有效前台活跃时长（毫秒）
      */
     fun resolveEffectiveForegroundMs(
         dumpsysFgMs: Long,
         preciseFgMs: Long?,
         hasExternalDisplaySession: Boolean,
-        dischargeMs: Long
+        dischargeMs: Long,
+        isHomeLauncher: Boolean = false,
+        assistantDeductedFromLauncherMs: Long = 0L
     ): Long {
         val safeCap = dischargeMs.coerceAtLeast(0L)
         val safeDumpsys = dumpsysFgMs.coerceIn(0L, safeCap)
         val safePrecise = (preciseFgMs ?: 0L).coerceIn(0L, safeCap)
+
+        if (isHomeLauncher && assistantDeductedFromLauncherMs > 0L) {
+            val adjustedDumpsys = (safeDumpsys - assistantDeductedFromLauncherMs).coerceAtLeast(0L)
+            return if (preciseFgMs != null) {
+                safePrecise
+            } else {
+                adjustedDumpsys
+            }
+        }
 
         return when {
             safePrecise <= 0L -> safeDumpsys
@@ -948,6 +991,146 @@ object MultiDisplayUsageEngine {
         }
         flush()
         return result
+    }
+
+    /**
+     * 从实时采样序列中提取手机物理主屏上真实观测到的负一屏前台活跃区间。
+     *
+     * <p>严格基于硬件放电实时采样点中的真实主屏前台标签构建，绝不凭空编造或无依据拉伸时长：
+     * 仅当连续采样点间隔不超过 [MAX_SAMPLE_SEGMENT_GAP_MS] 时衔接为连续段；切回其他应用或息屏时于切换点闭合。
+     *
+     * @param sortedSamples 按时间升序排列的双屏实时采样点列表
+     * @param startTime 统计窗口起点（毫秒）
+     * @param endTime 统计窗口终点（毫秒）
+     * @param isAssistantScreenApp 判断是否为负一屏主组件的谓词
+     * @param isIgnoredComponent 判断是否为忽略系统组件的谓词
+     * @return 主屏负一屏真实活跃区间列表
+     */
+    private fun extractSampledPrimaryAssistantIntervals(
+        sortedSamples: List<MultiDisplaySampleRecord>,
+        startTime: Long,
+        endTime: Long,
+        isAssistantScreenApp: (String) -> Boolean,
+        isIgnoredComponent: (String) -> Boolean
+    ): List<DisplayAwareAppInterval> {
+        if (sortedSamples.isEmpty()) return emptyList()
+        val result = mutableListOf<DisplayAwareAppInterval>()
+
+        var curPkg: String? = null
+        var segStart = 0L
+        var lastTs = 0L
+
+        fun flush(closeTs: Long = lastTs) {
+            val p = curPkg
+            if (!p.isNullOrEmpty() && closeTs > segStart) {
+                val s = maxOf(segStart, startTime)
+                val e = minOf(closeTs, endTime)
+                if (e > s) {
+                    result.add(
+                        DisplayAwareAppInterval(
+                            packageName = p,
+                            startTs = s,
+                            endTs = e,
+                            isExternalDisplay = false
+                        )
+                    )
+                }
+            }
+            curPkg = null
+            segStart = 0L
+            lastTs = 0L
+        }
+
+        for (sample in sortedSamples) {
+            val rawPkg = sample.primaryPackage
+            val pkg = rawPkg?.let { AssistantScreenHelper.normalizeKnownAssistantToken(it) ?: it }
+            val isActiveAssistant = sample.isMainScreenOn &&
+                !pkg.isNullOrEmpty() &&
+                !isIgnoredComponent(pkg) &&
+                isAssistantScreenApp(pkg)
+
+            if (isActiveAssistant && pkg != null) {
+                if (curPkg == pkg && (sample.timestamp - lastTs) <= MAX_SAMPLE_SEGMENT_GAP_MS) {
+                    lastTs = sample.timestamp
+                } else {
+                    flush()
+                    curPkg = pkg
+                    segStart = sample.timestamp
+                    lastTs = sample.timestamp
+                }
+            } else {
+                // 切回桌面/其他应用或息屏时，若紧邻采样间隔在单段容差内，则精准闭合到切换时刻
+                val closeTs = if (curPkg != null && (sample.timestamp - lastTs) <= MAX_SAMPLE_SEGMENT_GAP_MS) {
+                    sample.timestamp
+                } else {
+                    lastTs
+                }
+                flush(closeTs)
+            }
+        }
+
+        // 若最后一个采样点本身仍在负一屏且距离查询终点在单段容差内，平滑衔接到查询终点
+        val tailCloseTs = if (curPkg != null && endTime > lastTs && (endTime - lastTs) <= MAX_SAMPLE_SEGMENT_GAP_MS) {
+            endTime
+        } else {
+            lastTs
+        }
+        flush(tailCloseTs)
+        return result
+    }
+
+    /**
+     * 从主屏桌面 Launcher 活跃区间列表中精准扣除被负一屏覆盖的时间段（数学区间差集）。
+     *
+     * <p>用于处理荣耀/华为等 OEM 负一屏直接挂载于桌面 `ActivityRecord` 导致系统将负一屏全程计入桌面的问题：
+     * 仅对主屏桌面区间做差集拆分，普通应用与虚拟副屏区间完全不受影响。
+     *
+     * @param intervals 原始带屏归属的应用活跃区间列表
+     * @param deductRanges 已合并有序的主屏负一屏真实活跃时间范围列表
+     * @param isHomeLauncher 判断包名是否为系统桌面启动器的谓词
+     * @return Pair(扣除重叠片段后的区间列表, 累计从主屏桌面扣除的总毫秒数)
+     */
+    private fun subtractRangesFromPrimaryLauncherIntervals(
+        intervals: List<DisplayAwareAppInterval>,
+        deductRanges: List<Pair<Long, Long>>,
+        isHomeLauncher: (String) -> Boolean
+    ): Pair<List<DisplayAwareAppInterval>, Long> {
+        if (intervals.isEmpty() || deductRanges.isEmpty()) return Pair(intervals, 0L)
+
+        val output = mutableListOf<DisplayAwareAppInterval>()
+        val deductedOverlapRanges = mutableListOf<Pair<Long, Long>>()
+
+        for (interval in intervals) {
+            if (interval.isExternalDisplay || !isHomeLauncher(interval.packageName)) {
+                output.add(interval)
+                continue
+            }
+
+            var cursor = interval.startTs
+            val end = interval.endTs
+            for ((dStart, dEnd) in deductRanges) {
+                if (dEnd <= cursor) continue
+                if (dStart >= end) break
+
+                if (dStart > cursor) {
+                    output.add(interval.copy(startTs = cursor, endTs = dStart))
+                }
+                val overlapStart = maxOf(cursor, dStart)
+                val overlapEnd = minOf(end, dEnd)
+                if (overlapEnd > overlapStart) {
+                    deductedOverlapRanges.add(Pair(overlapStart, overlapEnd))
+                }
+                cursor = maxOf(cursor, overlapEnd)
+                if (cursor >= end) break
+            }
+            if (cursor < end) {
+                output.add(interval.copy(startTs = cursor, endTs = end))
+            }
+        }
+
+        val mergedDeducted = mergeTimeRanges(deductedOverlapRanges, maxGapMs = 0L)
+        val totalDeductedMs = mergedDeducted.sumOf { (it.second - it.first).coerceAtLeast(0L) }
+        return Pair(output, totalDeductedMs)
     }
 
     /**

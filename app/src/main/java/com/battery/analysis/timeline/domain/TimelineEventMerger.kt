@@ -33,7 +33,7 @@ object TimelineEventMerger {
         for ((pkg, eventsForPkg) in groupedByPkg) {
             val isStandbyPkg = AppPowerUsageItem.isSystemUiStandbyPackage(pkg)
             val effectiveTolerance = if (isStandbyPkg) {
-                // 针对系统界面/桌面待机条目，严格采用紧凑门限（1000ms），绝不可使用 120 秒超大容差跨时段长龙串联
+                // 针对系统界面 / 其他亮屏条目，严格采用紧凑门限（1000ms），绝不可使用 120 秒超大容差跨时段长龙串联
                 1000L
             } else {
                 mergeToleranceMs

@@ -9,6 +9,7 @@ import com.battery.analysis.model.PowerDischargePoint
 import com.battery.analysis.model.SevenDaysDischargeStats
 import java.io.File
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -1873,6 +1874,264 @@ class RuntimeEstimatorTest {
         assertTrue("100% 满电亮屏剩余续航应精准对齐 ~13.9h (实测 ${onHours}h)", onHours in 13.5..14.3)
         assertTrue("100% 满电息屏剩余续航应精准对齐 ~100h，绝不锁死在 34h (实测 ${offHours}h)", offHours in 97.0..103.0)
         assertTrue("100% 满电全局剩余续航应精准对齐 ~23.3h，绝不锁死在 15.3h (实测 ${globalHours}h)", globalHours in 22.5..24.0)
+    }
+
+    /**
+     * 回归测试（卸载重装 / 首次安装截图场景）：
+     * 数据库为空（空 SevenDaysDischargeStats），overview 已具备成熟实测数据
+     * （满电 30.8Wh、当前 60%、亮屏 01h43m/0.84W、息屏 03h00m/0.63W、全局 04h44m/0.71W），
+     * 而 RollingDischargeBuffer 仅录进了刚重装打开 App 的 30 秒 9.4W 冷启动高负载采样。
+     * 验证：
+     * 1. 空 SevenDaysDischargeStats 的 hasAuthoritativeLongTermData() 返回 false；
+     * 2. 短冷启动滑动窗口绝不覆盖成熟的 overview 实测；
+     * 3. 亮屏基准速率接近 2.7%/h（绝不飙至 30.5%/h），全局基于 overview 两态占空比融合接近 2.3%/h（绝不退化等于亮屏预测）。
+     */
+    @Test
+    fun testFreshInstallReinstall_ShortHighPowerRollingBufferNeverOverridesMatureOverview() {
+        val testDir = java.io.File(System.getProperty("java.io.tmpdir"), "test_fresh_install_" + System.currentTimeMillis())
+        testDir.mkdirs()
+        com.battery.analysis.domain.estimator.RollingDischargeBuffer.resetForTesting()
+        try {
+            val buffer = com.battery.analysis.domain.estimator.RollingDischargeBuffer.initForTesting(testDir)
+            val baseTs = 1_700_000_000_000L
+            buffer.addSample(
+                com.battery.analysis.model.PowerDischargePoint(
+                    timestamp = baseTs,
+                    elapsedHours = 0f,
+                    batteryLevel = 60,
+                    voltageVolts = 3.95f,
+                    temperature = 27.0f,
+                    powerWatts = 9.4f,
+                    isScreenOn = true
+                ),
+                isCharging = false
+            )
+            buffer.addSample(
+                com.battery.analysis.model.PowerDischargePoint(
+                    timestamp = baseTs + 30_000L,
+                    elapsedHours = 30_000f / 3_600_000f,
+                    batteryLevel = 60,
+                    voltageVolts = 3.95f,
+                    temperature = 27.0f,
+                    powerWatts = 9.4f,
+                    isScreenOn = true
+                ),
+                isCharging = false
+            )
+
+            val emptyStats = com.battery.analysis.model.SevenDaysDischargeStats()
+            assertTrue("空 SevenDaysDischargeStats 绝不能被判定为权威长期历史", !emptyStats.hasAuthoritativeLongTermData())
+
+            val fullWh = 30.8f
+            val remWh = fullWh * 0.60f
+            val overview = PowerOverviewStats(
+                avgPowerWatts = 0.71f,
+                screenOnPowerWatts = 0.84f,
+                screenOffPowerWatts = 0.63f,
+                screenOnDurationMs = (1 * 3600 + 43 * 60) * 1000L,
+                screenOffDurationMs = 3 * 3600 * 1000L,
+                totalDurationMs = (4 * 3600 + 44 * 60) * 1000L
+            )
+
+            val result = estimator.estimateTripleRuntimes(
+                overview = overview,
+                sevenDaysStats = emptyStats,
+                batteryLevelPercent = 60f,
+                remainingEnergyWh = remWh,
+                totalCapacityWh = fullWh,
+                tempCelsius = 27f,
+                useSmoother = false
+            )
+
+            val onW = result.screenOnEstimate.benchmarkPowerWatts!!
+            val offW = result.screenOffEstimate.benchmarkPowerWatts!!
+            val globalW = result.globalEstimate.benchmarkPowerWatts!!
+            val onRate = (onW / fullWh) * 100.0
+            val offRate = (offW / fullWh) * 100.0
+            val globalRate = (globalW / fullWh) * 100.0
+            val onRemHours = result.screenOnEstimate.remainingMs!! / 3_600_000.0
+            val onFullHours = result.screenOnEstimate.benchmarkFullMs!! / 3_600_000.0
+
+            assertEquals("亮屏预测功率应保持接近 overview 0.84W", 0.84, onW, 0.05)
+            assertEquals("亮屏基准速率应接近 2.7%/h，绝不飙至 30.5%/h", 2.73, onRate, 0.2)
+            assertTrue("亮屏剩余续航应在 ~22h 附近（实测 ${onRemHours}h）", onRemHours in 20.5..23.5)
+            assertTrue("亮屏满电续航应在 ~36.7h 附近（实测 ${onFullHours}h）", onFullHours in 34.5..39.0)
+            assertEquals("息屏基准速率应接近 2.0%/h", 2.05, offRate, 0.2)
+            assertEquals("全局预测功率应融合 36.5%/63.5% 占空比接近 0.71W", 0.71, globalW, 0.05)
+            assertEquals("全局基准速率应接近 2.3%/h，绝不退化等于亮屏预测", 2.30, globalRate, 0.2)
+        } finally {
+            com.battery.analysis.domain.estimator.RollingDischargeBuffer.resetForTesting()
+            testDir.deleteRecursively()
+        }
+    }
+
+    /**
+     * 回归测试：验证在缺失 10 天长期历史（!hasLong）且已持续观测 >= 20 分钟时，
+     * 发生工况突变也不会突破 Fast 权重上限（亮屏 <= 0.30，全局 <= 0.25）。
+     */
+    @Test
+    fun testFreshInstall_PowerEstimatorWithoutLongHistory_CapsFastWeightOnRegimeChange() {
+        val onEst = com.battery.analysis.domain.estimator.PowerEstimator(
+            profile = com.battery.analysis.domain.estimator.EstimatorProfile.SCREEN_ON
+        )
+        onEst.seedMediumTermPower(durationMs = 1_800_000L, powerWatts = 1.0f)
+        onEst.notifyRegimeChange(true)
+        val (onWf, onWm, onWl) = onEst.calculateAdaptiveWeights()
+        assertTrue("无长期历史时亮屏突变 w_fast 应 <= 0.30（实测 $onWf）", onWf <= 0.3001)
+        assertTrue("无长期历史时亮屏突变 w_medium 应 >= 0.70（实测 $onWm）", onWm >= 0.6999)
+        assertEquals("无长期历史时 w_long 应为 0.0", 0.0, onWl, 0.0001)
+
+        val globalEst = com.battery.analysis.domain.estimator.PowerEstimator(
+            profile = com.battery.analysis.domain.estimator.EstimatorProfile.GLOBAL
+        )
+        globalEst.seedMediumTermPower(durationMs = 1_800_000L, powerWatts = 0.8f)
+        globalEst.notifyRegimeChange(true)
+        val (gWf, gWm, gWl) = globalEst.calculateAdaptiveWeights()
+        assertTrue("无长期历史时全局突变 w_fast 应 <= 0.25（实测 $gWf）", gWf <= 0.2501)
+        assertTrue("无长期历史时全局突变 w_medium 应 >= 0.75（实测 $gWm）", gWm >= 0.7499)
+        assertEquals("无长期历史时 w_long 应为 0.0", 0.0, gWl, 0.0001)
+    }
+
+    /**
+     * 回归测试（第二张气泡截图实证场景）：
+     * 数据库残留一条仅 01m 的极短已完结历史记录（v2 因不足 10 分钟熔断返回 null，
+     * 但旧版 SevenDaysDischargeStats 仍携带 screenOnDischargeRatePercentPerHour = 30.5f / global = 30.5f）。
+     * 验证：
+     * 1. hasUsableHistoryPrior(ROW_SCREEN_ON) 与 hasAuthoritativeLongTermData() 必须返回 false；
+     * 2. 01m 残缺历史绝不可通过速率兜底劫持亮屏/全局基准或剩余续航；
+     * 3. 亮屏预测保持接近 overview 0.80W（速率 ~2.6%/h、剩余 ~22.3h、满电 ~38.5h），全局融合 44.4%/55.6% 占空比接近 2.3%/h。
+     */
+    @Test
+    fun testReinstallWith1MinStaleHistoryRecord_NeverHijacksBenchmarkOrRemainingRuntime() {
+        val fullWh = 30.80f
+        val remWh = 17.86f // 58%
+        val overview = PowerOverviewStats(
+            avgPowerWatts = 0.70f,
+            screenOnPowerWatts = 0.80f,
+            screenOffPowerWatts = 0.63f,
+            screenOnDurationMs = (2 * 3600 + 23 * 60) * 1000L,
+            screenOffDurationMs = 3 * 3600 * 1000L,
+            totalDurationMs = (5 * 3600 + 23 * 60) * 1000L
+        )
+        val abortedV2 = com.battery.analysis.domain.estimator.model.FullChargeRuntimeResult(
+            fullRuntimeMs = null,
+            fullEnergyWh = fullWh.toDouble(),
+            predictedPowerWatts = null,
+            predictedScreenOnPowerWatts = null,
+            predictedScreenOffPowerWatts = null,
+            screenOnFullRuntimeMs = null,
+            screenOffFullRuntimeMs = null,
+            modelVersion = com.battery.analysis.domain.estimator.model.RuntimeModelVersion.FULL_RUNTIME_V2_1,
+            confidenceLevel = com.battery.analysis.domain.estimator.model.RuntimeConfidenceLevel.UNAVAILABLE,
+            energySource = com.battery.analysis.domain.estimator.model.EnergySource.FCC_TIMES_NOMINAL_VOLTAGE,
+            effectiveHistoryMs = 60_000L,
+            usedRegimeModel = false,
+            fallbackReason = "历史有效放电时长不足 10 分钟",
+            historyWindowDays = 30.0,
+            effectiveDischargeDurationMs = 60_000L,
+            dataSufficiency = com.battery.analysis.domain.estimator.model.DataSufficiencyLevel.INSUFFICIENT,
+            profile = null
+        )
+        val staleSevenDays = SevenDaysDischargeStats(
+            screenOnDischargeRatePercentPerHour = 30.5f,
+            screenOffDischargeRatePercentPerHour = null,
+            globalDischargeRatePercentPerHour = 30.5f,
+            screenOnDurationMs = 60_000L,
+            screenOffDurationMs = null,
+            globalDurationMs = 60_000L,
+            fullChargeScreenOnDurationMs = (fullWh / 9.40 * 3_600_000.0).toLong(),
+            fullChargeGlobalDurationMs = (fullWh / 9.40 * 3_600_000.0).toLong(),
+            v2Result = abortedV2
+        )
+
+        assertFalse("01m 残缺亮屏历史绝不可作为可用先验", staleSevenDays.hasUsableHistoryPrior(com.battery.analysis.util.BatteryEnergyCalculator.ROW_SCREEN_ON))
+        assertFalse("01m 残缺全局历史绝不可作为可用先验", staleSevenDays.hasUsableHistoryPrior(com.battery.analysis.util.BatteryEnergyCalculator.ROW_GLOBAL))
+        assertFalse("01m 残缺历史绝不可判定为权威长期大样本", staleSevenDays.hasAuthoritativeLongTermData())
+
+        val result = estimator.estimateTripleRuntimes(
+            overview = overview,
+            sevenDaysStats = staleSevenDays,
+            batteryLevelPercent = 58f,
+            remainingEnergyWh = remWh,
+            totalCapacityWh = fullWh,
+            tempCelsius = 27f,
+            useSmoother = false
+        )
+
+        val onW = result.screenOnEstimate.benchmarkPowerWatts!!
+        val globalW = result.globalEstimate.benchmarkPowerWatts!!
+        val onRate = (onW / fullWh) * 100.0
+        val globalRate = (globalW / fullWh) * 100.0
+        val onRemHours = result.screenOnEstimate.remainingMs!! / 3_600_000.0
+        val onFullHours = result.screenOnEstimate.benchmarkFullMs!! / 3_600_000.0
+
+        assertEquals("亮屏基准功耗应回归 overview 0.80W，绝不被 01m 9.40W 绑架", 0.80, onW, 0.05)
+        assertEquals("亮屏基准速率应回归 ~2.6%/h，绝不出现 30.5%/h", 2.60, onRate, 0.2)
+        assertTrue("亮屏剩余续航应在 ~22.3h 附近（实测 ${onRemHours}h），绝不出现 01h54m", onRemHours in 21.0..23.5)
+        assertTrue("亮屏满电续航应在 ~38.5h 附近（实测 ${onFullHours}h），绝不出现 03h16m", onFullHours in 36.5..40.5)
+        assertEquals("全局基准速率应按 44.4%/55.6% 占空比融合接近 ~2.3%/h", 2.29, globalRate, 0.2)
+        assertTrue("全局基准功耗绝不退化为 9.40W", globalW < 1.0)
+    }
+
+    /**
+     * 回归测试：验证重装早期数据库已有 15 分钟亮屏历史（5.0W，已过 10 分钟门槛但未达 1 小时权威门槛），
+     * 当前实测亮屏 02h23m / 0.80W 时，15 分钟历史仅作为弱先验按权重温柔融合，绝不允许锁死覆盖成熟实测。
+     */
+    @Test
+    fun testEarlyShortHistory15Min_DoesNotOverrideMature2HourMeasuredOverview() {
+        val fullWh = 30.80f
+        val remWh = 17.86f
+        val sessionOnMs = (2 * 3600 + 23 * 60) * 1000L
+        val overview = PowerOverviewStats(
+            avgPowerWatts = 0.70f,
+            screenOnPowerWatts = 0.80f,
+            screenOffPowerWatts = 0.63f,
+            screenOnDurationMs = sessionOnMs,
+            screenOffDurationMs = 3 * 3600 * 1000L,
+            totalDurationMs = (5 * 3600 + 23 * 60) * 1000L
+        )
+        val earlyV2 = com.battery.analysis.domain.estimator.model.FullChargeRuntimeResult(
+            fullRuntimeMs = null,
+            fullEnergyWh = fullWh.toDouble(),
+            predictedPowerWatts = 5.0,
+            predictedScreenOnPowerWatts = 5.0,
+            predictedScreenOffPowerWatts = null,
+            screenOnFullRuntimeMs = (fullWh / 5.0 * 3_600_000.0).toLong(),
+            screenOffFullRuntimeMs = null,
+            modelVersion = com.battery.analysis.domain.estimator.model.RuntimeModelVersion.FULL_RUNTIME_V2_2,
+            confidenceLevel = com.battery.analysis.domain.estimator.model.RuntimeConfidenceLevel.LOW,
+            energySource = com.battery.analysis.domain.estimator.model.EnergySource.FCC_TIMES_NOMINAL_VOLTAGE,
+            effectiveHistoryMs = 900_000L,
+            usedRegimeModel = false,
+            effectiveDischargeDurationMs = 900_000L,
+            screenOnEffectiveMs = 900_000L,
+            dataSufficiency = com.battery.analysis.domain.estimator.model.DataSufficiencyLevel.INSUFFICIENT
+        )
+        val earlyStats = SevenDaysDischargeStats(
+            screenOnDischargeRatePercentPerHour = (5.0f / fullWh) * 100f,
+            screenOnDurationMs = 900_000L,
+            globalDurationMs = 900_000L,
+            v2Result = earlyV2
+        )
+
+        assertTrue("15 分钟亮屏历史可作为弱先验进入融合", earlyStats.hasUsableHistoryPrior(com.battery.analysis.util.BatteryEnergyCalculator.ROW_SCREEN_ON))
+        assertFalse(
+            "15 分钟亮屏历史远低于 1h 权威门槛且短于 02h23m 实测，绝不可判定为权威锚定",
+            earlyStats.isLongTermDimensionAuthoritative(com.battery.analysis.util.BatteryEnergyCalculator.ROW_SCREEN_ON, sessionOnMs)
+        )
+
+        val result = estimator.estimateTripleRuntimes(
+            overview = overview,
+            sevenDaysStats = earlyStats,
+            batteryLevelPercent = 58f,
+            remainingEnergyWh = remWh,
+            totalCapacityWh = fullWh,
+            tempCelsius = 27f,
+            useSmoother = false
+        )
+
+        val onW = result.screenOnEstimate.benchmarkPowerWatts!!
+        assertTrue("早期 15 分钟 5.0W 历史绝不可锁死基准为 5.0W（实测 ${onW}W）", onW < 2.2)
     }
 }
 

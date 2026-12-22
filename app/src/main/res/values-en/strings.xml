@@ -96,6 +96,7 @@
     <string name="power_uninstalled_app">Uninstalled app</string>
     <string name="power_uninstalled_app_with_uid">Uninstalled app (%s)</string>
     <string name="power_uninstalled_app_with_pkg">Uninstalled: %s</string>
+    <string name="power_system_ui_other_screen_on">System UI / Other Screen-On</string>
 
     <!-- Power Reset Dialog -->
     <string name="dialog_power_reset_title">Reset Power Statistics?</string>

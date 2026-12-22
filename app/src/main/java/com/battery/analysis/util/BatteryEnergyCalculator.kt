@@ -1016,21 +1016,32 @@ object BatteryEnergyCalculator {
                         }
                     }
 
-                    // 亮屏满电续航时长：优先采用 10 天大盘稳态工况满电续航，确保满电标杆坚若磐石；无大盘时平滑降级采用基准推算
-                    val effectiveFullOnMs = (v2Result?.screenOnFullRuntimeMs ?: remainingEstimate?.benchmarkFullMs ?: fullDurationMs)?.let { full ->
+                    // 亮屏满电续航时长：仅当 v2 历史大盘具备权威有效时长（>= 1h）时优先采纳，否则采用多时间尺度基准推算并对齐实际置信度
+                    val hasAuthoritativeV2On = v2Result?.screenOnFullRuntimeMs != null &&
+                        (v2Result.screenOnEffectiveMs == null || v2Result.screenOnEffectiveMs >= 3_600_000L)
+                    val effectiveFullOnMs = (if (hasAuthoritativeV2On) {
+                        v2Result?.screenOnFullRuntimeMs
+                    } else {
+                        remainingEstimate?.benchmarkFullMs ?: fullDurationMs ?: v2Result?.screenOnFullRuntimeMs
+                    })?.let { full ->
                         remainingEstimate?.remainingMs?.let { rem -> maxOf(full, rem) } ?: full
                     }
 
                     if (effectiveFullOnMs != null) {
                         val fullOnDurStr = formatDurationWithSeconds(effectiveFullOnMs)
-                        val confDesc = v2Result?.screenOnConfidenceLevel?.getDescription(context)
-                            ?: remainingEstimate?.let {
+                        val confDesc = if (hasAuthoritativeV2On && v2Result != null &&
+                            v2Result.screenOnConfidenceLevel != com.battery.analysis.domain.estimator.model.RuntimeConfidenceLevel.UNAVAILABLE
+                        ) {
+                            v2Result.screenOnConfidenceLevel.getDescription(context)
+                        } else {
+                            remainingEstimate?.let {
                                 getBoundedRemainingConfidence(
                                     rowType = ROW_SCREEN_ON,
                                     remainingEstimate = it,
-                                    accumulatedDurationMs = v2Result?.screenOnEffectiveMs ?: sevenDaysDurationMs
+                                    accumulatedDurationMs = sessionDurationMs ?: v2Result?.screenOnEffectiveMs ?: sevenDaysDurationMs
                                 ).getDescription(context)
                             } ?: ""
+                        }
                         val confSuffix = if (confDesc.isNotBlank()) " ($confDesc)" else ""
 
                         if (context != null) {
@@ -1215,21 +1226,32 @@ object BatteryEnergyCalculator {
                         }
                     }
 
-                    // 息屏满电待机时长：优先采用 10 天大盘稳态工况满电时长，确保满电标杆坚若磐石；无大盘时平滑降级采用基准推算
-                    val effectiveFullOffMs = (v2Result?.screenOffFullRuntimeMs ?: remainingEstimate?.benchmarkFullMs ?: fullDurationMs)?.let { full ->
+                    // 息屏满电待机时长：仅当 v2 历史大盘具备权威有效时长（>= 2h）时优先采纳，否则采用多时间尺度基准推算并对齐实际置信度
+                    val hasAuthoritativeV2Off = v2Result?.screenOffFullRuntimeMs != null &&
+                        (v2Result.screenOffEffectiveMs == null || v2Result.screenOffEffectiveMs >= 7_200_000L)
+                    val effectiveFullOffMs = (if (hasAuthoritativeV2Off) {
+                        v2Result?.screenOffFullRuntimeMs
+                    } else {
+                        remainingEstimate?.benchmarkFullMs ?: fullDurationMs ?: v2Result?.screenOffFullRuntimeMs
+                    })?.let { full ->
                         remainingEstimate?.remainingMs?.let { rem -> maxOf(full, rem) } ?: full
                     }
 
                     if (effectiveFullOffMs != null) {
                         val fullOffDurStr = formatDurationWithSeconds(effectiveFullOffMs)
-                        val confDesc = v2Result?.screenOffConfidenceLevel?.getDescription(context)
-                            ?: remainingEstimate?.let {
+                        val confDesc = if (hasAuthoritativeV2Off && v2Result != null &&
+                            v2Result.screenOffConfidenceLevel != com.battery.analysis.domain.estimator.model.RuntimeConfidenceLevel.UNAVAILABLE
+                        ) {
+                            v2Result.screenOffConfidenceLevel.getDescription(context)
+                        } else {
+                            remainingEstimate?.let {
                                 getBoundedRemainingConfidence(
                                     rowType = ROW_SCREEN_OFF,
                                     remainingEstimate = it,
-                                    accumulatedDurationMs = v2Result?.screenOffEffectiveMs ?: sevenDaysDurationMs
+                                    accumulatedDurationMs = sessionDurationMs ?: v2Result?.screenOffEffectiveMs ?: sevenDaysDurationMs
                                 ).getDescription(context)
                             } ?: ""
+                        }
                         val confSuffix = if (confDesc.isNotBlank()) " ($confDesc)" else ""
 
                         if (context != null) {
@@ -1411,21 +1433,32 @@ object BatteryEnergyCalculator {
                         }
                     }
 
-                    // 全局满电综合续航时长：优先采用 10 天大盘稳态工况满电时长，确保满电标杆坚若磐石；无大盘时平滑降级采用基准推算
-                    val effectiveFullGlobalMs = (v2Result?.fullRuntimeMs ?: remainingEstimate?.benchmarkFullMs ?: fullDurationMs)?.let { full ->
+                    // 全局满电综合续航时长：仅当 v2 历史大盘具备权威有效时长（>= 4h）时优先采纳，否则采用多时间尺度基准推算并对齐实际置信度
+                    val hasAuthoritativeV2Global = v2Result?.fullRuntimeMs != null &&
+                        (v2Result.effectiveDischargeDurationMs <= 0L || v2Result.effectiveDischargeDurationMs >= 14_400_000L)
+                    val effectiveFullGlobalMs = (if (hasAuthoritativeV2Global) {
+                        v2Result?.fullRuntimeMs
+                    } else {
+                        remainingEstimate?.benchmarkFullMs ?: fullDurationMs ?: v2Result?.fullRuntimeMs
+                    })?.let { full ->
                         remainingEstimate?.remainingMs?.let { rem -> maxOf(full, rem) } ?: full
                     }
 
                     if (effectiveFullGlobalMs != null) {
                         val fullGlobalDurStr = formatDurationWithSeconds(effectiveFullGlobalMs)
-                        val confDesc = v2Result?.confidenceLevel?.getDescription(context)
-                            ?: remainingEstimate?.let {
+                        val confDesc = if (hasAuthoritativeV2Global && v2Result != null &&
+                            v2Result.confidenceLevel != com.battery.analysis.domain.estimator.model.RuntimeConfidenceLevel.UNAVAILABLE
+                        ) {
+                            v2Result.confidenceLevel.getDescription(context)
+                        } else {
+                            remainingEstimate?.let {
                                 getBoundedRemainingConfidence(
                                     rowType = ROW_GLOBAL,
                                     remainingEstimate = it,
-                                    accumulatedDurationMs = v2Result?.effectiveDischargeDurationMs ?: sevenDaysDurationMs
+                                    accumulatedDurationMs = sessionDurationMs ?: v2Result?.effectiveDischargeDurationMs ?: sevenDaysDurationMs
                                 ).getDescription(context)
                             } ?: ""
+                        }
                         val confSuffix = if (confDesc.isNotBlank()) " ($confDesc)" else ""
 
                         if (context != null) {

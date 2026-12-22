@@ -605,9 +605,15 @@ class PowerEstimator(
                         val targetWm = (baseWm * 0.90).coerceAtLeast(minMediumBase).coerceAtMost(0.75)
                         val remainingForFL = (1.0 - targetWm).coerceAtLeast(0.0)
                         val rawWfShift = baseWf + 0.10 * (mult - 1.0)
-                        val targetWf = if (hasLong) rawWfShift.coerceIn(0.10, maxFastLimit).coerceAtMost(remainingForFL) else remainingForFL
+                        val targetWf = if (hasLong) {
+                            rawWfShift.coerceIn(0.10, maxFastLimit).coerceAtMost(remainingForFL)
+                        } else {
+                            // 无长期历史时同样严守 Fast 权重上限，保障成熟 Medium 稳态压舱权重不被瞬态突变击穿
+                            rawWfShift.coerceIn(0.10, maxFastLimit)
+                        }
+                        val finalWm = if (hasLong) targetWm else (1.0 - targetWf).coerceAtLeast(minMediumBase)
                         val targetWl = if (hasLong) (remainingForFL - targetWf).coerceAtLeast(0.0) else 0.0
-                        Triple(targetWf, targetWm, targetWl)
+                        Triple(targetWf, finalWm, targetWl)
                     } else {
                         val wfPrime = baseWf + gamma * (1.0 - baseWf)
                         val wmPrime = if (hasMedium) (1.0 - gamma) * baseWm else 0.0

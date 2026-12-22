@@ -1223,8 +1223,8 @@ class AppPowerUsageAdapter : RecyclerView.Adapter<RecyclerView.ViewHolder>() {
             cachedRemainingEnergyWh
         }
         // 3. 绑定右侧预测基准速率与剩余/满电续航区
-        // 实时模式下仅当 10 天权威历史统计已就绪时才接入全局时序平滑器，彻底杜绝无长期大样本时的短时退化推算污染平滑记忆
-        val shouldUseSmoother = !showSnapshotBanner && cachedSevenDaysStats != null
+        // 实时模式下仅当 10 天权威历史统计确实包含有效长期数据时才接入全局时序平滑器，彻底杜绝空统计对象误激活平滑器锁死冷启动退化低值
+        val shouldUseSmoother = !showSnapshotBanner && (cachedSevenDaysStats?.hasAuthoritativeLongTermData() == true)
         val result = PowerDischargeMetricsViewBinder.bindDischargeSpeed(
             binding = holder.binding,
             overview = cachedOverviewStats,
@@ -1618,7 +1618,11 @@ class AppPowerUsageAdapter : RecyclerView.Adapter<RecyclerView.ViewHolder>() {
                 viewStatusDot.setBackgroundResource(R.drawable.bg_dot_blue)
             }
 
-            tvAppName.text = item.appName
+            tvAppName.text = if (AppPowerUsageItem.isSystemUiStandbyPackage(item.packageName)) {
+                holder.itemView.context.getString(R.string.power_system_ui_other_screen_on)
+            } else {
+                item.appName
+            }
             val pwrStr = if (showBackgroundStats) {
                 item.getFormattedCombinedAvgWatts()
             } else {

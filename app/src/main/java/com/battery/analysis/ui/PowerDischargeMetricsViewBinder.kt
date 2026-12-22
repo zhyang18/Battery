@@ -18,6 +18,7 @@ import com.battery.analysis.R
 import com.battery.analysis.databinding.ItemPowerDischargeSpeedBinding
 import com.battery.analysis.databinding.ItemPowerSleepAwakeMetricsBinding
 import com.battery.analysis.domain.estimator.RollingDischargeBuffer
+import com.battery.analysis.domain.estimator.RuntimeEstimator
 import com.battery.analysis.manager.PowerOverviewStats
 import com.battery.analysis.manager.PowerUsageManager
 import com.battery.analysis.model.PowerDischargePoint
@@ -221,17 +222,35 @@ object PowerDischargeMetricsViewBinder {
             tvScreenOffRemaining.setUnitText(formatRemainingDurationOnly(remOffMs))
             tvGlobalRemaining.setUnitText(formatRemainingDurationOnly(remGlobalMs))
 
-            // 满电续航稳态标杆：优先采用 10 天大盘典型工况稳态满电续航，确保满电耐力标杆坚若磐石，
-            // 绝不随应用切换或即时使用行为频繁变动（恢复旧版本极度稳定的满电体验）；大盘数据未就绪时降级采用基准推算
-            val fullOnMs: Long? = sevenDaysStats?.v2Result?.screenOnFullRuntimeMs
-                ?: tripleResult.screenOnEstimate.benchmarkFullMs
-                ?: onBenchmarkRate?.takeIf { it > 0f }?.let { ((100.0 / it.toDouble()) * 3600.0 * 1000.0).roundToLong() }
-            val fullOffMs: Long? = sevenDaysStats?.v2Result?.screenOffFullRuntimeMs
-                ?: tripleResult.screenOffEstimate.benchmarkFullMs
-                ?: offBenchmarkRate?.takeIf { it > 0f }?.let { ((100.0 / it.toDouble()) * 3600.0 * 1000.0).roundToLong() }
-            val fullGlobalMs: Long? = sevenDaysStats?.v2Result?.fullRuntimeMs
-                ?: tripleResult.globalEstimate.benchmarkFullMs
-                ?: globalBenchmarkRate?.takeIf { it > 0f }?.let { ((100.0 / it.toDouble()) * 3600.0 * 1000.0).roundToLong() }
+            // 满电续航稳态标杆：仅当 10 天大盘对应维度达到权威大样本标准时优先采用大盘满电续航，
+            // 绝不允许残缺短历史（如 01m）或尚未成熟的少量历史覆写当前稳态预测标杆
+            val fullOnMs: Long? = (if (sevenDaysStats?.isLongTermDimensionAuthoritative(
+                    BatteryEnergyCalculator.ROW_SCREEN_ON,
+                    overview?.screenOnDurationMs ?: 0L
+                ) == true
+            ) {
+                sevenDaysStats.v2Result?.screenOnFullRuntimeMs ?: tripleResult.screenOnEstimate.benchmarkFullMs
+            } else {
+                tripleResult.screenOnEstimate.benchmarkFullMs
+            }) ?: onBenchmarkRate?.takeIf { it > 0f }?.let { ((100.0 / it.toDouble()) * 3600.0 * 1000.0).roundToLong() }
+            val fullOffMs: Long? = (if (sevenDaysStats?.isLongTermDimensionAuthoritative(
+                    BatteryEnergyCalculator.ROW_SCREEN_OFF,
+                    overview?.screenOffDurationMs ?: 0L
+                ) == true
+            ) {
+                sevenDaysStats.v2Result?.screenOffFullRuntimeMs ?: tripleResult.screenOffEstimate.benchmarkFullMs
+            } else {
+                tripleResult.screenOffEstimate.benchmarkFullMs
+            }) ?: offBenchmarkRate?.takeIf { it > 0f }?.let { ((100.0 / it.toDouble()) * 3600.0 * 1000.0).roundToLong() }
+            val fullGlobalMs: Long? = (if (sevenDaysStats?.isLongTermDimensionAuthoritative(
+                    BatteryEnergyCalculator.ROW_GLOBAL,
+                    overview?.totalDurationMs ?: 0L
+                ) == true
+            ) {
+                sevenDaysStats.v2Result?.fullRuntimeMs ?: tripleResult.globalEstimate.benchmarkFullMs
+            } else {
+                tripleResult.globalEstimate.benchmarkFullMs
+            }) ?: globalBenchmarkRate?.takeIf { it > 0f }?.let { ((100.0 / it.toDouble()) * 3600.0 * 1000.0).roundToLong() }
 
             tvScreenOnRemainingLabel.setUnitText(formatRemainingDurationOnly(fullOnMs))
             tvScreenOffRemainingLabel.setUnitText(formatRemainingDurationOnly(fullOffMs))
@@ -612,12 +631,21 @@ object PowerDischargeMetricsViewBinder {
             tvScreenOffRemaining.setUnitText(formatRemainingDurationOnly(remOffMs))
             tvGlobalRemaining.setUnitText(formatRemainingDurationOnly(remGlobalMs))
 
-            val fullOnMs = sevenDaysStats?.v2Result?.screenOnFullRuntimeMs
-                ?: tripleResult.screenOnEstimate.benchmarkFullMs
-            val fullOffMs = sevenDaysStats?.v2Result?.screenOffFullRuntimeMs
-                ?: tripleResult.screenOffEstimate.benchmarkFullMs
-            val fullGlobalMs = sevenDaysStats?.v2Result?.fullRuntimeMs
-                ?: tripleResult.globalEstimate.benchmarkFullMs
+            val fullOnMs = if (sevenDaysStats?.isLongTermDimensionAuthoritative(BatteryEnergyCalculator.ROW_SCREEN_ON) == true) {
+                sevenDaysStats.v2Result?.screenOnFullRuntimeMs ?: tripleResult.screenOnEstimate.benchmarkFullMs
+            } else {
+                tripleResult.screenOnEstimate.benchmarkFullMs
+            }
+            val fullOffMs = if (sevenDaysStats?.isLongTermDimensionAuthoritative(BatteryEnergyCalculator.ROW_SCREEN_OFF) == true) {
+                sevenDaysStats.v2Result?.screenOffFullRuntimeMs ?: tripleResult.screenOffEstimate.benchmarkFullMs
+            } else {
+                tripleResult.screenOffEstimate.benchmarkFullMs
+            }
+            val fullGlobalMs = if (sevenDaysStats?.isLongTermDimensionAuthoritative(BatteryEnergyCalculator.ROW_GLOBAL) == true) {
+                sevenDaysStats.v2Result?.fullRuntimeMs ?: tripleResult.globalEstimate.benchmarkFullMs
+            } else {
+                tripleResult.globalEstimate.benchmarkFullMs
+            }
 
             updateRuntimeProgressBar(progressScreenOnRemaining, remOnMs, fullOnMs, animate = false)
             updateRuntimeProgressBar(progressScreenOffRemaining, remOffMs, fullOffMs, animate = false)
@@ -994,39 +1022,42 @@ object PowerDischargeMetricsViewBinder {
         return when (rowType) {
             BatteryEnergyCalculator.ROW_SCREEN_ON -> {
                 val win = rollingBuffer?.extractRollingScreenOnWindow(7200_000L)
-                val w = win?.avgPowerWatts?.takeIf { it > 0f } ?: overview?.screenOnPowerWatts?.takeIf { it > 0f } ?: 0f
-                val dur = win?.effectiveDurationMs?.takeIf { it > 0L } ?: (overview?.screenOnDurationMs ?: 0L)
+                val useRolling = RuntimeEstimator.shouldPreferRollingScreenOn(win, overview)
+                val w = if (useRolling) win!!.avgPowerWatts else overview?.screenOnPowerWatts?.takeIf { it > 0f } ?: win?.avgPowerWatts ?: 0f
+                val dur = if (useRolling) win!!.effectiveDurationMs else overview?.screenOnDurationMs?.takeIf { it > 0L } ?: win?.effectiveDurationMs ?: 0L
                 val powerRate = calculateDischargeRatePercentPerHour(w, totalCapacityWh, dur)
                 val sessionPercentRate = if (overview != null && overview.screenOnPercent > 0f && overview.screenOnDurationMs > 0L) {
                     val hrs = overview.screenOnDurationMs / 3600000.0f
                     if (hrs > 0.05f) overview.screenOnPercent / hrs else null
                 } else null
-                powerRate ?: win?.dischargeRatePercentPerHour ?: sessionPercentRate
+                powerRate ?: (if (useRolling) win?.dischargeRatePercentPerHour else null) ?: sessionPercentRate ?: win?.dischargeRatePercentPerHour
             }
             BatteryEnergyCalculator.ROW_SCREEN_OFF -> {
                 // 升级为 12 小时（43200_000L）大跨度切片，完整覆盖一整夜深度睡眠底噪与半天长待机周期
                 val win = rollingBuffer?.extractRollingScreenOffWindow(43200_000L, baselineSleepWatts = offLowW)
-                val w = win?.avgPowerWatts?.takeIf { it > 0f } ?: overview?.screenOffPowerWatts?.takeIf { it > 0f } ?: 0f
-                val dur = win?.effectiveDurationMs?.takeIf { it > 0L } ?: (overview?.screenOffDurationMs ?: 0L)
+                val useRolling = RuntimeEstimator.shouldPreferRollingScreenOff(win, overview)
+                val w = if (useRolling) win!!.avgPowerWatts else overview?.screenOffPowerWatts?.takeIf { it > 0f } ?: win?.avgPowerWatts ?: 0f
+                val dur = if (useRolling) win!!.effectiveDurationMs else overview?.screenOffDurationMs?.takeIf { it > 0L } ?: win?.effectiveDurationMs ?: 0L
                 val powerRate = calculateDischargeRatePercentPerHour(w, totalCapacityWh, dur)
                 val sessionPercentRate = if (overview != null && overview.screenOffPercent > 0f && overview.screenOffDurationMs > 0L) {
                     val hrs = overview.screenOffDurationMs / 3600000.0f
                     if (hrs > 0.05f) overview.screenOffPercent / hrs else null
                 } else null
-                powerRate ?: win?.dischargeRatePercentPerHour ?: sessionPercentRate
+                powerRate ?: (if (useRolling) win?.dischargeRatePercentPerHour else null) ?: sessionPercentRate ?: win?.dischargeRatePercentPerHour
             }
             BatteryEnergyCalculator.ROW_GLOBAL -> {
                 // 升级为 24 小时（86400_000L）宏观昼夜闭环切片，彻底消除早晚相位偏态
                 val win = rollingBuffer?.extractRollingGlobalWindow(86400_000L, baselineSleepWatts = offLowW)
-                val w = win?.avgPowerWatts?.takeIf { it > 0f } ?: overview?.avgPowerWatts?.takeIf { it > 0f } ?: 0f
-                val dur = win?.effectiveDurationMs?.takeIf { it > 0L } ?: (overview?.totalDurationMs ?: 0L)
+                val useRolling = RuntimeEstimator.shouldPreferRollingGlobal(win, overview)
+                val w = if (useRolling) win!!.avgPowerWatts else overview?.avgPowerWatts?.takeIf { it > 0f } ?: win?.avgPowerWatts ?: 0f
+                val dur = if (useRolling) win!!.effectiveDurationMs else overview?.totalDurationMs?.takeIf { it > 0L } ?: win?.effectiveDurationMs ?: 0L
                 val powerRate = calculateDischargeRatePercentPerHour(w, totalCapacityWh, dur)
                 val sessionPercentRate = if (overview != null && overview.totalDurationMs > 0L) {
                     val totalPct = overview.screenOnPercent + overview.screenOffPercent
                     val hrs = overview.totalDurationMs / 3600000.0f
                     if (totalPct > 0f && hrs > 0.05f) totalPct / hrs else null
                 } else null
-                powerRate ?: win?.dischargeRatePercentPerHour ?: sessionPercentRate
+                powerRate ?: (if (useRolling) win?.dischargeRatePercentPerHour else null) ?: sessionPercentRate ?: win?.dischargeRatePercentPerHour
             }
             else -> null
         }

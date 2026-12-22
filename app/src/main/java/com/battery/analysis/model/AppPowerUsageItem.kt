@@ -157,7 +157,7 @@ data class AppPowerUsageItem(
         /** 标识未解析出包名的已卸载应用的虚拟包名前缀 */
         const val PACKAGE_UNINSTALLED_PREFIX = "uninstalled_uid_"
 
-        /** 标识亮屏状态下系统桌面、锁屏或未识别前台交互界面的系统级功耗归集条目包名 */
+        /** 标识亮屏状态下系统界面、锁屏或未匹配具体前台应用的系统级功耗归集条目包名 */
         const val PACKAGE_SYSTEM_UI_STANDBY = "system:launcher_or_ui"
 
         /**
@@ -174,10 +174,10 @@ data class AppPowerUsageItem(
         }
 
         /**
-         * 判断给定包名是否为系统界面/桌面待机系统级条目。
+         * 判断给定包名是否为系统界面 / 其他亮屏系统级条目。
          *
          * @param packageName 待检查的应用程序包名
-         * @return 若属于系统界面/桌面待机条目返回 true，否则返回 false
+         * @return 若属于系统界面 / 其他亮屏条目返回 true，否则返回 false
          */
         fun isSystemUiStandbyPackage(packageName: String?): Boolean {
             if (packageName.isNullOrBlank()) return false

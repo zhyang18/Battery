@@ -131,7 +131,11 @@ class AppUsageDetailBottomSheetDialog(
             ivIcon.setImageResource(R.drawable.ic_default_app)
         }
 
-        tvName.text = item.appName
+        tvName.text = if (AppPowerUsageItem.isSystemUiStandbyPackage(item.packageName)) {
+            context.getString(R.string.power_system_ui_other_screen_on)
+        } else {
+            item.appName
+        }
         val uid = getAppUid(item.packageName)
         val uidStr = if (uid > 0) " (UID: $uid)" else ""
         tvPackage.text = "${item.packageName}$uidStr"

@@ -21,6 +21,12 @@ object SevenDaysDischargeCalculator {
     private const val TEN_DAYS_MS = 10L * 24L * 3600L * 1000L
 
     /**
+     * 历史统计维度产生有效加权放电速率所需的最小累积物理时长门槛（10 分钟 = 600,000 ms）。
+     * 与 [com.battery.analysis.domain.estimator.FullChargeRuntimeEstimator] 严格对齐，杜绝 1 分钟残缺历史污染长期基准。
+     */
+    const val MIN_VALID_HISTORY_DURATION_MS = 10L * 60L * 1000L
+
+    /**
      * 单个维度（亮屏、息屏或全局）的时长与消耗能量累加器。
      * 维护目标物理时长（默认 10 天 = 240 小时），并在超出时执行精确的物理等比裁剪。
      *
@@ -200,10 +206,22 @@ object SevenDaysDischargeCalculator {
             }
         }
 
-        // 3. 计算累积 10 天加权平均放电速率（%/h）与充满电可用理论时长（毫秒）
-        val screenOnRate = computeRate(onAcc.accumulatedEnergyWh, onAcc.accumulatedDurationMs, totalCapacityWh)
-        val screenOffRate = computeRate(offAcc.accumulatedEnergyWh, offAcc.accumulatedDurationMs, totalCapacityWh)
-        val globalRate = computeRate(globalAcc.accumulatedEnergyWh, globalAcc.accumulatedDurationMs, totalCapacityWh)
+        // 3. 计算累积 10 天加权平均放电速率（%/h）与充满电可用理论时长（毫秒），不足 10 分钟的残缺历史严禁产出长期速率
+        val screenOnRate = if (onAcc.accumulatedDurationMs >= MIN_VALID_HISTORY_DURATION_MS) {
+            computeRate(onAcc.accumulatedEnergyWh, onAcc.accumulatedDurationMs, totalCapacityWh)
+        } else {
+            null
+        }
+        val screenOffRate = if (offAcc.accumulatedDurationMs >= MIN_VALID_HISTORY_DURATION_MS) {
+            computeRate(offAcc.accumulatedEnergyWh, offAcc.accumulatedDurationMs, totalCapacityWh)
+        } else {
+            null
+        }
+        val globalRate = if (globalAcc.accumulatedDurationMs >= MIN_VALID_HISTORY_DURATION_MS) {
+            computeRate(globalAcc.accumulatedEnergyWh, globalAcc.accumulatedDurationMs, totalCapacityWh)
+        } else {
+            null
+        }
 
         // 模式1：充满电理论可用时长（基于累积 10 天各维度加权平均功耗）
         val fullOnDuration = computeFullDurationMs(screenOnRate)

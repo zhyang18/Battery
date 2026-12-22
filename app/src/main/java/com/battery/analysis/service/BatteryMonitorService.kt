@@ -380,6 +380,7 @@ class BatteryMonitorService : Service() {
                     cachedIsInteractive = false
                     KeepAliveAccessibilityService.notifyScreenOff()
                     lastKnownForegroundPackage = null
+                    lastForegroundQueryTime = 0L
 
                     // 同步检测当前是否存在活跃的外接/车联虚拟显示屏（含 HiCar / CarLife 私有虚拟屏探测）
                     var isExternalActive = com.battery.analysis.util.DisplaySessionDetector.isExternalDisplayActive(appContext)
@@ -1148,6 +1149,9 @@ class BatteryMonitorService : Service() {
     /** 前台包名短效内存缓存有效时长（毫秒），设为 2 秒，兼顾采样周期及时响应与避免高频 Binder IPC */
     private val FOREGROUND_CACHE_EXPIRE_MS = 2_000L
 
+    /** 前台包名空态短缓存有效时长（毫秒），设为 500ms（低于 1 秒采样周期），避免瞬态未命中锁定连续空采样 */
+    private val NULL_FOREGROUND_CACHE_EXPIRE_MS = 500L
+
     /**
      * 综合获取当前多显示屏（手机物理主屏 Display 0 + 车联/外接虚拟副屏 Display > 0）的实时前景应用包名。
      *
@@ -1223,51 +1227,126 @@ class BatteryMonitorService : Service() {
      *
      * @return 当前置顶前台应用包名，若无法获取真实数据则返回 null
      */
+    /**
+     * 检查设备当前是否处于系统锁屏（Keyguard）锁定状态。
+     *
+     * @return 若处于锁屏锁定状态返回 true，否则或异常时返回 false
+     */
+    private fun isDeviceKeyguardLocked(): Boolean {
+        return try {
+            val km = getSystemService(Context.KEYGUARD_SERVICE) as? android.app.KeyguardManager
+            km?.isKeyguardLocked == true
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    /**
+     * 判断给定包名是否为锁屏状态下合法允许交互的前台界面（如通话界面、相机）。
+     *
+     * @param pkg 待检查的应用包名
+     * @return 若属于锁屏合法交互应用返回 true，否则返回 false
+     */
+    private fun isLockscreenInteractivePackage(pkg: String?): Boolean {
+        if (pkg.isNullOrBlank()) return false
+        val lower = pkg.lowercase()
+        return lower.contains(".incallui") ||
+            lower.contains("incallui") ||
+            lower.contains(".dialer") ||
+            lower.contains("camera")
+    }
+
     private fun getForegroundPackageName(): String? {
+        val isAccessibilityConnected = KeepAliveAccessibilityService.isServiceConnected()
+
+        // 0.0 锁屏守卫：亮屏停留在锁屏界面时，仅放行来电/相机等合法锁屏交互界面，其余场景如实返回 null 归入系统界面/其他亮屏
+        if (isDeviceKeyguardLocked()) {
+            val a11yPkg = if (isAccessibilityConnected) KeepAliveAccessibilityService.getActiveWindowPackage() else null
+            if (isLockscreenInteractivePackage(a11yPkg)) {
+                lastKnownForegroundPackage = a11yPkg
+                lastForegroundQueryTime = System.currentTimeMillis()
+                return a11yPkg
+            }
+            lastKnownForegroundPackage = null
+            lastForegroundQueryTime = 0L
+            return null
+        }
+
+        // 0.1 大面积 SystemUI 覆层守卫（展开的通知栏/控制中心等）：放在宿主前台判定之前，避免宿主 Activity 未 onStop 时穿透误判
+        if (isAccessibilityConnected && KeepAliveAccessibilityService.isSystemUiOverlayActive()) {
+            lastKnownForegroundPackage = null
+            lastForegroundQueryTime = 0L
+            return null
+        }
+
         // 0. 宿主应用在前台：极速短路返回，彻底消除前台静止不动时的所有 Binder IPC
         if (isHostAppForeground) {
             lastKnownForegroundPackage = packageName
             return packageName
         } else if (lastKnownForegroundPackage == packageName) {
-            // 用户已切离宿主本应用，立即清除缓存的本应用包名，严禁切回桌面或锁屏后继续被采样判定为本 App
+            // 用户已切离宿主本应用，立即清除缓存的本应用包名与查询时间戳，严禁切回桌面或锁屏后继续命中旧缓存
             lastKnownForegroundPackage = null
+            lastForegroundQueryTime = 0L
         }
 
-        // 1. 无障碍服务活动窗口动态探测：
-        // 实时探测当前系统活动窗口：若当前活动窗口明确是负一屏，持续认定为负一屏，保证静止阅读看卡片期间 100% 稳定采样！
-        val activeWindowPkg = KeepAliveAccessibilityService.getActiveWindowPackage()
+        // 1. 无障碍与 Shizuku 协同仲裁架构：
+        // - 当无障碍明确识别出负一屏，或明确识别出非桌面的普通三方应用时，0 开销直接采纳；
+        // - 当无障碍返回“系统桌面 Launcher”时，由于荣耀/华为等 OEM 负一屏挂载在桌面 ActivityRecord 下，
+        //   若此时 Shizuku 特权可用，绝不盲信无障碍的桌面结果短路返回，也绝不用无障碍桌面结果抹杀 Shizuku 探到的负一屏状态，
+        //   而是交由 Shizuku（基于 WindowManager mCurrentFocus 物理输入焦点）裁决当前究竟是桌面还是负一屏！
+        val isShizukuReady = ShizukuForegroundAppDetector.isAvailable()
+        val activeWindowPkg = if (isAccessibilityConnected) KeepAliveAccessibilityService.getActiveWindowPackage() else null
         if (activeWindowPkg != null) {
             if (KeepAliveAccessibilityService.isAssistantScreenPackage(activeWindowPkg)) {
                 lastKnownForegroundPackage = activeWindowPkg
                 lastForegroundQueryTime = System.currentTimeMillis()
                 return activeWindowPkg
-            } else if (KeepAliveAccessibilityService.isAssistantScreenPackage(lastKnownForegroundPackage)) {
-                // 用户此前在负一屏，但当前活动窗口已经变回桌面或其他 App，立即解除负一屏前台状态！
-                lastKnownForegroundPackage = null
+            }
+            val isAmbiguousLauncher = com.battery.analysis.util.AssistantScreenHelper.isHomeLauncherPackage(activeWindowPkg)
+            if (KeepAliveAccessibilityService.isAssistantScreenPackage(lastKnownForegroundPackage)) {
+                if (!isShizukuReady || !isAmbiguousLauncher) {
+                    // 仅当切入非桌面普通 App，或未开启 Shizuku（纯无障碍模式）下确认回到桌面时，立即解除负一屏状态
+                    lastKnownForegroundPackage = null
+                    lastForegroundQueryTime = 0L
+                }
+            }
+            if (!isAmbiguousLauncher || !isShizukuReady) {
+                lastKnownForegroundPackage = activeWindowPkg
+                lastForegroundQueryTime = System.currentTimeMillis()
+                return activeWindowPkg
             }
         }
 
-        // 2. 无障碍服务事件驱动：仅在事件处于有效时效窗口内时优先采纳（纯内存读取，0 Binder IPC，0 轮询）
-        val accessibilityPkg = KeepAliveAccessibilityService.getValidForegroundPackage(3000L)
+        // 2. 无障碍服务事件驱动：对非桌面普通应用或负一屏直接采纳；若为桌面且 Shizuku 可用则继续走 Shizuku 焦点终审
+        val accessibilityPkg = if (isAccessibilityConnected) KeepAliveAccessibilityService.getValidForegroundPackage(3000L) else null
         if (!accessibilityPkg.isNullOrEmpty()) {
-            lastKnownForegroundPackage = accessibilityPkg
-            return accessibilityPkg
+            val isLauncherFromA11y = com.battery.analysis.util.AssistantScreenHelper.isHomeLauncherPackage(accessibilityPkg)
+            if (!isLauncherFromA11y || !isShizukuReady) {
+                lastKnownForegroundPackage = accessibilityPkg
+                return accessibilityPkg
+            }
         }
 
-        // 关键自愈：若此前记录的前台包名为负一屏，但当前无障碍服务已未检测到任何负一屏活跃事件且当前活动窗口不在负一屏，
-        // 明确表明用户已离开负一屏回到桌面或退出，必须立即清空负一屏历史缓存，
-        // 绝不允许继续沿用负一屏旧记录，彻底根除桌面停留时间被无限记入负一屏的恶性缺陷
-        if (lastKnownForegroundPackage != null && KeepAliveAccessibilityService.isAssistantScreenPackage(lastKnownForegroundPackage)) {
+        // 关键自愈：仅在纯无障碍模式（!isShizukuReady）且无障碍已连接但既无负一屏在屏窗口又无有效事件时清空旧负一屏缓存
+        if (isAccessibilityConnected &&
+            !isShizukuReady &&
+            lastKnownForegroundPackage != null &&
+            KeepAliveAccessibilityService.isAssistantScreenPackage(lastKnownForegroundPackage)
+        ) {
             lastKnownForegroundPackage = null
         }
 
         val now = System.currentTimeMillis()
-        if (now - lastForegroundQueryTime < FOREGROUND_CACHE_EXPIRE_MS) {
+        val cacheExpireMs = if (lastKnownForegroundPackage != null) {
+            FOREGROUND_CACHE_EXPIRE_MS
+        } else {
+            NULL_FOREGROUND_CACHE_EXPIRE_MS
+        }
+        if (now - lastForegroundQueryTime < cacheExpireMs) {
             if (lastKnownForegroundPackage != null && lastKnownForegroundPackage != packageName) {
                 return lastKnownForegroundPackage
             } else if (lastKnownForegroundPackage == null) {
-                // 在 2 秒短缓存窗口内保持已知空态（如处于桌面启动器或未探知状态），
-                // 彻底杜绝在桌面停留期间每秒重复触发 UsageStatsManager.queryEvents 30 秒大窗口跨进程遍历
+                // 在 500ms 短空态缓存窗口内保持已知空态，避免同周期内重复跨进程查询同时杜绝锁定连续 2 秒空采样
                 return null
             }
         }
@@ -1303,6 +1382,16 @@ class BatteryMonitorService : Service() {
                             latestResumedPkg = pkg
                             latestResumedTs = event.timeStamp
                         }
+                    } else if (event.eventType == UsageEvents.Event.USER_INTERACTION) {
+                        // 纯 API 模式兼容：部分 OEM 负一屏挂载于桌面 Activity，切入或切回桌面时仅派发 USER_INTERACTION
+                        val isAssistantInteraction = com.battery.analysis.util.AssistantScreenHelper.isAssistantScreenPackage(pkg)
+                        val isReturningToHome = latestResumedPkg != null &&
+                            com.battery.analysis.util.AssistantScreenHelper.isAssistantScreenPackage(latestResumedPkg) &&
+                            com.battery.analysis.util.AssistantScreenHelper.isHomeLauncherPackage(pkg)
+                        if ((isAssistantInteraction || isReturningToHome) && event.timeStamp >= latestResumedTs) {
+                            latestResumedPkg = pkg
+                            latestResumedTs = event.timeStamp
+                        }
                     }
                 }
 
@@ -1319,9 +1408,14 @@ class BatteryMonitorService : Service() {
         } catch (_: Throwable) {
         }
 
-        // 4. 亮屏持续运行状态保持：若本周期内无新切换事件，持续沿用上一已知有效前台应用；无法获取真实数据时如实返回 null
+        // 4. 亮屏持续运行状态保持：若本周期内无新切换事件，优先沿用上一已知有效前台应用，其次采纳实时在屏无障碍窗口；无法获取真实数据时如实返回 null
         if (lastKnownForegroundPackage != null && lastKnownForegroundPackage != packageName) {
             return lastKnownForegroundPackage
+        }
+        if (!activeWindowPkg.isNullOrEmpty() && !KeepAliveAccessibilityService.isIgnoredSystemComponent(activeWindowPkg)) {
+            lastKnownForegroundPackage = activeWindowPkg
+            lastForegroundQueryTime = now
+            return activeWindowPkg
         }
         return null
     }

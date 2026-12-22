@@ -124,6 +124,9 @@ class PowerUsageManager private constructor(private val context: Context) {
         /** 自动触发放电 Checkpoint 检查点的电量下降百分比阈值（默认 5%） */
         const val CHECKPOINT_LEVEL_DROP_THRESHOLD = 5
 
+        /** 无重叠区间时允许将切片归属至已追踪应用的边界抖动容差（单位：毫秒） */
+        private const val UNCOVERED_SLICE_INTERVAL_GRACE_MS = 2_000L
+
         @Volatile
         private var instance: PowerUsageManager? = null
 
@@ -1534,11 +1537,215 @@ class PowerUsageManager private constructor(private val context: Context) {
         ): List<AppActivityInterval> {
             if (newEndTime <= cachedEnd || apps.isEmpty()) return apps
             val last = apps.last()
-            return if (last.endTs >= cachedEnd - 1000L) {
-                apps.dropLast(1) + AppActivityInterval(last.packageName, last.startTs, newEndTime)
+            return if (last.endTs >= cachedEnd - 3000L) {
+                apps.dropLast(1) + AppActivityInterval(
+                    packageName = last.packageName,
+                    startTs = last.startTs,
+                    endTs = newEndTime,
+                    isExternalDisplay = last.isExternalDisplay
+                )
             } else {
                 apps
             }
+        }
+
+        /**
+         * 单次亮屏采样切片经扫描线精确切分后的原子归因结果。
+         *
+         * @property packageName 归属应用包名或系统界面待机标识（[AppPowerUsageItem.PACKAGE_SYSTEM_UI_STANDBY]）
+         * @property durationMs 分配给该应用的持续时长（毫秒）
+         * @property energyWs 分配给该应用的消耗能量（瓦秒 W*s）
+         */
+        internal data class TimeSliceAttributionSegment(
+            val packageName: String,
+            val durationMs: Long,
+            val energyWs: Double
+        )
+
+        /**
+         * 按原子子段相对切片的位置就近选取有效的非忽略采样点包名。
+         *
+         * @param segStart 原子子段起始时间戳（毫秒）
+         * @param segEnd 原子子段结束时间戳（毫秒）
+         * @param sliceStart 裁剪后切片起始时间戳（毫秒）
+         * @param sliceEnd 裁剪后切片结束时间戳（毫秒）
+         * @param prevValidPkg 切片左端点有效非忽略采样点包名（可为 null）
+         * @param currValidPkg 切片右端点有效非忽略采样点包名（可为 null）
+         * @return 就近命中的有效应用包名，两端点均无有效包名时返回 null
+         */
+        private fun resolveNearestValidSamplePackage(
+            segStart: Long,
+            segEnd: Long,
+            sliceStart: Long,
+            sliceEnd: Long,
+            prevValidPkg: String?,
+            currValidPkg: String?
+        ): String? {
+            return when {
+                segStart == sliceStart && segEnd < sliceEnd -> prevValidPkg ?: currValidPkg
+                segEnd == sliceEnd && segStart > sliceStart -> currValidPkg ?: prevValidPkg
+                else -> {
+                    val segMid = segStart + (segEnd - segStart) / 2L
+                    val distToPrev = segMid - sliceStart
+                    val distToCurr = sliceEnd - segMid
+                    if (distToPrev <= distToCurr) {
+                        prevValidPkg ?: currValidPkg
+                    } else {
+                        currValidPkg ?: prevValidPkg
+                    }
+                }
+            }
+        }
+
+        /**
+         * 对单个亮屏放电采样切片 `[prevTs, currTs]` 执行精确扫描线原子子段归因。
+         *
+         * <p>核心修复：
+         * 1. 若指定了 [windowStartTs]，严格裁剪切片起点至统计窗口边界，消除前置历史样本污染；
+         * 2. 当多个应用区间与当前切片重叠时，按所有区间端点切分为互不重叠的原子子段：
+         *    单屏顺序切换时每个原子子段并发数为 1（绝不误除 2，无缝覆盖时待机为 0ms）；
+         *    双屏真正并发时仅在并发重叠原子子段内按并发应用数均分能量，保持物理能量守恒；
+         * 3. 对于未被任何区间覆盖的原子子段，优先就近归属采样点真实观测到的有效非忽略应用包名，
+         *    不再排斥已出现在重叠区间列表中的同一应用；仅当两端采样点均无有效应用时如实归入
+         *    [AppPowerUsageItem.PACKAGE_SYSTEM_UI_STANDBY]。
+         *
+         * @param prevTs 前一个硬件采样点时间戳（毫秒）
+         * @param currTs 当前硬件采样点时间戳（毫秒）
+         * @param avgPowerWatts 当前切片梯形平均瞬时功率（单位：W）
+         * @param prevPackageName 前一个采样点记录的主屏前台包名（可为 null）
+         * @param currPackageName 当前采样点记录的主屏前台包名（可为 null）
+         * @param prevSecondaryPackageName 前一个采样点记录的虚拟副屏前台包名（可为 null）
+         * @param currSecondaryPackageName 当前采样点记录的虚拟副屏前台包名（可为 null）
+         * @param appIntervals 全部应用前台活跃时间区间列表
+         * @param windowStartTs 统计窗口起始时间戳（毫秒，大于 0 时启用左边界裁剪；默认 0L 不裁剪）
+         * @param isIgnoredComponent 判断包名是否为需忽略的系统底层组件的谓词
+         * @param isSpecialInteractiveApp 判断包名是否为负一屏或交互式系统组件的谓词
+         * @return 精确切分后的归因原子段列表 [List<TimeSliceAttributionSegment>]
+         */
+        internal fun attributeScreenOnTimeSlice(
+            prevTs: Long,
+            currTs: Long,
+            avgPowerWatts: Double,
+            prevPackageName: String?,
+            currPackageName: String?,
+            prevSecondaryPackageName: String?,
+            currSecondaryPackageName: String?,
+            appIntervals: List<AppActivityInterval>,
+            windowStartTs: Long = 0L,
+            isIgnoredComponent: (String) -> Boolean,
+            isSpecialInteractiveApp: (String) -> Boolean
+        ): List<TimeSliceAttributionSegment> {
+            if (currTs <= prevTs || (currTs - prevTs) > 120_000L) {
+                return emptyList()
+            }
+
+            val effStart = if (windowStartTs > 0L) maxOf(prevTs, windowStartTs) else prevTs
+            val effEnd = currTs
+            if (effEnd <= effStart) {
+                return emptyList()
+            }
+
+            val effDt = effEnd - effStart
+            // 1. 负一屏或交互式系统组件物理事实优先（不受桌面大区间吞噬）
+            val samplePkg = currPackageName?.takeIf { it.isNotEmpty() }
+                ?: prevPackageName?.takeIf { it.isNotEmpty() }
+            if (samplePkg != null && !isIgnoredComponent(samplePkg) && isSpecialInteractiveApp(samplePkg)) {
+                return listOf(
+                    TimeSliceAttributionSegment(
+                        packageName = samplePkg,
+                        durationMs = effDt,
+                        energyWs = avgPowerWatts * (effDt / 1000.0)
+                    )
+                )
+            }
+
+            val prevValidPkg = prevPackageName?.takeIf { it.isNotEmpty() && !isIgnoredComponent(it) }
+                ?: prevSecondaryPackageName?.takeIf { it.isNotEmpty() && !isIgnoredComponent(it) }
+            val currValidPkg = currPackageName?.takeIf { it.isNotEmpty() && !isIgnoredComponent(it) }
+                ?: currSecondaryPackageName?.takeIf { it.isNotEmpty() && !isIgnoredComponent(it) }
+
+            val overlappingIntervals = appIntervals.filter { interval ->
+                maxOf(effStart, interval.startTs) < minOf(effEnd, interval.endTs)
+            }
+
+            // 2. 无重叠区间时：区分未授权 UsageStats、短边界抖动与已暂停旧应用的过期采样残留
+            if (overlappingIntervals.isEmpty()) {
+                val primaryCandidate = currPackageName?.takeIf { it.isNotEmpty() && !isIgnoredComponent(it) }
+                    ?: prevPackageName?.takeIf { it.isNotEmpty() && !isIgnoredComponent(it) }
+                val candidatePkg = currValidPkg ?: prevValidPkg
+                val effectivePkg = when {
+                    candidatePkg == null -> AppPowerUsageItem.PACKAGE_SYSTEM_UI_STANDBY
+                    appIntervals.isNotEmpty() &&
+                        !isSpecialInteractiveApp(candidatePkg) &&
+                        candidatePkg == primaryCandidate &&
+                        appIntervals.any { it.packageName == candidatePkg } &&
+                        appIntervals.none {
+                            it.packageName == candidatePkg &&
+                                effStart <= it.endTs + UNCOVERED_SLICE_INTERVAL_GRACE_MS &&
+                                effEnd >= it.startTs - UNCOVERED_SLICE_INTERVAL_GRACE_MS
+                        } -> AppPowerUsageItem.PACKAGE_SYSTEM_UI_STANDBY
+                    else -> candidatePkg
+                }
+                return listOf(
+                    TimeSliceAttributionSegment(
+                        packageName = effectivePkg,
+                        durationMs = effDt,
+                        energyWs = avgPowerWatts * (effDt / 1000.0)
+                    )
+                )
+            }
+
+            // 3. 扫描线原子子段精确切分：彻底消除 maxOf 误算残余空隙与单屏顺序切换误除并发数缺陷
+            val cutPoints = sortedSetOf(effStart, effEnd)
+            for (interval in overlappingIntervals) {
+                cutPoints.add(maxOf(effStart, interval.startTs))
+                cutPoints.add(minOf(effEnd, interval.endTs))
+            }
+
+            val pointsList = cutPoints.toList()
+            val output = mutableListOf<TimeSliceAttributionSegment>()
+            for (idx in 0 until pointsList.size - 1) {
+                val segStart = pointsList[idx]
+                val segEnd = pointsList[idx + 1]
+                val segMs = segEnd - segStart
+                if (segMs <= 0L) continue
+
+                val activePkgs = overlappingIntervals
+                    .filter { it.startTs <= segStart && it.endTs >= segEnd }
+                    .map { it.packageName }
+                    .distinct()
+
+                if (activePkgs.isNotEmpty()) {
+                    val shareEnergyWs = (avgPowerWatts * (segMs / 1000.0)) / activePkgs.size.toDouble()
+                    for (pkg in activePkgs) {
+                        output.add(
+                            TimeSliceAttributionSegment(
+                                packageName = pkg,
+                                durationMs = segMs,
+                                energyWs = shareEnergyWs
+                            )
+                        )
+                    }
+                } else {
+                    val nearestPkg = resolveNearestValidSamplePackage(
+                        segStart = segStart,
+                        segEnd = segEnd,
+                        sliceStart = effStart,
+                        sliceEnd = effEnd,
+                        prevValidPkg = prevValidPkg,
+                        currValidPkg = currValidPkg
+                    )
+                    val effectivePkg = nearestPkg ?: AppPowerUsageItem.PACKAGE_SYSTEM_UI_STANDBY
+                    output.add(
+                        TimeSliceAttributionSegment(
+                            packageName = effectivePkg,
+                            durationMs = segMs,
+                            energyWs = avgPowerWatts * (segMs / 1000.0)
+                        )
+                    )
+                }
+            }
+            return output
         }
 
         /**
@@ -2425,8 +2632,13 @@ class PowerUsageManager private constructor(private val context: Context) {
             }
         }
         val pm = context.packageManager
-        if (packageName == com.battery.analysis.model.AppPowerUsageItem.PACKAGE_SYSTEM_UI_STANDBY) {
-            val entry = Triple(null, "系统界面 / 桌面待机", 1000)
+        if (com.battery.analysis.model.AppPowerUsageItem.isSystemUiStandbyPackage(packageName)) {
+            val standbyLabel = try {
+                context.getString(com.battery.analysis.R.string.power_system_ui_other_screen_on)
+            } catch (_: Exception) {
+                "系统界面 / 其他亮屏"
+            }
+            val entry = Triple(null, standbyLabel, 1000)
             synchronized(appInfoCache) {
                 appInfoCache[packageName] = entry
             }
@@ -2435,16 +2647,10 @@ class PowerUsageManager private constructor(private val context: Context) {
         val (name, uid) = try {
             val ai = pm.getApplicationInfo(packageName, 0)
             val rawName = pm.getApplicationLabel(ai).toString()
-            val friendlyName = when (packageName) {
-                "com.hihonor.hiboard", "com.huawei.hiboard" -> "负一屏"
-                else -> rawName
-            }
+            val friendlyName = com.battery.analysis.util.AssistantScreenHelper.resolveDisplayName(packageName, rawName)
             Pair(friendlyName, ai.uid)
         } catch (_: Exception) {
-            val fallbackName = when (packageName) {
-                "com.hihonor.hiboard", "com.huawei.hiboard" -> "负一屏"
-                else -> packageName.substringAfterLast('.')
-            }
+            val fallbackName = com.battery.analysis.util.AssistantScreenHelper.resolveDisplayName(packageName, null)
             Pair(fallbackName, 10000)
         }
         val cacheEntry = Triple(null, name, uid)
@@ -4846,7 +5052,8 @@ class PowerUsageManager private constructor(private val context: Context) {
                     historyTempPoints = stats.historyTempPoints,
                     realtimeSamples = recentSamples,
                     screenOnWatts = screenOnWatts,
-                    defaultTempCelsius = batterySnapshot.temperature
+                    defaultTempCelsius = batterySnapshot.temperature,
+                    windowStartTs = startTs
                 )
 
                 // 4. 后台所有应用能耗、后台真实活跃时长、平均功耗与剩余续航统计
@@ -5154,7 +5361,8 @@ class PowerUsageManager private constructor(private val context: Context) {
             historyTempPoints = localTempPoints,
             realtimeSamples = recentSamples,
             screenOnWatts = normalScreenWatts,
-            defaultTempCelsius = batterySnapshot.temperature
+            defaultTempCelsius = batterySnapshot.temperature,
+            windowStartTs = startTs
         )
 
         // 重新基于已核验的前后台能量生成精准的普通模式概览卡片指标（确保包含后台平均功耗与能量）
@@ -5366,13 +5574,15 @@ class PowerUsageManager private constructor(private val context: Context) {
         val (_, intOnPowerWatts) = calculatePhysicalIntegratedEnergyAndPower(recentSamples, filterScreenOn = true)
         val (_, intOffPowerWatts) = calculatePhysicalIntegratedEnergyAndPower(recentSamples, filterScreenOn = false)
 
+        val (appIntervals, _) = queryUsageIntervals(startTs, now)
         val updatedAppList = calculateAppPowerAndTempWithTimeSlices(
             appItems = basePackage.appList,
-            appIntervals = emptyList(),
+            appIntervals = appIntervals,
             historyTempPoints = emptyList(),
             realtimeSamples = recentSamples,
             screenOnWatts = if (intOnPowerWatts > 0.05f) intOnPowerWatts else basePackage.overviewStats.screenOnPowerWatts,
-            defaultTempCelsius = currentBattery.temperature
+            defaultTempCelsius = currentBattery.temperature,
+            windowStartTs = startTs
         )
 
         val newAvgWatts = if (intTotalPowerWatts > 0.05f) intTotalPowerWatts else basePackage.overviewStats.avgPowerWatts
@@ -5436,25 +5646,14 @@ class PowerUsageManager private constructor(private val context: Context) {
 
     /**
      * 检查指定包名是否属于负一屏前台交互界面组件。
-     * 包含荣耀/华为 hiboard（负一屏全屏渲染主进程）、小米 personalassistant、OPPO assistantscreen、
-     * vivo assistant 等各大 OEM 真实负一屏界面。
-     * 严格排除 YOYO 建议 / 智慧感知后台服务（com.hihonor.intelligent / com.huawei.intelligent），
-     * 杜绝桌面常驻建议卡片和后台引擎被误识别为负一屏全屏应用。
+     * 统一委托给 [com.battery.analysis.util.AssistantScreenHelper.isAssistantScreenPackage]，
+     * 覆盖荣耀/华为、小米、OPPO/一加/真我、vivo、三星等主流 OEM 负一屏，并严格排除 YOYO 建议与桌面卡片后台引擎。
      *
      * @param packageName 待检查的应用程序包名
      * @return 若属于真实负一屏交互界面组件返回 true，否则返回 false
      */
     fun isAssistantScreenApp(packageName: String?): Boolean {
-        if (packageName.isNullOrBlank()) return false
-        val lower = packageName.lowercase()
-        return lower == "com.hihonor.hiboard" ||
-                lower == "com.huawei.hiboard" ||
-                lower == "com.miui.personalassistant" ||
-                lower == "com.coloros.assistantscreen" ||
-                lower == "com.vivo.assistant" ||
-                lower.contains("hiboard") ||
-                lower.contains("personalassistant") ||
-                lower.contains("assistantscreen")
+        return com.battery.analysis.util.AssistantScreenHelper.isAssistantScreenPackage(packageName)
     }
 
     /**
@@ -5551,12 +5750,17 @@ class PowerUsageManager private constructor(private val context: Context) {
             val pm = context.packageManager
             val homeIntent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME)
             val resolveInfos = pm.queryIntentActivities(homeIntent, PackageManager.MATCH_DEFAULT_ONLY)
-            resolveInfos.any { it.activityInfo?.packageName == packageName } ||
-                    packageName.contains("launcher", ignoreCase = true) ||
-                    packageName.contains("home", ignoreCase = true)
+            val resolvedHomePkgs = resolveInfos.mapNotNull { it.activityInfo?.packageName }.toSet()
+            com.battery.analysis.util.AssistantScreenHelper.isHomeLauncherPackage(
+                packageName = packageName,
+                resolvedHomePackages = resolvedHomePkgs,
+                defaultHomePackage = defaultHome
+            )
         } catch (_: Exception) {
-            packageName.contains("launcher", ignoreCase = true) ||
-                    packageName.contains("home", ignoreCase = true)
+            com.battery.analysis.util.AssistantScreenHelper.isHomeLauncherPackage(
+                packageName = packageName,
+                defaultHomePackage = defaultHome
+            )
         }
         homeLauncherCache[packageName] = isHome
         return isHome
@@ -5759,8 +5963,28 @@ class PowerUsageManager private constructor(private val context: Context) {
         startTime: Long,
         endTime: Long
     ): Map<String, Long> {
+        return queryPreciseForegroundTimesWithAssistantDeduction(usm, startTime, endTime).first
+    }
+
+    /**
+     * 基于多显示屏并发事件状态机精准查询指定时间区间内各应用的前台活跃时长，并返回从桌面扣除的负一屏占用时长。
+     *
+     * <p>当负一屏覆盖桌面运行（例如荣耀 MagicOS 负一屏挂载于桌面 ActivityRecord）时，
+     * 同步返回从主屏桌面 Launcher 区间扣除的毫秒数，供 Shizuku 模式与 `dumpsys batterystats` 融合时严格维持时间守恒。
+     *
+     * @param usm UsageStatsManager 实例
+     * @param startTime 统计起始时间戳（毫秒）
+     * @param endTime 统计结束时间戳（毫秒）
+     * @return Pair(包名对应前台活跃时长映射表, 从主屏桌面扣除的负一屏时长毫秒数)
+     */
+    fun queryPreciseForegroundTimesWithAssistantDeduction(
+        usm: UsageStatsManager,
+        startTime: Long,
+        endTime: Long
+    ): Pair<Map<String, Long>, Long> {
         val resultMap = mutableMapOf<String, Long>()
-        if (startTime >= endTime) return resultMap
+        var assistantDeductedMs = 0L
+        if (startTime >= endTime) return Pair(resultMap, 0L)
 
         try {
             // 向前回溯最多 2 小时以完整覆盖长途车联导航及充电转放电的会话边界
@@ -5778,6 +6002,14 @@ class PowerUsageManager private constructor(private val context: Context) {
                 isHomeLauncher = { isHomeLauncher(it) }
             )
             resultMap.putAll(parsed.foregroundDurationByPackage)
+            assistantDeductedMs = parsed.assistantDeductedFromLauncherMs
+            // 若桌面时长已被负一屏完全扣除为 0，在映射表中显式标记 0L，防止上游融合回退为未扣减的 dumpsys 桌面时长
+            if (assistantDeductedMs > 0L) {
+                val defaultHome = getDefaultHomeLauncherPackage()
+                if (!defaultHome.isNullOrEmpty() && !resultMap.containsKey(defaultHome)) {
+                    resultMap[defaultHome] = 0L
+                }
+            }
         } catch (e: Exception) {
             e.printStackTrace()
         }
@@ -5790,6 +6022,8 @@ class PowerUsageManager private constructor(private val context: Context) {
             if (com.battery.analysis.service.KeepAliveAccessibilityService.isIgnoredSystemComponent(pkg)) continue
             val isSpecial = isAssistantScreenApp(pkg) || isInteractiveSystemApp(pkg)
             if (acc.durationMs > 0L && (isSpecial || (resultMap[pkg] ?: 0L) <= 0L)) {
+                // 桌面已通过负一屏差集精确扣减，不反向用实时累加器覆写已扣减的桌面
+                if (isHomeLauncher(pkg) && assistantDeductedMs > 0L) continue
                 val safeAccMs = acc.durationMs.coerceAtMost(maxWindowMs)
                 val currentMs = resultMap[pkg] ?: 0L
                 if (safeAccMs > currentMs) {
@@ -5798,7 +6032,38 @@ class PowerUsageManager private constructor(private val context: Context) {
             }
         }
 
-        return resultMap
+        return Pair(resultMap, assistantDeductedMs)
+    }
+
+    /**
+     * 在未授予 UsageStats 权限时，仅依据本地真实硬件实时采样累计数据提取负一屏及交互应用时长，
+     * 并返回负一屏覆盖桌面的真实采样毫秒数，供 Shizuku 模式下防止桌面时长与负一屏重复双算。
+     *
+     * @param startTime 统计起始时间戳（毫秒）
+     * @param endTime 统计结束时间戳（毫秒）
+     * @return Pair(实时采样包名时长映射表, 负一屏真实采样时长总毫秒数)
+     */
+    fun queryRealtimeAssistantFallbackDurations(
+        startTime: Long,
+        endTime: Long
+    ): Pair<Map<String, Long>, Long> {
+        if (startTime >= endTime) return Pair(emptyMap(), 0L)
+        val maxWindowMs = (endTime - startTime).coerceAtLeast(0L)
+        val realtimeMap = synchronized(this) { appRealtimeEnergyMap.toMap() }
+        val result = mutableMapOf<String, Long>()
+        var assistantTotalMs = 0L
+        for ((pkg, acc) in realtimeMap) {
+            if (com.battery.analysis.service.KeepAliveAccessibilityService.isIgnoredSystemComponent(pkg)) continue
+            val safeMs = acc.durationMs.coerceAtMost(maxWindowMs)
+            if (safeMs <= 0L) continue
+            if (isAssistantScreenApp(pkg)) {
+                result[pkg] = safeMs
+                assistantTotalMs += safeMs
+            } else if (isInteractiveSystemApp(pkg)) {
+                result[pkg] = safeMs
+            }
+        }
+        return Pair(result, assistantTotalMs.coerceAtMost(maxWindowMs))
     }
 
     /**
@@ -5896,7 +6161,8 @@ class PowerUsageManager private constructor(private val context: Context) {
                     if (timeMs > 0L && isUserInstalledApp(pkgName)) {
                         try {
                             val appInfo = pm.getApplicationInfo(pkgName, 0)
-                            val appName = pm.getApplicationLabel(appInfo).toString()
+                            val rawLabel = pm.getApplicationLabel(appInfo).toString()
+                            val appName = com.battery.analysis.util.AssistantScreenHelper.resolveDisplayName(pkgName, rawLabel)
 
                             val avgTemp = formattedBaseTemp
                             val maxTemp = formattedBaseTemp
@@ -5971,7 +6237,8 @@ class PowerUsageManager private constructor(private val context: Context) {
                     if (safeDuration <= 0L) continue
                     try {
                         val appInfo = pm.getApplicationInfo(pkg, 0)
-                        val appName = pm.getApplicationLabel(appInfo).toString()
+                        val rawLabel = pm.getApplicationLabel(appInfo).toString()
+                        val appName = com.battery.analysis.util.AssistantScreenHelper.resolveDisplayName(pkg, rawLabel)
                         val baseTemp = (currentTempCelsius ?: getCurrentBatteryStatus().temperature)
                         val formattedBaseTemp = (Math.round(baseTemp * 10f) / 10f)
                         val serviceBgMs = bgServiceTimes[pkg] ?: 0L
@@ -6051,6 +6318,7 @@ class PowerUsageManager private constructor(private val context: Context) {
      * @param realtimeSamples 硬件放电时序瞬时采样点列表（时间戳、电压、瞬时放电功率、亮屏状态等）
      * @param screenOnWatts 整机亮屏综合平均功耗（单位：W，用于极短时长未命中采样点时的基准保底）
      * @param defaultTempCelsius 默认/基准电池温度（摄氏度）
+     * @param windowStartTs 统计窗口起始时间戳（毫秒，大于 0 时严格裁剪前置历史采样切片；默认 0L 不裁剪）
      * @return 经过梯形数值微积分与切片温度归集后的应用耗电实体列表 [List<AppPowerUsageItem>]
      */
     private fun calculateAppPowerAndTempWithTimeSlices(
@@ -6059,7 +6327,8 @@ class PowerUsageManager private constructor(private val context: Context) {
         historyTempPoints: List<Pair<Long, Float>>,
         realtimeSamples: List<PowerDischargePoint>,
         screenOnWatts: Float,
-        defaultTempCelsius: Float
+        defaultTempCelsius: Float,
+        windowStartTs: Long = 0L
     ): List<AppPowerUsageItem> {
         val intervalMap = appIntervals.groupBy { it.packageName }
 
@@ -6084,94 +6353,29 @@ class PowerUsageManager private constructor(private val context: Context) {
                 // 严禁将息屏休眠切片（0.1W~0.2W）计入前台应用累加器，彻底杜绝应用 AVG 功耗被待机低功耗严重拉低跳变
                 val isScreenActive = prev.isScreenOn && curr.isScreenOn
                 if (isScreenActive && dt in 1L..120_000L) {
-                    val sliceStart = prev.timestamp
-                    val sliceEnd = curr.timestamp
-                    val midTs = (sliceStart + sliceEnd) / 2
                     val avgPower = (prev.powerWatts + curr.powerWatts) * 0.5
                     val avgT = (prev.temperature + curr.temperature) * 0.5
                     val stepMax = maxOf(prev.temperature, curr.temperature)
 
-                    // 1. 优先检查当前物理采样点是否明确记录了前台应用（如负一屏、电话等交互组件）
-                    val samplePkg = curr.packageName?.takeIf { it.isNotEmpty() } ?: prev.packageName?.takeIf { it.isNotEmpty() }
-                    val isSampleAssistantOrSpecial = samplePkg != null && (isAssistantScreenApp(samplePkg) || isInteractiveSystemApp(samplePkg))
-
-                    val overlappingIntervals = appIntervals.filter { interval ->
-                        maxOf(sliceStart, interval.startTs) < minOf(sliceEnd, interval.endTs)
-                    }
-
-                    if (isSampleAssistantOrSpecial && samplePkg != null) {
-                        // 物理事实优先：硬件采样在当前物理瞬时精准捕捉到了负一屏或系统电话，
-                        // 无论系统 UsageStats 此时是否记录了桌面 Launcher 大区间，此物理切片均归属该交互组件，杜绝被桌面全盘吞噬
-                        val acc = appSliceMap.getOrPut(samplePkg) { SliceAccumulator() }
-                        val dEnergyWs = avgPower * (dt / 1000.0)
-                        acc.sampledDurationMs += dt
-                        acc.sampledEnergyWs += dEnergyWs
-                        acc.tempDurationMs += dt
-                        acc.weightedTempSum += avgT * dt
-                        val currentMax = acc.maxTempCelsius
-                        acc.maxTempCelsius = if (currentMax == null) stepMax else maxOf(currentMax, stepMax)
-                    } else if (overlappingIntervals.isNotEmpty()) {
-                        // 双屏并发（如主屏微信与虚拟屏高德同时活跃）时，按该时间切片内的并发活跃应用数分摊瞬时能量以维持物理能量守恒；
-                        // 单屏或主屏熄屏纯车机导航时并发数为 1，导航地图 100% 独享实测能量与温度。
-                        val distinctOverlapPkgs = overlappingIntervals.map { it.packageName }.distinct().size.coerceAtLeast(1)
-                        var allocatedOverlapMs = 0L
-                        for (interval in overlappingIntervals) {
-                            val overlapStart = maxOf(sliceStart, interval.startTs)
-                            val overlapEnd = minOf(sliceEnd, interval.endTs)
-                            val overlapMs = (overlapEnd - overlapStart).coerceAtLeast(0L)
-                            if (overlapMs > 0L) {
-                                allocatedOverlapMs = maxOf(allocatedOverlapMs, overlapMs)
-                                val acc = appSliceMap.getOrPut(interval.packageName) { SliceAccumulator() }
-                                val dEnergyWs = (avgPower * (overlapMs / 1000.0)) / distinctOverlapPkgs.toDouble()
-                                acc.sampledDurationMs += overlapMs
-                                acc.sampledEnergyWs += dEnergyWs
-                                acc.tempDurationMs += overlapMs
-                                acc.weightedTempSum += avgT * overlapMs
-                                val currentMax = acc.maxTempCelsius
-                                acc.maxTempCelsius = if (currentMax == null) stepMax else maxOf(currentMax, stepMax)
-                            }
-                        }
-                        // 若重叠分配后仍有剩余未覆盖的时间切片，且处于亮屏/活跃投屏态，优先归入采样点包名（含虚拟副屏），未命中任何应用时归集为系统界面与桌面待机
-                        val remainingMs = (dt - allocatedOverlapMs).coerceAtLeast(0L)
-                        if (remainingMs > 0L) {
-                            val fallbackPkg = curr.packageName?.takeIf { it.isNotEmpty() }
-                                ?: prev.packageName?.takeIf { it.isNotEmpty() }
-                                ?: curr.secondaryPackageName?.takeIf { it.isNotEmpty() }
-                                ?: prev.secondaryPackageName?.takeIf { it.isNotEmpty() }
-                            val effectivePkg = if (fallbackPkg != null && !com.battery.analysis.service.KeepAliveAccessibilityService.isIgnoredSystemComponent(fallbackPkg) && !overlappingIntervals.any { it.packageName == fallbackPkg }) {
-                                fallbackPkg
-                            } else {
-                                com.battery.analysis.model.AppPowerUsageItem.PACKAGE_SYSTEM_UI_STANDBY
-                            }
-                            val acc = appSliceMap.getOrPut(effectivePkg) { SliceAccumulator() }
-                            val dEnergyWs = avgPower * (remainingMs / 1000.0)
-                            acc.sampledDurationMs += remainingMs
-                            acc.sampledEnergyWs += dEnergyWs
-                            acc.tempDurationMs += remainingMs
-                            acc.weightedTempSum += avgT * remainingMs
-                            val currentMax = acc.maxTempCelsius
-                            acc.maxTempCelsius = if (currentMax == null) stepMax else maxOf(currentMax, stepMax)
-                        }
-                    } else {
-                        // 2. 无重叠区间时（如 UsageStats 未采集到或未授权）：亮屏/活跃投屏状态下使用采样点主屏或虚拟副屏包名，未命中任何应用时如实归集为“系统界面 / 桌面待机”
-                        val matchedPkg = curr.packageName?.takeIf { it.isNotEmpty() }
-                            ?: prev.packageName?.takeIf { it.isNotEmpty() }
-                            ?: curr.secondaryPackageName?.takeIf { it.isNotEmpty() }
-                            ?: prev.secondaryPackageName?.takeIf { it.isNotEmpty() }
-                            ?: appIntervals.firstOrNull { midTs in it.startTs..it.endTs }?.packageName
-
-                        val effectivePkg = if (matchedPkg != null && !com.battery.analysis.service.KeepAliveAccessibilityService.isIgnoredSystemComponent(matchedPkg)) {
-                            matchedPkg
-                        } else {
-                            com.battery.analysis.model.AppPowerUsageItem.PACKAGE_SYSTEM_UI_STANDBY
-                        }
-
-                        val acc = appSliceMap.getOrPut(effectivePkg) { SliceAccumulator() }
-                        val dEnergyWs = avgPower * (dt / 1000.0)
-                        acc.sampledDurationMs += dt
-                        acc.sampledEnergyWs += dEnergyWs
-                        acc.tempDurationMs += dt
-                        acc.weightedTempSum += avgT * dt
+                    val segments = attributeScreenOnTimeSlice(
+                        prevTs = prev.timestamp,
+                        currTs = curr.timestamp,
+                        avgPowerWatts = avgPower,
+                        prevPackageName = prev.packageName,
+                        currPackageName = curr.packageName,
+                        prevSecondaryPackageName = prev.secondaryPackageName,
+                        currSecondaryPackageName = curr.secondaryPackageName,
+                        appIntervals = appIntervals,
+                        windowStartTs = windowStartTs,
+                        isIgnoredComponent = { com.battery.analysis.service.KeepAliveAccessibilityService.isIgnoredSystemComponent(it) },
+                        isSpecialInteractiveApp = { isAssistantScreenApp(it) || isInteractiveSystemApp(it) }
+                    )
+                    for (seg in segments) {
+                        val acc = appSliceMap.getOrPut(seg.packageName) { SliceAccumulator() }
+                        acc.sampledDurationMs += seg.durationMs
+                        acc.sampledEnergyWs += seg.energyWs
+                        acc.tempDurationMs += seg.durationMs
+                        acc.weightedTempSum += avgT * seg.durationMs
                         val currentMax = acc.maxTempCelsius
                         acc.maxTempCelsius = if (currentMax == null) stepMax else maxOf(currentMax, stepMax)
                     }
@@ -6180,9 +6384,10 @@ class PowerUsageManager private constructor(private val context: Context) {
             }
         }
 
-        // 针对单点采样落入区间的补充统计（必须为亮屏状态点）
+        // 针对单点采样落入区间的补充统计（必须为亮屏状态点，且位于统计窗口内）
         if (sortedSamples.isNotEmpty()) {
             for (sample in sortedSamples) {
+                if (windowStartTs > 0L && sample.timestamp < windowStartTs) continue
                 if (sample.powerWatts > 0f && sample.isScreenOn) {
                     for (interval in appIntervals) {
                         if (sample.timestamp in interval.startTs..interval.endTs) {
@@ -6213,10 +6418,13 @@ class PowerUsageManager private constructor(private val context: Context) {
             val acc = appSliceMap[item.packageName]
             val realtimeAcc = realtimeAccMap[item.packageName]
 
-            // 关键：针对负一屏或交互式系统组件，优先采纳硬件放电采样实测壁钟工时（realtimeAcc.durationMs / acc.sampledDurationMs 与 item.foregroundTimeMs 的真实最大值），杜绝时长严重缩水
+            // 关键：系统界面/其他亮屏严格随当次窗口重算时长实时更新，负一屏或交互式系统组件优先采纳硬件放电采样实测壁钟工时
+            val isStandby = com.battery.analysis.model.AppPowerUsageItem.isSystemUiStandbyPackage(item.packageName)
             val isAssistantOrSpecial = isAssistantScreenApp(item.packageName) || isInteractiveSystemApp(item.packageName)
             val sampleDuration = maxOf(realtimeAcc?.durationMs ?: 0L, acc?.sampledDurationMs ?: 0L)
-            val effectiveFgMs = if (isAssistantOrSpecial && sampleDuration > 0L) {
+            val effectiveFgMs = if (isStandby) {
+                acc?.sampledDurationMs ?: 0L
+            } else if (isAssistantOrSpecial && sampleDuration > 0L) {
                 maxOf(item.foregroundTimeMs, sampleDuration)
             } else if (item.foregroundTimeMs > 0L) {
                 item.foregroundTimeMs
@@ -6452,7 +6660,16 @@ class PowerUsageManager private constructor(private val context: Context) {
             mappedItems
         }
 
-        return consolidatedItems.sortedByDescending { it.energyWh }
+        val filteredItems = consolidatedItems.filterNot { item ->
+            (isAssistantScreenApp(item.packageName) &&
+                item.foregroundTimeMs <= 0L &&
+                item.backgroundTimeMs <= 0L &&
+                (item.directEnergyWh ?: 0f) <= 0.001f) ||
+                (com.battery.analysis.model.AppPowerUsageItem.isSystemUiStandbyPackage(item.packageName) &&
+                    item.foregroundTimeMs <= 0L)
+        }
+
+        return filteredItems.sortedByDescending { it.energyWh }
     }
 
     @Volatile
@@ -6576,23 +6793,50 @@ class PowerUsageManager private constructor(private val context: Context) {
 
             // 若查询终点接近当前真实时刻且主屏亮屏，校准当前主屏真实前台应用（消除 UsageStats 缓冲区异步写入延迟）
             if (isNearCurrentTime && isMainInteractive) {
-                val realPkg = ShizukuForegroundAppDetector.getForegroundPackageName(context)
-                    ?: KeepAliveAccessibilityService.currentForegroundPackage
+                val isKeyguardLocked = try {
+                    (context.getSystemService(Context.KEYGUARD_SERVICE) as? android.app.KeyguardManager)?.isKeyguardLocked == true
+                } catch (_: Throwable) {
+                    false
+                }
+                val isSystemUiOverlay = KeepAliveAccessibilityService.isServiceConnected() &&
+                    KeepAliveAccessibilityService.isSystemUiOverlayActive()
+                if (!isKeyguardLocked && !isSystemUiOverlay) {
+                    val realPkg = if (com.battery.analysis.service.BatteryMonitorService.isHostAppForeground()) {
+                        context.packageName
+                    } else {
+                        ShizukuForegroundAppDetector.getForegroundPackageName(context)
+                            ?: KeepAliveAccessibilityService.currentForegroundPackage
+                    }
 
-                if (!realPkg.isNullOrEmpty() && realPkg != defaultHome) {
-                    val lastPrimary = appIntervals.lastOrNull { !it.isExternalDisplay }
-                    if (lastPrimary != null && lastPrimary.packageName == realPkg) {
-                        if (endTime > lastPrimary.endTs && lastPrimary.endTs >= endTime - 60_000L) {
-                            val idx = appIntervals.lastIndexOf(lastPrimary)
-                            if (idx >= 0) {
-                                appIntervals[idx] = lastPrimary.copy(endTs = endTime)
+                    if (!realPkg.isNullOrEmpty() && !KeepAliveAccessibilityService.isIgnoredSystemComponent(realPkg)) {
+                        val lastPrimary = appIntervals.lastOrNull { !it.isExternalDisplay }
+                        if (realPkg == defaultHome) {
+                            val lastSamplePkg = getDischargeRealtimeSamples().lastOrNull()?.packageName
+                            val isRecentSampleAssistant = !lastSamplePkg.isNullOrEmpty() && isAssistantScreenApp(lastSamplePkg)
+                            if (!isRecentSampleAssistant &&
+                                lastPrimary != null &&
+                                lastPrimary.packageName == defaultHome &&
+                                endTime > lastPrimary.endTs &&
+                                lastPrimary.endTs >= endTime - 60_000L
+                            ) {
+                                val idx = appIntervals.lastIndexOf(lastPrimary)
+                                if (idx >= 0) {
+                                    appIntervals[idx] = lastPrimary.copy(endTs = endTime)
+                                }
                             }
-                        }
-                    } else if (realPkg != context.packageName) {
-                        val safeStart = lastPrimary?.endTs?.coerceAtLeast(startTime)
-                            ?: (endTime - 30_000L).coerceAtLeast(startTime)
-                        if (endTime > safeStart) {
-                            appIntervals.add(AppActivityInterval(realPkg, safeStart, endTime, isExternalDisplay = false))
+                        } else if (lastPrimary != null && lastPrimary.packageName == realPkg) {
+                            if (endTime > lastPrimary.endTs && lastPrimary.endTs >= endTime - 60_000L) {
+                                val idx = appIntervals.lastIndexOf(lastPrimary)
+                                if (idx >= 0) {
+                                    appIntervals[idx] = lastPrimary.copy(endTs = endTime)
+                                }
+                            }
+                        } else {
+                            val safeStart = lastPrimary?.endTs?.coerceAtLeast(startTime)
+                                ?: (endTime - 30_000L).coerceAtLeast(startTime)
+                            if (endTime > safeStart) {
+                                appIntervals.add(AppActivityInterval(realPkg, safeStart, endTime, isExternalDisplay = false))
+                            }
                         }
                     }
                 }
@@ -6827,14 +7071,25 @@ class PowerUsageManager private constructor(private val context: Context) {
 
                 // 匹配当前采样时刻活跃的前台应用集合（支持双屏并发：主屏 + 车联虚拟副屏同时叠放图标）
                 val activePkgsAtPoint = linkedSetOf<String>()
+                val primarySamplePkg = s.packageName?.takeIf {
+                    it.isNotEmpty() && !com.battery.analysis.service.KeepAliveAccessibilityService.isIgnoredSystemComponent(it)
+                }
+                val isPrimarySampleAssistant = primarySamplePkg != null && isAssistantScreenApp(primarySamplePkg)
+                if (isPrimarySampleAssistant && primarySamplePkg != null) {
+                    // 主屏物理采样明确处于负一屏时，优先置顶负一屏并排除同屏互斥的桌面边界点，杜绝趋势图单屏叠放桌面与负一屏双图标
+                    activePkgsAtPoint.add(primarySamplePkg)
+                }
                 for (interval in sortedAppIntervals) {
                     if (interval.startTs > pointTs) break
                     if (pointTs in interval.startTs..interval.endTs) {
+                        if (isPrimarySampleAssistant && !interval.isExternalDisplay && isHomeLauncher(interval.packageName)) {
+                            continue
+                        }
                         activePkgsAtPoint.add(interval.packageName)
                     }
                 }
-                if (!s.packageName.isNullOrEmpty() && !com.battery.analysis.service.KeepAliveAccessibilityService.isIgnoredSystemComponent(s.packageName)) {
-                    activePkgsAtPoint.add(s.packageName)
+                if (primarySamplePkg != null) {
+                    activePkgsAtPoint.add(primarySamplePkg)
                 }
                 if (!s.secondaryPackageName.isNullOrEmpty() && !com.battery.analysis.service.KeepAliveAccessibilityService.isIgnoredSystemComponent(s.secondaryPackageName)) {
                     activePkgsAtPoint.add(s.secondaryPackageName)
@@ -8100,7 +8355,7 @@ class PowerUsageManager private constructor(private val context: Context) {
             )
         }
 
-        // 5. 补全亮屏期间未运行第三方应用的空白空隙为“系统界面 / 桌面待机”时间轴事件
+        // 5. 补全亮屏期间未运行第三方应用的空白空隙为“系统界面 / 其他亮屏”时间轴事件
         fillStandbyEventsForUncoveredScreenOn(screenEvents, appEvents, appMap, fullPackage)
 
         // 6. 实时监控状态闭合校准：确保最新时刻（endTs / now）若处于亮屏状态且存在真实前台事件，平滑顺延至 endTs
@@ -8140,7 +8395,7 @@ class PowerUsageManager private constructor(private val context: Context) {
      *
      * @param screenEvents 屏幕点亮与熄屏状态事件列表
      * @param appEvents 已构建的应用前台活动事件列表
-     * @param appMap 包含“系统界面 / 桌面待机”统计项的应用映射表
+     * @param appMap 包含“系统界面 / 其他亮屏”统计项的应用映射表
      * @param fullPackage 完整放电周期能耗数据包
      */
     private fun fillStandbyEventsForUncoveredScreenOn(

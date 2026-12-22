@@ -21,6 +21,11 @@ class FullChargeRuntimeEstimator(
     private val windowSelector: HistoricalWindowSelector = DefaultHistoricalWindowSelector()
 ) {
 
+    companion object {
+        /** 单维度（亮屏/息屏）产生有效长期典型功耗所需的最小累积物理时长门槛（10 分钟 = 600,000 ms） */
+        const val MIN_DIMENSION_DURATION_MS: Long = 600_000L
+    }
+
     /**
      * 基于预先提取并裁剪后的有效放电物理区间集合，推算设备满电理论可用续航结果。
      * 遵循严格物理守恒模型（FullChargeRuntimeEstimator v2.1）：
@@ -172,7 +177,7 @@ class FullChargeRuntimeEstimator(
         } else null
 
         // 典型亮屏功耗推算：P_typical,on = R_light * P_light + R_normal * P_normal + R_heavy * P_heavy
-        val pTypicalScreenOn = if (onDurMs >= 60_000L && onDurWeighted > 0.0) {
+        val pTypicalScreenOn = if (onDurMs >= MIN_DIMENSION_DURATION_MS && onDurWeighted > 0.0) {
             var weightedPowerSum = 0.0
             var effectiveRatioSum = 0.0
             if (lightPower != null && lightPower > 0.0 && lightRatio > 0.0) {
@@ -233,7 +238,7 @@ class FullChargeRuntimeEstimator(
         } else null
 
         // 典型息屏功耗推算：P_typical,off = R_off_low * P_off_low + R_off_high * P_off_high
-        val pTypicalScreenOff = if (offDurMs >= 60_000L && offDurWeighted > 0.0) {
+        val pTypicalScreenOff = if (offDurMs >= MIN_DIMENSION_DURATION_MS && offDurWeighted > 0.0) {
             var weightedOffPowerSum = 0.0
             var effectiveOffRatioSum = 0.0
             if (offLowPower != null && offLowPower > 0.0 && offLowRatio > 0.0) {

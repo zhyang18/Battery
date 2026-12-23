@@ -14,7 +14,7 @@ android {
         minSdk = 24
         targetSdk = 36
         versionCode = 434
-        versionName = "1.15.7"
+        versionName = "1.15.8"
 
         externalNativeBuild {
             cmake {

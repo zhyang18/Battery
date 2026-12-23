@@ -1728,4 +1728,23 @@ class BatteryEnergyCalculatorTest {
             assertFalse("rowType=$rowType 不应再包含旧版冗余词“历史大盘”", msg.contains("历史大盘"))
         }
     }
-}
+
+    /**
+     * 验证首次安装（无历史累积时长）时，高基础置信度的剩余续航会被限制为较低，而有充足历史时保持高可信度。
+     */
+    @Test
+    fun testBoundedRemainingConfidenceNoHistoryCappedToLow() {
+        val estimate = com.battery.analysis.domain.estimator.model.RuntimeEstimate(
+            remainingMs = 8 * 3_600_000L,
+            predictedPowerWatts = 2.55,
+            remainingEnergyWh = 21.25,
+            confidence = 0.82,
+            modelType = com.battery.analysis.domain.estimator.model.RuntimeModelType.values().first()
+        )
+        val high = com.battery.analysis.domain.estimator.model.RuntimeConfidenceLevel.HIGH
+        val low = com.battery.analysis.domain.estimator.model.RuntimeConfidenceLevel.LOW
+        assertEquals(high, estimate.confidenceLevel)
+        assertEquals(low, BatteryEnergyCalculator.getBoundedRemainingConfidence(BatteryEnergyCalculator.ROW_SCREEN_ON, estimate, null))
+        assertEquals(low, BatteryEnergyCalculator.getBoundedRemainingConfidence(BatteryEnergyCalculator.ROW_SCREEN_ON, estimate, 0L))
+        assertEquals(high, BatteryEnergyCalculator.getBoundedRemainingConfidence(BatteryEnergyCalculator.ROW_SCREEN_ON, estimate, 80L * 3_600_000L))
+    }}

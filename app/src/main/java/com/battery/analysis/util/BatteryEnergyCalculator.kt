@@ -1544,6 +1544,7 @@ object BatteryEnergyCalculator {
     /**
      * 根据累积使用时长与行分类维度获取受到物理累积时长约束的有效剩余续航置信度等级。
      * 防止短会话在历史大样本积累不足时虚高显示高可信度。
+     * 累积时长缺失或非正数（如首次安装、尚无任何历史有效放电样本）视为零历史样本，置信度上限为较低。
      *
      * @param rowType 行分类标识（亮屏 [ROW_SCREEN_ON]、息屏 [ROW_SCREEN_OFF]、全局 [ROW_GLOBAL]）
      * @param remainingEstimate 当前剩余续航估计结果实体 [com.battery.analysis.domain.estimator.model.RuntimeEstimate]，无数据时为 null
@@ -1557,7 +1558,13 @@ object BatteryEnergyCalculator {
     ): com.battery.analysis.domain.estimator.model.RuntimeConfidenceLevel {
         val baseConf = remainingEstimate?.confidenceLevel ?: com.battery.analysis.domain.estimator.model.RuntimeConfidenceLevel.UNAVAILABLE
         if (accumulatedDurationMs == null || accumulatedDurationMs <= 0L) {
-            return baseConf
+            // 无任何历史有效放电累积样本：置信度最高只能为较低，数据不足时保持原状
+            return when (baseConf) {
+                com.battery.analysis.domain.estimator.model.RuntimeConfidenceLevel.HIGH,
+                com.battery.analysis.domain.estimator.model.RuntimeConfidenceLevel.MEDIUM ->
+                    com.battery.analysis.domain.estimator.model.RuntimeConfidenceLevel.LOW
+                else -> baseConf
+            }
         }
         val durationCeiling = com.battery.analysis.domain.estimator.model.RuntimeConfidenceLevel.evaluateByDuration(rowType, accumulatedDurationMs)
         return when (durationCeiling) {
